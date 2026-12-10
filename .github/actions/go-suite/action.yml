@@ -5,6 +5,9 @@
 # ci.yml with the broker in #16 and never reached the release job, so v0.2.0's
 # release failed the socat half of the broker client tests.)
 #
+# Every caller must pin `runs-on: ubuntu-24.04`: the apt step below needs the
+# Ubuntu archive, which the ubuntu-26.04 image (now `ubuntu-latest`) lacks.
+#
 # Expects the code under test checked out at the workspace root, with its
 # history (fetch-depth: 0): test/docs reads the commits since the last
 # release. Its tools:

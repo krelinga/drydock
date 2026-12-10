@@ -167,7 +167,7 @@ which in CI is a silent pass); `npm run check`; `test/install/run.sh`; the Featu
   run by CI's `go` job and the release's `test` job, so a release is held to exactly what every PR
   passed (two copies once drifted and broke a release). Add a test dependency there, never to one
   workflow. It is a composite action, not a reusable workflow, because the ruleset requires a check
-  named `go`. Its Caddy pin (`go-suite/install-caddy.sh`) is the one pin; the devcontainer's Caddy
+  named `go`. Its three callers (CI's `go`, the release's `test`, `stress`) pin `runs-on: ubuntu-24.04` as three literal pins, since its apt step needs the Ubuntu archive that `ubuntu-latest` (26.04) lacks; unpin them once `ubuntu-latest`'s image has the archive again, or before 24.04 is retired. Its Caddy pin (`go-suite/install-caddy.sh`) is the one pin; the devcontainer's Caddy
   feature is not pinned, so bump it when a rebuild moves it.
 - The `go` job checks out with `fetch-depth: 0` and passes the PR title, because **a deploy document
   may name only a released version (a `CHANGELOG.md` heading) or the one release-please will cut
