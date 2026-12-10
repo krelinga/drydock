@@ -78,7 +78,8 @@ jobs:
   test:
     needs: release-please
     if: needs.release-please.outputs.released == 'true'
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest became 26.04, whose image has no Ubuntu apt archive (socat is unlocatable).
+    runs-on: ubuntu-24.04
     # CI's go job, with its timeout.
     timeout-minutes: 30
     permissions:
