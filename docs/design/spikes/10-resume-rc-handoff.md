@@ -9,15 +9,21 @@ conversation shared with the app. This spike tests the two together, using docum
 `claude --resume <id> --rc`, with `--fork-session`, `--continue --rc`, `--resume` then
 `/remote-control`, and the picker.
 
-**Answer: yes on the terminal side (measured), as a copy, not a move; the app side is owed
-(H1–H5).** `claude --resume <id> --rc` in the conversation's folder is accepted while the server is
+**Answer: yes, as a copy, not a move: measured on the terminal side, and on the app side in one
+owner run (H1, H2, H4); H3, H5 and the archive are still owed.** `claude --resume <id> --rc` in the conversation's folder is accepted while the server is
 still serving that session. Nothing refuses it, the server is untouched, and the terminal has the
 whole history: it recalled a marker word sent before the hand-off. Remote Control comes up on a
 **new** app session, not the server's, and the bridge uploads the conversation into it (`Flushing N
 history events`). The phone's original session stays live in the environment, keeps its place in
 the server's capacity, and goes stale from then on. Without `--fork-session` the two processes share
 one local session id and one transcript file. With `--fork-session` the terminal gets its own id and
-file, with the history copied, and the server's file is left alone.
+file, with the history copied, and the server's file is left alone. In the owner's one run the app
+listed the `--resume <id> --rc` hand-off **inside the workspace's environment**, both hand-offs
+showed the history, and turns went both ways ([the owner's run](#the-owners-run-2026-12-10)). That run also found that **a server
+restart rewrites the server's transcript from the cloud's copy of its session**: what a hand-off
+without `--fork-session` wrote into that file is gone afterwards, and so is the record that tied the
+conversation to its hand-off's app session. The fork's own file is not touched, which is one more
+reason for `--fork-session`.
 
 **The variant to use is `claude --resume --fork-session --rc`** (Claude Code's own picker; or
 `claude --resume <id> --fork-session --rc`), **run in the folder the conversation ran in**, then
@@ -33,7 +39,8 @@ Drydock.
   variables (`CLAUDE_CONFIG_DIR` on a scratch config seeded like the shared volume,
   `DISABLE_AUTOUPDATER=1`, a scratch `HOME`), as in Spike 06. **Not in a workspace container:** no
   Feature environment, no `CLAUDE_ENV_FILE` prelude, one pid namespace.
-- **Date:** 2026-10-31.
+- **Date:** 2026-10-31; the owner's run of `handoff` with the human steps, 2026-12-10 (same
+  version).
 - **Harness:** [`harness-10-resume-rc/`](harness-10-resume-rc/), re-runnable. Each result names its
   mode. `handoff` ran twice on fresh scratches with the same results, and a third time by accident on
   a used one, which is why the harness now refuses a used scratch. After review, `cli`, `ids`,
@@ -43,7 +50,10 @@ Drydock.
   and the worktree-path picker row (j), added for the fifth run, on the last two. In the sixth run
   each fork row was also checked to descend from the worktree conversation (its transcript carries
   that conversation's first user record, and it recalled this run's marker), and all four did. The
-  second `takeover` run kept (f) alive 60 s before stopping it and timestamped the signal.
+  second `takeover` run kept (f) alive 60 s before stopping it and timestamped the signal. The
+  owner ran `handoff` with `WAIT_APP=300` once (2026-12-10); its H3 turn went into the wrong
+  session, so the harness gained `h35` (H3, the archive check and H5 alone, every session named by
+  what the app shows, H3's landing checked) and `selftest.sh`.
 - **Measured vs read.** Every result is *measured* unless marked *read* (read from the binary's
   bundled JavaScript, nothing run) or *inferred* (a cause that fits what was measured, not tested on
   its own).
@@ -53,7 +63,10 @@ Drydock.
   (`sdk-cli`). In the real case the server's process writes the app's turns into the same file
   (Spike 06 H1), so the local history a resume reads is the same kind of thing. But everything
   measured about the history upload below is measured **on the stand-in's transcript**. Whether the
-  server's process leaves anything that changes it is H1's to check (result 2's last row).
+  server's process leaves anything that changes it was H1's to check (result 2's last row): in the
+  owner's run it did not. The stand-in differs in one way that mattered, though: the cloud's copy of
+  the server's session stays empty, so a server restart has nothing to rewrite the transcript from
+  (result 5's last row).
 
 ---
 
@@ -68,15 +81,17 @@ Drydock.
 | 2 | History in the terminal | recalled the marker (read from the transcript, an answer written after the question) | `handoff` (a) |
 | 2 | Effect on the server | none: `Capacity: 1/4` before and after, its session process alive, its debug log gained 1 line (a heartbeat) across the terminal's turn | `handoff` (a) |
 | 2 | Who holds the local id | **two processes**: the server's (`sdk-cli`, the server's app session) and the terminal's (`cli`, the new one); the transcript stayed one chain, 0 invalid lines | `handoff` (a) |
-| 2 | Does the server's session leave a pointer a resume would follow? (stand-in) | no `bridge-session` record in its transcript and no mention of its app session id; `bridge-pointer.json` in the project directory names the server's session (`source: "standalone"`) | `handoff`, `picker` |
+| 2 | Does the server's session leave a pointer a resume would follow? | no `bridge-session` record in its transcript and no mention of its app session id; `bridge-pointer.json` in the project directory names the server's session (`source: "standalone"`). **Holds for a real app session** (owner's run: the turn came from the app, and the transcript still never names the server's app session) | `handoff`, `picker`; `handoff` H1 |
+| 2 | The app side, owner's run (H1, H2, H4) | no foreign binding: (a) `Created session …`, `Flushing 2 history events`; (b) `Flushing 10`; no `Refusing backfill` or `suppressed` in any log. The app listed (a)'s session **inside the server's environment**, showing the earlier turn; an app turn reached the terminal and a terminal turn showed in the app. One run | `handoff` H1, H2, H4 |
 | 3 | `--resume <id> --fork-session --rc` | a new local id **and** a new app session; `Flushing 4 history events` (every turn so far); marker recalled; the server's transcript unchanged (4 → 4 records) | `handoff` (b) |
 | 3 | `--resume --fork-session --rc` with no id, `--rc` bare and last | the picker lists the conversation by its first prompt or a generated title (`QUOKKA… · 1 second ago · master · 221.3KB`; in `worktree`, *Session with memorable word*); Enter → a new local id, a new app session, `Flushing 2 history events`, marker recalled, server unchanged (`Capacity: 1/4`). A bare `--rc` names the session after the folder: registry `name` `ws-65` for a clone at `…/ws` | `picker` |
 | 4 | `--continue --rc` | opened the folder's **most recent** conversation, which was (b)'s fork, not the server's session, and **reattached (b)'s app session** (`Reattaching to persisted bridge session …`) | `handoff` (c) |
 | 4 | `--resume <id>` with no flag, then `/remote-control` | the plain resume **already reattached (a)'s app session**: its registry row named it before any command was typed. `/remote-control` then opened a panel (*This session is available … Disconnect this session · Show QR code · Continue*) | `handoff` (d) |
-| 4 | Each reattach | an inbound `control_request subtype=end_session` replayed from the stream and answered `result=error`; the session stayed active and answered | `handoff` (c), (d), (e) |
+| 4 | Each reattach | an inbound `control_request subtype=end_session` replayed from the stream and answered `result=error`; the session stayed active and answered. Again in the owner's run; there every terminal, on exit, logged `refusing end_session: this process is exiting` | `handoff` (c), (d), (e) |
 | 5 | Server `SIGTERM`ed, then `--resume <id> --rc` | reattached (a)'s app session (`at seq 18`, `Unarchive … status=200`); marker recalled | `handoff` (e) |
 | 5 | Server restarted while (e) holds the conversation | same environment, same server session, `Capacity: 1/4`; two processes on the local id again; (e) unaffected | `handoff` (e2) |
-| 6 | A second `--resume <id> --rc` while (e) holds it | no refusal: `Explicit enable is taking over bridge session cse_… from local pid <e>`. **(e) is displaced while (f) is still alive.** Second run (with (f) kept alive 60 s and the signal timestamped): take-over 05:31:38.13; 16 s later (e)'s next request met `superseded_by_worker` and it closed with `4090` (*another connection took over this session … standing down*), 05:31:54.41; at the end of the 60 s its registry row's `bridgeSessionId` was `null`; (f) was SIGTERMed at 05:32:42.92, **48.5 s after the drop**, and logged `Torn down (archive=200)` at 05:32:43.26. (e)'s process stayed alive with Remote Control off. The first run (14 s from take-over to drop, then 10 s) had the drop 0.7 s before (f)'s teardown, too close to order by its output alone | `takeover` |
+| 5 | The same, after real app turns (owner's run) | the restarted server's session process logged `Hydrated 14 foreground entries from CCR v2 internal events`, and the shared transcript was then exactly those 14 records: the app's `APP1` turn and its attachments. **Every record the hand-offs had written into it was gone**: (a)'s turns, the turns the app and the terminal sent through (a), and every `bridge-session` record. (b)'s forked file was untouched. Details in [the owner's run](#the-owners-run-2026-12-10) | `handoff` (e2), H1 |
+| 6 | A second `--resume <id> --rc` while (e) holds it | no refusal: `Explicit enable is taking over bridge session cse_… from local pid <e>`. **(e) is displaced while (f) is still alive.** Second run (with (f) kept alive 60 s and the signal timestamped): take-over 05:31:38.13; 16 s later (e)'s next request met `superseded_by_worker` and it closed with `4090` (*another connection took over this session … standing down*), 05:31:54.41; at the end of the 60 s its registry row's `bridgeSessionId` was `null`; (f) was SIGTERMed at 05:32:42.92, **48.5 s after the drop**, and logged `Torn down (archive=200)` at 05:32:43.26. (e)'s process stayed alive with Remote Control off. The first run (14 s from take-over to drop, then 10 s) had the drop 0.7 s before (f)'s teardown, too close to order by its output alone. **Holds only while the transcript still carries (e)'s `bridge-session` record.** In the owner's run the server restarted between (e) and (f) and erased it (result 5's last row): (f) took nothing over, minted a new app session (`Created session …`, `Flushing 2 history events`: the app's first turn only), and (e) logged no `4090` and no `superseded_by_worker`. All earlier `handoff` and `takeover` runs had the stand-in's history, which a restart does not rewrite. So whether a second terminal takes the first one's app session over depends on whether the server restarted in between | `takeover`; `handoff` (f), owner's run |
 | 7 | `--resume session_…` or `--resume cse_…` (the ids Drydock knows) | not an id to it: the picker opens searching for it, `No sessions match "session_…"` | `ids` |
 | 7 | Where the local id is | not in the server's tail or debug log. The session process's argv is `--session-id cse_…` and `--sdk-url https://api.anthropic.com/v1/code/sessions/cse_…`. The local id is a **version-5 UUID, `uuid5(3ab19d7e-9f35-45c2-926e-75e271cc60b3, <the --sdk-url>)`**: computed over each of the binary's 21 distinct UUID literals as the namespace and each name the process was handed, that pair, and only it, gives the local id (measured). The binary calls it *"a uuidv5 of the session id in its `cse_` form … the same for the life of the cloud session … until a /clear in the session"* (*read*). The live-session registry `$CLAUDE_CONFIG_DIR/sessions/<pid>.json` also maps `bridgeSessionId` → `sessionId` | `ids` |
 | 8 | A `claude -w` worktree conversation, `--resume <id>` from the clone's path | accepted, and it **runs in the worktree** (registry `cwd` = `.claude/worktrees/<name>`); marker recalled; with `--rc`, a new app session as in (a). That the transcript's `worktree-state` record is what moves it is *inferred* (the binary's resume restores it; the record was not removed to test it) | `worktree` (a), (b) |
@@ -107,7 +122,9 @@ That upload was measured on the stand-in's transcript. The binary has several re
 its own in the transcript, which the stand-in cannot write, the resume could mint its session with
 the history not uploaded: the terminal would have the history and the app session would not. H1
 checks the transcript for it, and H2 and H4 check what the app shows. The harness now prints the
-persistence sync's lines with the bridge's, so a refusal shows in the run's output.
+persistence sync's lines with the bridge's, so a refusal shows in the run's output. In the owner's
+run, with a real app turn as the history, neither happened: (a) uploaded 2 history events and (b)
+10, and the app showed the history in (a)'s and (b)'s sessions (H2, H4).
 
 Nothing told the server. It kept serving its session, unchanged, and the registry then listed two
 live processes on the one local id. This is Spike 06's "second writer", with Remote Control
@@ -115,7 +132,9 @@ added: the terminal's turns go to the new app session and into the shared file. 
 session process loads its history from the API (Spike 06 result 3), so it never sees them. A turn
 the phone sends into the *original* session after the hand-off is the second writer on that file,
 and Spike 06 result 4 shows what that does on an interactive conversation: two branches in one file.
-For a server session it is still unmeasured (H3).
+For a server session it is still unmeasured (H3). And the shared file does not keep the terminal's
+part: the next server restart rewrites it from the cloud's copy of the server's session (result 5's
+last row).
 
 A bare `--rc` last works (result 3, `picker`) and names the session after the folder. `--rc` takes
 an optional `[name]`, so a plain argument after it would be taken as the name: a command Drydock
@@ -125,7 +144,8 @@ ships should put `--rc` last.
 
 `--fork-session` gives the terminal a new local id and a new transcript with the history copied in
 (the forked file's records keep their `uuid`s). The bridge uploads all of it, and the server's
-file is not touched afterwards. That removes the two-writer problem at its source. The phone's
+file is not touched afterwards. That removes the two-writer problem at its source, and the fork's
+file is the terminal's alone, so a server restart does not rewrite it (the owner's run). The phone's
 session and the laptop's are then two conversations that share a past: the phone can keep using
 its own, and the laptop's is a separate app session.
 
@@ -144,15 +164,20 @@ The hand-off copies the conversation; it does not move the phone's session. So:
   variant), until it is archived or ended.
 - **Repeated hand-offs fill the capacity.** Each conversation handed off leaves its phone session
   behind. Four of them and the server has no room for a new one.
-- **The card's *Open in Claude* link no longer leads to the live conversation.** It opens the
-  environment, which lists the stale session. The continued one is a separate app session, which by
-  Spike 06 H1/H2 the app lists under *Remote Control* (H2 to confirm).
+- **The card's *Open in Claude* link opens the environment, which lists the stale session beside the
+  live one.** The continued conversation is a separate app session. Spike 06 H1/H2 found a terminal's
+  `claude --rc` session listed under *Remote Control*, outside the environment, but in the owner's
+  run the app listed (a)'s hand-off (`--resume <id> --rc`) **inside** the server's environment. Where
+  it lists (b)'s, the recommended `--fork-session` one, was not recorded. One run; why the two differ
+  is not known (*inferred*, untested: a resume of the server's conversation may carry its
+  environment).
 - **A phone user typing in the old session diverges silently.** The turn goes to the server's
   session process; the terminal never sees it. Without `--fork-session` it is also a second writer
   on the terminal's transcript (H3).
 
 So the hand-off ends with archiving the phone's session in the app. Whether archiving it frees the
-server's place is owed (H4).
+server's place is owed: the owner's run did not archive (`Capacity: 1/4` held from H1 to the
+server's `SIGTERM`), and `h35` now asks for it explicitly.
 
 ### 4 — A conversation remembers its app session, and `--continue` is not a handle
 
@@ -160,7 +185,10 @@ Once a terminal has held Remote Control on a conversation, the transcript carrie
 records naming that app session, and **every later resume of it reattaches that session, `--rc` or
 not**. The plain `--resume` in (d) was back on (a)'s app session before anything was typed. Spike
 06 result 4 saw the same thing from `--continue`. So a hand-off is sticky: an operator who resumes
-the conversation later, for any reason, puts it back in the app.
+the conversation later, for any reason, puts it back in the app. **Until the server restarts**, for
+a hand-off without `--fork-session`: the restart rewrites the shared transcript and its
+`bridge-session` records go with it (result 5's last row), so the next resume mints a new app session
+instead. A fork's `bridge-session` records are in its own file, which the restart does not touch.
 
 `--continue --rc` means "the most recent conversation in this folder". After (b), that was the fork,
 not the server's session. Spike 06 also saw it open the server's session on one run and find nothing
@@ -169,7 +197,12 @@ on another. It cannot be what a button runs.
 ### 5–6 — Restarts and a second terminal
 
 A server restart while the hand-off holds the conversation brings the server back on its own
-environment and session (Spike 02), next to the terminal, and neither notices the other. A second
+environment and session (Spike 02), next to the terminal, and neither process notices the other.
+**The transcript notices.** When the server's session has had turns from the app, the restarted
+session process rebuilds the local transcript from the cloud's copy of that session (`Hydrated N
+foreground entries`), and whatever else had written the file is gone (result 5's last row, the
+owner's run). The stand-in runs never saw it, *inferred* to be because the stand-in's turn never
+reached the cloud's copy. A second
 `--resume <id> --rc` for a conversation another terminal is serving is **not refused**: it takes the
 app session over (`Explicit enable is taking over … from local pid`). The first terminal is
 displaced while the second is still running: its next request, 14 and 16 s after the take-over in
@@ -179,7 +212,12 @@ before it was stopped, so the order is not a matter of timing resolution. When t
 archives the app session. The first draft of this report read the order the other way (the first
 dropped after the second exited). Without `--rc`, Spike 06 result 4 got `Remote Control not started here … run /remote-control
 to move it`. With `--rc` the operator asked for the move, so it happens. One terminal per
-conversation is the rule.
+conversation is the rule. The take-over needs the first terminal's `bridge-session` record in the
+transcript, though: in the owner's run the server restarted between (e) and (f), the record was
+gone, and (f) minted a session of its own beside (e), with only the history the restart left. So a
+second terminal either stands the first down or opens a second app session next to it, depending
+on whether the server restarted in between, and neither is visible from the terminal before it
+happens.
 
 ### 7 — From Drydock's id to the one `--resume` takes
 
@@ -226,6 +264,80 @@ must be run from there.
 
 ---
 
+## The owner's run (2026-12-10)
+
+`./setup.sh /tmp/s10h && S=/tmp/s10h WAIT_APP=300 ./run.sh handoff`, 21:16–21:28 UTC, Claude Code
+`2.1.289`, with the owner at the app for the human steps. The reap was clean. The run's own output
+was not kept, so what follows is read from its logs (`$S/run/handoff/`: the panes' captures and
+each process's `--debug-file`) and the transcripts. Times are UTC, from debug-log lines and transcript records. *Owner*
+marks what the owner saw in the app and reported afterwards.
+
+| Step | Result | Evidence |
+|---|---|---|
+| H1 | **Done.** The app's turn reached the server's session, and nothing in the transcript looked like a foreign binding. The server renamed the session to the message's text on arrival | the server's transcript: the `APP1` turn at 21:17:47; the server's debug log, 21:17:47: `[bridge:title] derived title for session_…: Remember the word QUOKKA…`; (a)'s debug log, 21:17:49–50: `Created session …`, `Flushing 2 history events`; (b)'s, 21:21:43: `Flushing 10 history events`; `Refusing backfill` and `suppressed` in no log. The transcript never names the server's app session, and `bridge-pointer.json` says `source: "standalone"`: result 2's last row holds for a real session |
+| H2 | **Done.** *Owner:* `ddspike10a` was listed **inside the server's environment**, and the earlier `QUOKKA`/`APP1` message was visible in it. `TERM2` appeared in `ddspike10a`; the owner thinks it did not appear in the original session (not certain) | (a)'s debug log, 21:19:40: `Injecting inbound user message: Reply with exactly APP2 …`; `TERM2` typed at 21:19:49 (its record in the transcript). The server's session process logged one inbound user event in its whole life, `APP1`'s, which fits the owner's recollection but does not show what the app displayed |
+| H3 | **Not exercised.** `APP3` went into `ddspike10a`, not the original | (a)'s debug log, 21:21:32: `Injecting inbound user message: Reply with exactly APP3 …`; no inbound user event at the server's session process. The run named the original by its first name (`ddspike10-<two words>`) and its id, but the server had renamed it at H1 to *Remember the word QUOKKA…*, which is what the app showed. The only `ddspike10…` name left in the environment was (a)'s |
+| H4 | **Done.** *Owner:* `ddspike10b` showed the history, and the owner watched the conversation go back and forth live. Where the app listed it was not recorded | (b)'s debug log, 21:22:58: `Injecting inbound user message: Reply with exactly APP4 …`; `TERM4` at 21:23:08 in the fork's transcript |
+| Archive | **Not exercised:** the owner did not archive the original | the server's screen showed `Capacity: 1/4` from H1 until its `SIGTERM` at 21:25:05 |
+| H5 | **Not done:** no session was started from the app | no worktree under the clone, the capacity never above `1/4`, no `WOMBAT` or `OK5` in any transcript. The README's H5 asked for a shell procedure in parallel with a timed run |
+| Reattach and exit | as result 4: each reattach's replayed `end_session` answered `result=error` | (c), (d), (e); and each terminal, on exit: `refusing end_session: this process is exiting` |
+
+The harness's answer to H3 and H5 is the `h35` mode: H1 (to seed the history), H3, the archive check
+and H5, and nothing else. Every banner names the original by the title the server derived (read
+from its debug log) and says which name is not it. H3 reads where the turn landed and prints `NOT
+MEASURED` if it went into the copy. The archive is a prompt with the capacity printed before and
+after. H5's shell part is done by the run itself. See the [harness README](harness-10-resume-rc/README.md#the-human-steps-h1h5).
+
+### A server restart rewrites the server's transcript
+
+In this order, all measured:
+
+1. From 21:17 to 21:25 the shared transcript (the server's local id, result 2) was written by (a)
+   and by the processes that resumed it later. When (b) forked it at 21:21:42 it copied ten turn
+   records: `APP1`, (a)'s question for the marker, `APP2`, `TERM2`, `APP3`, each with its answer.
+   (d) at 21:24:12 and (e) at 21:25:08 reattached (a)'s app session from the `bridge-session`
+   record it held (`at seq 45`, `at seq 51`).
+2. The server was `SIGTERM`ed at 21:25:05 and restarted. At 21:25:36.227 its session process logged
+   `Hydrated 14 foreground entries from CCR v2 internal events`. The session's `ccr-tip.json` was
+   written in the same millisecond.
+3. The transcript's first 14 records are now exactly the app's `APP1` turn: its user record, its
+   answer and their 12 attachment records. Nothing else from before the restart is in it. Gone are
+   (a)'s question, `APP2`, `TERM2`, `APP3`, (d)'s and (e)'s questions, and every `bridge-session`
+   record. The records after those 14 were written after the restart.
+4. (f) at 21:25:56 found no `bridge-session` record to take over. It minted a new app session
+   (`Created session …`, `Flushing 2 history events`: `APP1` alone), and (e) logged neither `4090`
+   nor `superseded_by_worker` before it exited at 21:28:07. Result 6's take-over did not happen.
+5. (b)'s forked file was last written at 21:24:10 (by (c), which `--continue` opened on it). The
+   restart did not touch it, and every turn is still in it.
+
+*Inferred*, not tested on its own: that the hydration is what rewrote the file. The count matches,
+it happened at the same moment, and nothing else ran then. Also *inferred*: why the earlier
+`handoff` and `takeover` runs never saw it. Their history was the stand-in's, typed into a terminal,
+so the cloud's copy of the server's session had no events (this run's first server start, on a
+fresh session, logged `Hydrated 0`), and their (f) found (e)'s record and took it over. Their logs
+are gone. This is **one run and one restart**. Whether every restart does it, and what decides which
+events count as *foreground*, is not measured. `handoff` now prints the hydration line and the
+transcript's records before and after (e2), so the next run re-measures it.
+
+**What it means for Drydock.** A workspace's `remote-control` server restarts on stop and start, on
+a rebuild, at boot, and after a crash under the supervisor's backoff (design §8). By this run, each
+restart resets the local transcript of every server session the app has used to the app's own view
+of it. So:
+
+- **A `--fork-session` hand-off is unaffected.** Its transcript is its own file. The recommendation
+  stands, with one more reason behind it.
+- **A hand-off without `--fork-session` loses its local half at the next restart.** Its turns and its
+  `bridge-session` record go from the shared file. A later `claude --resume <id>` finds the phone's
+  part alone and mints a new app session instead of reattaching. Whether the terminal's own app
+  session still shows those turns in the app is not checked (*inferred* yes: they were uploaded).
+  Result 4's "a hand-off is sticky" and result 6's take-over hold only between restarts, and the
+  alternative in [What Drydock would build](#what-drydock-would-build) 1 is withdrawn.
+- **Nothing in Drydock reads a transcript**, so nothing Drydock does breaks. The by-id route (3)
+  computes the server's local id. After a restart that id names the app's view of the conversation,
+  which is what the phone shows (*inferred*).
+
+---
+
 ## Verdict
 
 **Use `claude --resume --fork-session --rc` and pick (or `claude --resume <id> --fork-session
@@ -234,23 +346,27 @@ for the server's first session, its worktree for a session that ran in one. Then
 session.** On the terminal side it does everything the owner's flow asks for: it is accepted while
 the phone's session is live, it brings the whole local history, it leaves the server and its
 capacity alone, and it shares the continued conversation to the app as a new Remote Control session
-that carries the history. `--fork-session` keeps the phone's file and the laptop's apart, so nothing
-writes one transcript twice. Its cost is that it drops a worktree binding, which is why the folder
+that carries the history. In the owner's run the app showed that history and turns went both ways
+(H4). `--fork-session` keeps the phone's file and the laptop's apart, so nothing writes one
+transcript twice, and a server restart, which rewrites the server's own transcript, leaves the
+fork's alone. Its cost is that it drops a worktree binding, which is why the folder
 matters: run from the clone, a worktree conversation continues in the clone, away from its work.
 Without `--fork-session` a resume from the clone follows the conversation into its worktree, but the
-phone's session and the laptop's then share a file and a local id, and the phone can fork it.
+phone's session and the laptop's then share a file and a local id, the phone can fork it, and the
+next server restart erases the laptop's part of it.
 
 What it is not: a move of the phone's session. The original stays in the environment, with the
 history up to the hand-off and nothing after, holding a place in the server's capacity, and the
-card's link still leads to it. Hence the archive. The continued conversation is a new session, which
-by Spike 06's H1 and H2 the app lists under **"Remote Control"**, not in the environment. That is an
-extrapolation until H2. Whether the app *shows* the uploaded history (the binary can refuse the
-upload on a foreign binding, and only the stand-in was measured), and whether turns flow both ways,
-are H1, H2 and H4.
+card's link still leads to it. Hence the archive, though whether archiving frees the place is still
+owed. The continued conversation is a new session. Spike 06 had a terminal's `claude --rc` session
+listed under **"Remote Control"**, but in the owner's run the app listed the `--resume <id> --rc`
+hand-off **in the workspace's environment**, beside the original (H2; one run, and where the fork
+was listed was not recorded).
 
 `--continue --rc` is out (result 4). A plain `--resume` of a conversation that once held Remote
-Control re-shares it without asking, and a second `--rc` on a served conversation takes it over and
-stands the first terminal down. Both belong in the docs sentence.
+Control re-shares it without asking (until a server restart erases the record it follows), and a
+second `--rc` on a served conversation takes it over and stands the first terminal down, or, after
+a server restart, opens a second app session beside it. Both belong in the docs sentence.
 
 ## What Drydock would build
 
@@ -262,15 +378,19 @@ stands the first terminal down. Both belong in the docs sentence.
    again. A wrong folder is not refused: picked from the workspace folder, a conversation that ran
    in a worktree silently continues in the workspace folder, away from its work. Then archive the
    phone's session in the app: it stays in the environment, holds one of the server's four places,
-   and anything typed there afterwards does not reach this terminal. The continued conversation
-   appears in the app under Remote Control.* Where the server keeps the worktrees of the sessions
+   and anything typed there afterwards does not reach this terminal. The continued conversation is
+   a new session in the app.* Where the app lists it is left out until the fork's listing is
+   recorded (the owner's run saw `--resume --rc`'s in the environment, not under *Remote Control*
+   as Spike 06 led this report to expect). Where the server keeps the worktrees of the sessions
    the app starts (under `.claude/worktrees/`, like `claude -w`'s, or elsewhere) is H5's to say, so
-   the sentence names no path until then. Gate it on H2, H4 and H5. Measured on the host, so one
+   the sentence names no path until then. H2 and H4 are done; gate it on H5 and the archive check
+   (`h35`). Measured on the host, so one
    run in a real workspace container should go with it (Spike 06 owes the same for `claude --rc`).
-   The alternative to finding the folder is a plain `claude --resume --rc` from the workspace
-   folder, which follows a worktree conversation into its worktree (result 8, measured) but shares
-   the phone session's transcript and local id: the two-writer cost `--fork-session` exists to
-   avoid.
+   This report used to offer an alternative to finding the folder: a plain `claude --resume --rc`
+   from the workspace folder, which follows a worktree conversation into its worktree (result 8).
+   It is withdrawn. It shares the phone session's transcript and local id, and the owner's run
+   showed the next server restart erasing everything the terminal wrote there ([the owner's
+   run](#a-server-restart-rewrites-the-servers-transcript)).
 2. **An extension command, "Continue a phone session here"**, for the attached-container window.
    It sends nothing to Drydock and mutates nothing, so it is outside the extension's rule-1 gate
    (extension design §8). It first offers a quick-pick of the workspace folder and each of its git
@@ -298,28 +418,35 @@ stands the first terminal down. Both belong in the docs sentence.
 
 ## Owed (needs a human at the Claude app)
 
-H1–H5 in the [harness README](harness-10-resume-rc/README.md#the-human-steps-h1h5), all from
-one run: `./setup.sh /tmp/s10h && S=/tmp/s10h WAIT_APP=300 ./run.sh handoff`.
+H1, H2 and H4 are done ([the owner's run](#the-owners-run-2026-12-10)). The rest is one run of
+`h35` on a fresh scratch (the steps are in the [harness
+README](harness-10-resume-rc/README.md#the-human-steps-h1h5)):
 
-- **H1** — the real start: a marker turn sent from the app into the server's session. Also checks
-  whether the server's process leaves anything in the transcript a resume would follow or treat as
-  a foreign binding (result 2's last row and section 2, which measured only the stand-in).
-- **H2** — after `--resume <id> --rc`: where the app lists the new session, whether it shows the
-  history (and whether the debug log says `Refusing backfill` or `suppressed`), and whether an app
-  turn reaches the terminal and a terminal turn reaches the app.
-- **H3** — a turn into the phone's original session after the hand-off: does the shared file fork,
-  and does the terminal see it (expected: no)?
-- **H4** — H2 for `--fork-session`, the recommended variant; then archive the phone's original
-  session and record whether the server's capacity drops.
-- **H5** — the same for a session the server spawned in a worktree: where the worktree is, and
-  that a fork resumed from that worktree runs there (and, from the clone's path, in the clone).
+```sh
+cd docs/design/spikes/harness-10-resume-rc
+./setup.sh /tmp/s10i && S=/tmp/s10i WAIT_APP=300 ./run.sh h35
+S=/tmp/s10i ./reap.sh && rm -rf /tmp/s10i
+```
+
+- **H3** — a turn into the phone's original session (titled by its first message) after the
+  hand-off: does the shared file fork, and does the terminal see it (expected: no)?
+- **The archive check** — archive the original after the `--fork-session` hand-off and record
+  whether the server's capacity drops.
+- **H5** — a session the server spawns (`--spawn worktree`): where its worktree is, and whether a
+  fork resumed from that worktree runs there (and, from the clone's path, in the clone).
+- Also owed from H4: where the app lists the `--fork-session` session. `h35` asks the same for H5's
+  fork.
 
 ## Open questions
 
 - What the app shows for a hand-off session after the terminal exits (`Torn down (archive=200)`;
   a later resume `Unarchive`s it, result 5). This is Spike 06's open question, unchanged.
 - What the replayed `end_session` control request answered `error` on each reattach is (result 4).
-  It was harmless here.
+  It was harmless here, and again in the owner's run.
+- The restart's rewrite (result 5's last row): does every restart do it, which events count as
+  *foreground*, and does the app still show a plain hand-off's turns after it? One run so far.
+- Why the app listed the `--resume <id> --rc` hand-off in the server's environment when Spike 06's
+  `claude --rc` session was listed under *Remote Control*.
 - What a `/clear` in the app does to the local id and the transcript a resume finds (result 7's
   *read*).
 
@@ -334,6 +461,10 @@ cd docs/design/spikes/harness-10-resume-rc
 ./setup.sh /tmp/s10d && S=/tmp/s10d ./run.sh worktree   # fresh, for the picker rows (i), (j)
 for s in /tmp/s10a /tmp/s10b /tmp/s10c /tmp/s10d; do S=$s ./reap.sh || break; done
 rm -rf /tmp/s10a /tmp/s10b /tmp/s10c /tmp/s10d
+# with the owner at the app (a fresh scratch each):
+./setup.sh /tmp/s10h && S=/tmp/s10h WAIT_APP=300 ./run.sh handoff   # H1-H4, (c)-(f)
+./setup.sh /tmp/s10i && S=/tmp/s10i WAIT_APP=300 ./run.sh h35       # H3, the archive check, H5
+./selftest.sh   # the harness's own checks, offline
 ```
 
 `setup.sh` refuses unless the copied access token's `expiresAt` is at least an hour away, and every
