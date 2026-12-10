@@ -41,7 +41,8 @@ concurrency:
 
 jobs:
   stress:
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest became 26.04, whose image has no Ubuntu apt archive (socat is unlocatable).
+    runs-on: ubuntu-24.04
     # 60 minutes from the job's start. The tests stop for good at minute 52
     # (stress.sh), whatever the inputs say, so the filing step always has room.
     timeout-minutes: 60
