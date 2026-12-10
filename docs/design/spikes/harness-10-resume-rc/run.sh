@@ -19,6 +19,14 @@
 #             it waits that long for the owner to send the turn from the app
 #             instead, and at (a) and (b) for app turns (H1-H4 in the README).
 #             Needs a fresh scratch each run (it refuses a used one).
+#   h35       the human steps the first owner run did not exercise, alone:
+#             H1 (the history, from the app), (a) and H3 (a turn into the
+#             original session after the hand-off), (b) and the archive check
+#             (capacity before and after archiving the original), then H5 (a
+#             session the server spawns, which the run itself then forks from
+#             its folder and from the clone). WAIT_APP>0 and a terminal on
+#             stdin (it asks the owner to type what the app shows). Fresh
+#             scratch too.
 #   picker    handoff's server and history, then `claude --resume --fork-session
 #             --rc` with no id (Claude Code's picker; a bare trailing --rc, the
 #             docs sentence's exact form), Enter on the first row. Fresh
@@ -45,7 +53,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="${1:?usage: S=<scratch> ./run.sh <mode>}"
 case "$MODE" in
-  cli|handoff|picker|takeover|ids|worktree) ;;
+  cli|handoff|h35|picker|takeover|ids|worktree) ;;
   *) printf 'unknown mode: %s\n' "$MODE"; exit 2 ;;
 esac
 : "${S:?set S to the scratch dir setup.sh built}"
@@ -56,11 +64,18 @@ W_APP="${WAIT_APP:-0}"
 is_uint() { case $1 in ''|0?*|*[!0123456789]*) return 1 ;; esac; [ "${#1}" -le 15 ]; }
 is_uint "$W_APP" || { printf 'REFUSING: WAIT_APP=%s is not a whole number of seconds (no leading zero, at most 15 digits)\n' "$W_APP"; exit 2; }
 # The minutes each mode may run: 15 unattended (the longest, handoff, takes
-# about 9), and handoff waits up to four times on the owner (H1-H4). The other
-# live modes have no human step but H1's, which they do not offer: refuse it.
+# about 9), and handoff waits up to four times on the owner (H1-H4). h35
+# waits at most H35_WAITS times, each bounded by WAIT_APP: H1, H3, H3's
+# answer, the archive's answer, H5's session, H5's answer. The other live
+# modes have no human step: refuse WAIT_APP there.
+H35_WAITS=6
 case "$MODE" in
   handoff) MODE_MIN=$(( (4 * W_APP + 59) / 60 + 15 )) ;;
-  *) [ "$W_APP" -eq 0 ] || { printf 'REFUSING: WAIT_APP is for handoff only (the human steps are there)\n'; exit 2; }
+  h35)
+    [ "$W_APP" -gt 0 ] || { printf 'REFUSING: h35 is the human steps alone; set WAIT_APP (e.g. 300)\n'; exit 2; }
+    [ -t 0 ] || { printf 'REFUSING: h35 asks the owner to type what the app shows; run it from a terminal (stdin is not one)\n'; exit 2; }
+    MODE_MIN=$(( (H35_WAITS * W_APP + 59) / 60 + 15 )) ;;
+  *) [ "$W_APP" -eq 0 ] || { printf 'REFUSING: WAIT_APP is for handoff and h35 only (the human steps are there)\n'; exit 2; }
      MODE_MIN=15 ;;
 esac
 RUN="$S/run/$MODE"
@@ -124,6 +139,145 @@ takeover_watch() {
   mark "$e" "$RUN/$e.log"
 }
 
+# --- The human steps' helpers. B, E, F, U and SDBG are set by then.
+
+# answer <step> <question>: one typed line from the owner, bounded by WAIT_APP
+# (counted in the token guard), kept in $RUN/answers.txt beside the logs, so
+# what the app showed is recorded at the moment it was seen.
+answer() {
+  local a=""
+  printf '>> %s: %s\n>> type it and press Enter (%s s): ' "$1" "$2" "$W_APP"
+  IFS= read -r -t "$W_APP" a || { a="(no answer in ${W_APP} s)"; printf '\n'; }
+  printf '%s\t%s\t%s\n' "$1" "$2" "$a" >> "$RUN/answers.txt"
+  say "  recorded ($1): $a"
+}
+
+# The name the app shows for the server's original session: the title the
+# server derived from the first message (H1's), as its debug log records it,
+# or that message itself if the log has no such line.
+orig_title() {
+  local d; d=$(srv_title "$RUN/srv.log.debug" "$B" derived)
+  printf '%s' "${d:-Remember the word $MARKER. Reply with exactly APP1 and nothing else.}"
+}
+
+# h3 <pane> <name> [ask]: the hand-off <pane> (its app session named <name>) holds
+# the server's conversation; the owner sends a turn into the ORIGINAL session.
+# Where it landed is read, not asked: the server's session process logs every
+# inbound user event (`event_type=user`), and the hand-off's bridge logs
+# `Injecting inbound user message: <text>`. The wrong one is NOT MEASURED.
+h3() {
+  local p="$1" name="$2" t0 before got=""
+  before=$(turns "$F"); t0=$(now); sleep 1
+  banner "HUMAN STEP H3: a turn into the ORIGINAL session (you have ${W_APP} s)" \
+    "In the app, open the environment https://claude.ai/code?environment=$E" \
+    "and in it the session titled:" \
+    "    $(orig_title)" \
+    "(the one you sent APP1 in). NOT \"$name\": that is the hand-off's copy." \
+    "Send exactly:" \
+    "    Reply with exactly APP3 and nothing else."
+  for _ in $(seq 1 "$W_APP"); do
+    since "$SDBG" "$t0" 'event_type=user' && { got=orig; break; }
+    since "$RUN/$p.debug" "$t0" 'Injecting inbound user message: Reply with exactly APP3' && { got=wrong; break; }
+    sleep 1
+  done
+  sleep 8
+  case "$got" in
+    orig) say "  H3: APP3 reached the server's session process ($B), the original" ;;
+    wrong) say "  H3 NOT MEASURED: APP3 went into the hand-off's session ($name), not the original."
+           say "  Re-run H3 with ./run.sh h35 on a fresh scratch."; return 0 ;;
+    *) say "  H3 NOT MEASURED: no APP3 reached either session in ${W_APP} s"; return 0 ;;
+  esac
+  say "  the shared transcript ($before -> $(turns "$F") records; two leaves = the file forked):"
+  TREE "$F" | sed 's/^/    /'
+  say "  did APP3 reach the terminal ($p)? bridge injected it: $(since "$RUN/$p.debug" "$t0" 'Reply with exactly APP3' && echo yes || echo no); screen lines: $(screen "$p" | grep -c 'APP3')"
+  # Only h35 asks: its token guard counts this wait, handoff's does not.
+  [ "${3:-}" = ask ] && answer H3 "in the app: does APP3 show in the original session, and in \"$name\"? (e.g. original yes, $name no)"
+  return 0
+}
+
+# archive_check <name>: the hand-off continues in <name>; the owner archives
+# the original in the app. Capacity, the original's session process and the
+# server's sessions before and after.
+archive_check() {
+  local name="$1" c0 c1 t0 sp
+  sp=$(live_rows | jq -r --arg b "$B" 'select(.entrypoint == "sdk-cli" and .bridgeSessionId == $b) | .pid' | head -1)
+  c0=$(srvcap); t0=$(now); sleep 1
+  banner "ARCHIVE: the ORIGINAL session (you have ${W_APP} s)" \
+    "The server now shows $c0 (the original holds one place)." \
+    "In the app, archive the session titled:" \
+    "    $(orig_title)" \
+    "NOT \"$name\": that is the hand-off you continue in." \
+    "Then come back here and answer the question below."
+  answer ARCHIVE "did the app archive it, and is it gone from the environment's list? (e.g. archived, gone)"
+  for _ in $(seq 1 30); do c1=$(srvcap); [ "$c1" != "$c0" ] && break; sleep 1; done
+  say "  capacity: before $c0, after $c1$([ "$c1" = "$c0" ] && echo ' (unchanged after 30 s)')"
+  say "  the original's session process (pid ${sp:-?}) alive: $([ -n "$sp" ] && kill -0 "$sp" 2>/dev/null && echo yes || echo no)"
+  srvstate "$RUN/srv.log"
+  say "  the server since the archive:"; gained "$RUN/srv.log.debug" "$t0"
+  say "  the original's session process since:"; gained "$SDBG" "$t0"
+}
+
+# h5fork <tag> <dir> <local id> <its transcript> <marker>: fork the server's
+# spawned session from <dir> as the docs sentence would, and say where it runs
+# and whether it descends from it (its first user record, and the marker).
+# A trust menu is reported, never answered.
+h5fork() {
+  local tag="$1" dir="$2" sid="$3" orig="$4" mk="$5" row id ff u0 ans
+  case "$(_rp "$dir")/" in "$(_rp "$S")"/*) ;; *) say "  ($tag) NOT RUN: $dir is outside the scratch $S"; return 0 ;; esac
+  say "--- ($tag) claude --resume <the spawned session> --fork-session --rc, from $dir"
+  variant "$tag" "$dir" --resume "$sid" --fork-session --rc "ddspike10$tag"
+  if grep -aqiE 'trust this folder' <<<"$(screen "$tag")"; then
+    say "  ($tag) the trust menu: $dir has no trust record (left unanswered)"; return 0
+  fi
+  row=$(live_rows | jq -c --arg p "$(panepid "$tag")" 'select((.pid|tostring) == $p) | {sessionId, bridgeSessionId, cwd}')
+  id=$(jq -r '.sessionId // empty' <<<"$row")
+  ff=$(ls -t "$CFG"/projects/*/"$id".jsonl 2>/dev/null | head -1)
+  u0=$(jq -r 'select(.type == "user") | .uuid' "$orig" 2>/dev/null | head -1)
+  say "  runs in: $(jq -r '.cwd // "?"' <<<"$row")  (the spawned session ran in $H5CWD; the clone is $WS)"
+  [ -n "$ff" ] && say "  worktree-state records in its transcript: $(grep -ac '"worktree-state"' "$ff")"
+  ans=""; [ -n "$id" ] && ans=$(ask "$tag")
+  say "  history? $ans"
+  if [ -n "$u0" ] && [ -n "$ff" ] && grep -aqF "\"uuid\":\"$u0\"" "$ff" && grep -qF -- "$mk" <<<"$ans"; then
+    say "  DESCENDS from $sid: carries its first user record and recalled $mk"
+  else
+    say "  MISMATCH: not shown to be a fork of $sid"
+  fi
+}
+
+# h5: a session the server spawns (--spawn worktree), started by the owner in
+# the app; the run finds it by its marker, then forks it itself.
+h5() {
+  local wm="WOMBAT${MARKER#QUOKKA}" f="" sid row
+  banner "HUMAN STEP H5: a NEW session the server spawns (you have ${W_APP} s)" \
+    "In the app, open the environment https://claude.ai/code?environment=$E" \
+    "and start a NEW session in it (do not open any session already listed)." \
+    "Send exactly:" \
+    "    Remember the word $wm. Reply with exactly OK5 and nothing else." \
+    "Then watch here: the run resumes it from the terminal itself. No shell step."
+  for _ in $(seq 1 "$W_APP"); do
+    f=$(grep -alF "$wm" "$CFG"/projects/*/*.jsonl 2>/dev/null | head -1)
+    [ -n "$f" ] && [ "$(turns "$f")" -ge 2 ] && break
+    f=""; sleep 1
+  done
+  [ -n "$f" ] || { say "  H5 NOT MEASURED: no transcript carries $wm after ${W_APP} s"; return 0; }
+  sid=$(basename "$f" .jsonl)
+  row=$(live_rows | jq -c --arg s "$sid" 'select(.sessionId == $s) | {pid, sessionId, bridgeSessionId, entrypoint, cwd}' | head -1)
+  H5CWD=$(jq -r '.cwd // empty' <<<"$row")
+  say "  the spawned session: ${row:-no live registry row}"
+  say "  its transcript: ${f#"$CFG"/projects/}; worktree-state records: $(grep -ac '"worktree-state"' "$f")"
+  say "  git worktrees: $(git -C "$WS" worktree list | tr '\n' ';')"
+  srvstate "$RUN/srv.log"
+  [ -n "$H5CWD" ] || { say "  H5: cannot say where it runs (no live row); not forked"; return 0; }
+  h5fork h5w "$H5CWD" "$sid" "$f" "$wm"
+  answer H5 "in the app: where is \"ddspike10h5w\" listed (in the environment / under Remote Control / not at all), and does it show the $wm turn?"
+  term h5w
+  if [ "$(_rp "$H5CWD")" = "$(_rp "$WS")" ]; then
+    say "  the server ran it in the clone itself, not a worktree: no second fork to compare"
+  else
+    h5fork h5c "$WS" "$sid" "$f" "$wm"; term h5c
+  fi
+}
+
 case "$MODE" in
 # ---------------------------------------------------------------------------
 cli)
@@ -144,7 +298,7 @@ cli)
   strings -n 8 "$bin" | grep -aoE "(another Claude Code on this machine[^\`]{0,10}|already has Remote Control for this conversation|Can't open [^\"]{0,60}|cannot resume into worktree|to continue without the worktree, re-run with --fork-session[^\`]{0,40}|--session-id can only be used with --continue or --resume if --fork-session is also specified)" | sort -u | sed 's/^/    /'
   ;;
 # ---------------------------------------------------------------------------
-handoff|picker|takeover)
+handoff|h35|picker|takeover)
   say "=== the hand-off, against the server's own session"
   start_server "$RUN/srv.log" || exit 1
   B=$(sessids "$RUN/srv.log" | awk '{print $1}'); E=$(envid "$RUN/srv.log")
@@ -161,12 +315,17 @@ handoff|picker|takeover)
 
   say "--- history into the server's session"
   if [ "$W_APP" -gt 0 ]; then
-    say "  HUMAN STEP H1: open https://claude.ai/code?environment=$E , open the session"
-    say "  named $(clean "$RUN/srv.log" | grep -aoE 'ddspike10-[a-z]+-[a-z]+' | tail -1), and send:"
-    say "    Remember the word $MARKER. Reply with exactly APP1 and nothing else."
-    say "  waiting up to ${W_APP}s for that turn to reach $F"
+    ST=$(srv_title "$RUN/srv.log.debug" "$B" server)
+    banner "HUMAN STEP H1: the history, from the app (you have ${W_APP} s)" \
+      "In the app, open the environment https://claude.ai/code?environment=$E" \
+      "and in it the session named \"${ST:-ddspike10-<two words>}\" (the only one there)." \
+      "Send exactly:" \
+      "    Remember the word $MARKER. Reply with exactly APP1 and nothing else." \
+      "The app then renames that session to your message: from here on it is" \
+      "\"Remember the word $MARKER…\", and every later step names it so."
     for _ in $(seq 1 "$W_APP"); do grep -aqF "$MARKER" "$F" 2>/dev/null && [ "$(turns "$F")" -ge 2 ] && break; sleep 1; done
     grep -aqF "$MARKER" "$F" 2>/dev/null && [ "$(turns "$F")" -ge 2 ] || { say "  no app turn carrying $MARKER arrived; stopping"; exit 1; }
+    say "  the server renamed it: \"$(orig_title)\" (derived title, its debug log)"
   else
     # The stand-in. Spike 06: before a turn `--resume <id>` finds nothing,
     # but `--continue` in the folder opens the server's pre-created session.
@@ -214,6 +373,29 @@ handoff|picker|takeover)
     exit 0
   fi
 
+  if [ "$MODE" = h35 ]; then
+    # The human steps the first owner run did not exercise, and nothing else.
+    say "--- (a) claude --resume <id> --rc, the server live: two writers on $U"
+    variant va "$WS" --resume "$U" --rc ddspike10a
+    # A turn from (a) first, so the file has a branch of (a)'s for H3's to
+    # fork from: two leaves after H3 means both processes wrote the file.
+    [ -n "$VB" ] && say "  history? asked for the marker: $(ask va)"
+    h3 va ddspike10a ask
+    term va
+    say "--- (b) claude --resume <id> --fork-session --rc (the recommended hand-off)"
+    variant vb "$WS" --resume "$U" --fork-session --rc ddspike10b
+    [ -n "$VU" ] && say "  history? asked for the marker: $(ask vb)"
+    archive_check ddspike10b
+    term vb
+    say "--- H5: a session the server spawns"
+    h5
+    say "--- the owner's answers ($RUN/answers.txt)"
+    sed 's/^/    /' "$RUN/answers.txt" 2>/dev/null
+    srvstate "$RUN/srv.log"
+    say "=== done ($MODE)"
+    exit 0
+  fi
+
   if [ "$MODE" = takeover ]; then
     # Result 6 on its own: one terminal holds the hand-off, a second asks for
     # it (the laptop opens another terminal), and the second is stopped.
@@ -229,11 +411,14 @@ handoff|picker|takeover)
   fi
 
   # human <tag>: with WAIT_APP, the app-side half of a variant.
-  human() {
+  human() { # human <n> <pane> <its app session's name>
     [ "$W_APP" -gt 0 ] && [ -n "$VB" ] || return 0
-    say "  HUMAN STEP H$1: open https://claude.ai/code/$VB . Does it show the earlier"
-    say "  turn ($MARKER)? Is it in the environment or under \"Remote Control\"? Then send:"
-    say "    Reply with exactly APP$1 and nothing else."
+    banner "HUMAN STEP H$1: the hand-off's NEW session, \"$3\" (you have ${W_APP} s)" \
+      "Open https://claude.ai/code/$VB (the session named \"$3\")." \
+      "Note: is it listed in the environment or under \"Remote Control\"?" \
+      "Does it show the earlier turn ($MARKER)? Then send exactly:" \
+      "    Reply with exactly APP$1 and nothing else." \
+      "Not into \"$(orig_title)\": that is the original."
     say "  waiting up to ${W_APP}s for it to reach the terminal"
     for _ in $(seq 1 "$W_APP"); do screen "$2" | grep -q "APP$1" && break; sleep 1; done
     sleep 8; say "  terminal: $(screen "$2" | grep -aE '^(❯|●) ' | tail -3 | tr '\n' '|')"
@@ -250,18 +435,10 @@ handoff|picker|takeover)
     say "  history? asked for the marker: $(ask va)"
     say "  the shared transcript after that turn:"; TREE "$F" | sed 's/^/    /'
     say "  the server session's process since:"; gained "$SDBG" "$T1"
-    human 2 va
-    if [ "$W_APP" -gt 0 ]; then
-      # Two writers on one file: the server's session process and (a) both hold
-      # $U. A turn into the *server's* app session now is the fork test.
-      before=$(turns "$F")
-      say "  HUMAN STEP H3: in the app, go back to the server's session (in the environment,"
-      say "  $B) and send: Reply with exactly APP3 and nothing else."
-      for _ in $(seq 1 "$W_APP"); do [ "$(turns "$F")" -gt "$before" ] && break; sleep 1; done
-      sleep 8
-      say "  the shared transcript now ($before -> $(turns "$F") records):"; TREE "$F" | sed 's/^/    /'
-      say "  did APP3 reach the terminal (a)? $(screen va | grep -c 'APP3') screen lines"
-    fi
+    human 2 va ddspike10a
+    # Two writers on one file: the server's session process and (a) both hold
+    # $U. A turn into the *server's* app session now is the fork test.
+    [ "$W_APP" -gt 0 ] && h3 va ddspike10a
   fi
   srvstate "$RUN/srv.log"; VA_B="$VB"
   term va
@@ -273,7 +450,8 @@ handoff|picker|takeover)
     say "  history? asked for the marker: $(ask vb)"
     say "  its own transcript ($VU):"; TREE "$(projdir "$WS")/$VU.jsonl" | sed 's/^/    /'
     say "  the server's transcript: $before -> $(turns "$F") records"
-    human 4 vb
+    human 4 vb ddspike10b
+    [ "$W_APP" -gt 0 ] && say "  (do not archive the original here: (c)-(f) use it; the archive check is mode h35's)"
   fi
   srvstate "$RUN/srv.log"
   term vb
@@ -309,8 +487,17 @@ handoff|picker|takeover)
   variant ve "$WS" --resume "$U" --rc ddspike10e
   [ -n "$VB" ] && say "  history? asked for the marker: $(ask ve)"
   say "--- (e2) restart the server while (e) holds the conversation"
+  pre=$(turns "$F"); prebs=$(jq -rc 'select(.type == "bridge-session") | .bridgeSessionId' "$F" | sort -u | tr '\n' ' ')
   start_server "$RUN/srv2.log" && srvstate "$RUN/srv2.log"
   sleep 20
+  # The first owner run: the restarted server's session process rebuilt the
+  # transcript from the cloud's copy of the server's session (`Hydrated N
+  # foreground entries`), and every turn and bridge-session record the
+  # hand-offs had written was gone, so (f) below found no app session to take
+  # over. With the stand-in's history the cloud has nothing (`Hydrated 0`).
+  say "  the restarted session process: $(grep -ahoE 'Hydrated [0-9]+ foreground entries[^"]{0,40}' "$RUN/srv2.log-${B/session_/cse_}.debug" 2>/dev/null | tail -1)"
+  say "  the shared transcript across the restart: $pre -> $(turns "$F") user/assistant records"
+  say "    bridge-session records before: [$prebs] after: [$(jq -rc 'select(.type == "bridge-session") | .bridgeSessionId' "$F" | sort -u | tr '\n' ' ')]"
   say "  (e) after the restart:"; mark ve "$RUN/ve.log"
   grep -aE '4090|superseded|another connection' "$RUN/ve.debug" | cut -c26-200 | tail -3 | sed 's/^/    > /'
   say "  processes holding $U:"; holders "$U" | sed 's/^/    /'

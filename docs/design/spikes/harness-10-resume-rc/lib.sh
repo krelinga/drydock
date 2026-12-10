@@ -193,4 +193,38 @@ gained() {
   return 0
 }
 # The server's environment link and its live sessions, from its tail.
-srvstate() { say "  server: env=$(envid "$1") sessions(OSC 8)=[$(sessids "$1")] $(screen srv | grep -aoE 'Capacity: [0-9]+/[0-9]+' | tail -1) alive=$(kill -0 "$(panepid srv)" 2>/dev/null && echo yes || echo no)"; }
+srvstate() { say "  server: env=$(envid "$1") sessions(OSC 8)=[$(sessids "$1")] $(srvcap) alive=$(kill -0 "$(panepid srv)" 2>/dev/null && echo yes || echo no)"; }
+srvcap() { screen srv | grep -aoE 'Capacity: [0-9]+/[0-9]+' | tail -1; }
+
+# --- The human steps. The first owner run (2026-12-10) sent H3's turn into the
+# hand-off's session instead of the original: the run named the original by
+# its server title (ddspike10-<words>), but the server renames a session to
+# its first message the moment that message lands, so the app no longer
+# showed that name. These name a session by what the app shows.
+
+# srv_title <server debug file> <session_…> <server|derived>: the title the
+# server gave its session. `server` is the name it starts with
+# (ddspike10-<words>); `derived` is the one it sets from the first message
+# (`[bridge:title] derived title for <id>: <text>`), which the app then shows.
+srv_title() {
+  [ -f "$1" ] || return 0
+  grep -aF "[bridge:title] $3 title for $2: " "$1" | tail -1 | sed "s/.*\] $3 title for $2: //"
+}
+
+# since <debug file> <iso-time> <fixed string>: a timestamped line at or after
+# the time carries the string. Continuation lines (no timestamp) are skipped,
+# as in `gained`: a line starting `{` sorts after any digit. One awk, no pipe:
+# under run.sh's pipefail an early-exiting `grep -q` could fail the writer.
+since() {
+  [ -f "$1" ] || return 1
+  awk -v t="$2" -v s="$3" '$1 ~ /^[0-9][0-9][0-9][0-9]-/ && $1 >= t && index($0, s) { f = 1 } END { exit !f }' "$1"
+}
+
+# banner <heading> <line>...: a step the owner must do. A full-width frame and
+# a terminal bell, so it cannot be scrolled past among the run's own output.
+banner() {
+  local r l; r=$(printf '%78s' '' | tr ' ' '#')
+  printf '\a\n%s\n##\n##  %s\n##\n' "$r" "$1"; shift
+  for l in "$@"; do printf '##  %s\n' "$l"; done
+  printf '##\n%s\n\n' "$r"
+}

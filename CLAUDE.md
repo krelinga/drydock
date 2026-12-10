@@ -461,7 +461,9 @@ Design §14 orders the phases so the riskiest unknown resolves first.
    --fork-session --rc` run in the folder the conversation ran in — a fork drops a worktree binding,
    so from the clone a worktree session silently continues in the clone: full history, server
    untouched, a new app session; a copy, so the phone's session stays, holding a capacity place,
-   until archived; app-side H1–H5 owed). Still open: whether a `--spawn worktree` path needs its own
+   until archived; the owner's H1, H2, H4 passed, and a server restart was seen rewriting the
+   server's transcript from the cloud, erasing an unforked hand-off's part; H3, H5 and the archive
+   check owed, `run.sh h35`). Still open: whether a `--spawn worktree` path needs its own
    trust record.
 1. **Front door** — done, and deployed for real.
 2. **Walking skeleton** — done, reboot drill included.
