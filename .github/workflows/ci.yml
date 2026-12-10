@@ -16,7 +16,8 @@ jobs:
   # The suite's tools and commands live in .github/actions/go-suite, which the
   # release workflow runs too, so a release is held to exactly this job.
   go:
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest became 26.04, whose image has no Ubuntu apt archive (socat is unlocatable).
+    runs-on: ubuntu-24.04
     # About 5–6 minutes.
     timeout-minutes: 30
     steps:
