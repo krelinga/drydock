@@ -409,7 +409,8 @@ These come from §2 (Claude Code constraints) and §13.5 (non-negotiables). Most
   is not extended). The shared `CLAUDE_CONFIG_DIR` carries hooks, MCP servers, plugins and skills, so
   one workspace can very likely run code in another's Claude Code: accepted, not a bug (design §13,
   Spike 08). So a running workspace with host access approved puts the host in every workspace's
-  reach.
+  reach — and so does one the operator has VS Code attached to: its code can run on the laptop and
+  reach the SSH key, `docker` on the server (overall §6, vscode-extension §8.2, Spike 05 #5).
 - **Sessions are observed, not owned.** Drydock never creates a Remote Control session; it tails
   `--verbose` output and upserts `rc_session` rows. If the cache drifts, the Claude app is right. The UI
   links out with a count; it does not reimplement a session browser. The handle is the **environment
