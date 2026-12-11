@@ -52,7 +52,7 @@ describe('sign-in and the handshake', () => {
     prompter.answers = [PASTE_TOKEN]
     prompter.typed = [token]
     const d: SessionDeps = {
-      prompter, opener: new RecordingOpener(), settings: settingsOf(stack.origin), credentials: b.credentials, client: b.client, log: new MemoryLog(),
+      prompter, opener: new RecordingOpener(), settings: settingsOf(stack.origin), credentials: b.credentials, client: b.client, log: new MemoryLog(), platform: process.platform,
     }
     stack.tap.clear()
     const meta = await signIn(d)
@@ -69,7 +69,7 @@ describe('sign-in and the handshake', () => {
       prompter.answers = [PASTE_TOKEN]
       prompter.typed = [typed]
       const d: SessionDeps = {
-        prompter, opener: new RecordingOpener(), settings: settingsOf(stack.origin), credentials: b.credentials, client: b.client, log: new MemoryLog(),
+        prompter, opener: new RecordingOpener(), settings: settingsOf(stack.origin), credentials: b.credentials, client: b.client, log: new MemoryLog(), platform: process.platform,
       }
       stack.tap.clear()
       const meta = await signIn(d)
@@ -266,7 +266,7 @@ describe('the stream', () => {
     const other = await stack.mintToken(['read'])
     const o = bound(stack.origin, other.token)
     const prompter = new ScriptedPrompter()
-    await signOut({ prompter, opener: new RecordingOpener(), settings: settingsOf(stack.origin), credentials: o.credentials, client: o.client, log: new MemoryLog() })
+    await signOut({ prompter, opener: new RecordingOpener(), settings: settingsOf(stack.origin), credentials: o.credentials, client: o.client, log: new MemoryLog(), platform: process.platform })
     expect(o.secrets.value === undefined).toBe(true)
     expect(stack.tap.seen.at(-1)).toMatchObject({ method: 'DELETE', path: '/api/auth/token', status: 204 })
     expect((await stack.direct('GET', '/api/meta', undefined, { bearer: other.token })).status).toBe(401)

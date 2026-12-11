@@ -53,7 +53,7 @@ export interface SessionDeps {
    */
   applied?: () => Promise<unknown>
   /** Node's process.platform, from the adapter: a no-response failure on macOS adds the Local Network hint (failure.ts). */
-  platform?: string
+  platform: string
 }
 
 /** drydock.signIn. Resolves to the verified meta, or null when nothing was stored. */
@@ -121,7 +121,7 @@ export async function signOut(d: SessionDeps): Promise<void> {
     if (!(e instanceof ApiError && e.status === 401)) {
       d.log.warn(`sign out: ${errorLine(e)}`)
       const ans = await d.prompter.message('error',
-        `${describeFailure(e, d.platform)} The token was not revoked and is still stored. Try again, or revoke it in Drydock's Settings at ${stored.origin}.`,
+        `${describeFailure(e, d.platform)} The token was not revoked and is still stored: sign out once Drydock answers, or revoke it in Drydock's Settings at ${stored.origin}.`,
         [FORGET_ANYWAY])
       if (ans === FORGET_ANYWAY) {
         await d.credentials.clear()

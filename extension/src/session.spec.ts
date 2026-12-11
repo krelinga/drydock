@@ -30,7 +30,7 @@ function setup(url = ORIGIN) {
   const settings = settingsOf(url)
   const credentials = new CredentialStore(secrets)
   const client = new DrydockClient({ transport, credentials, origin: () => originOf(settings.url()) })
-  const d: SessionDeps = { prompter, opener, settings, credentials, client, log }
+  const d: SessionDeps = { prompter, opener, settings, credentials, client, log, platform: 'linux' }
   return { d, transport, secrets, prompter, opener, log, settings }
 }
 
@@ -222,7 +222,10 @@ describe('Sign Out', () => {
     }
     await signOut(unreachable.d)
     expect(unreachable.secrets.value).toContain(TOKEN)
-    expect(unreachable.prompter.shown[0]!.text).toMatch(/^Could not reach Drydock: connection refused\. .* Show Log has the details\. The token was not revoked/)
+    expect(unreachable.prompter.shown[0]!.text).toBe(
+      `Could not reach Drydock: connection refused. Check the connection and try again. Show Log has the details. The token was not revoked and is still stored: sign out once Drydock answers, or revoke it in Drydock's Settings at ${ORIGIN}.`)
+    // Said once, not twice.
+    expect(unreachable.prompter.shown[0]!.text.match(/try again/gi)).toHaveLength(1)
   })
 
   it('a token is revoked at the origin it was stored for, never at the one drydock.url names now', async () => {

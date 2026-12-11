@@ -35,7 +35,7 @@ export interface DispatchDeps {
   /** Runs Sign In, for the action a SignInNeeded offers. */
   signIn: () => Promise<void>
   /** Node's process.platform, from the adapter (failure.ts). */
-  platform?: string
+  platform: string
 }
 
 /** A command's work. `id` is a workspace id from a tree item, only for a command that takes one. */
