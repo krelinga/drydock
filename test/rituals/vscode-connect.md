@@ -489,8 +489,8 @@ container's hostname, the same one the probe logs at the end.
 measurement is void. Record *inconclusive*.
 
 **What "can" means:** it is the residual risk of every attach (vscode-extension §8.2), not a bug to
-fix in the extension. Record it in Spike 05 #5, and tell the owner: it weighs on §14's open
-question 1.
+fix in the extension. Record it in Spike 05 #5. The owner has accepted it as the residual risk of
+an attach (vscode-extension §14 question 1); a result of *cannot* would be news worth telling them.
 
 Close both terminals afterwards.
 
