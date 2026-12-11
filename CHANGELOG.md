@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.3](https://github.com/krelinga/drydock/compare/v0.19.2...v0.19.3) (2026-12-11)
+
+
+### Bug Fixes
+
+* say why Drydock could not be reached, and where to look ([#214](https://github.com/krelinga/drydock/issues/214)) ([cbb768d](https://github.com/krelinga/drydock/commit/cbb768dcffa8f87de558ce5ab9089784d96f5e9f))
+
 ## [0.19.2](https://github.com/krelinga/drydock/compare/v0.19.1...v0.19.2) (2026-10-30)
 
 
