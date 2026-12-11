@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.4](https://github.com/krelinga/drydock/compare/v0.19.3...v0.19.4) (2026-12-11)
+
+
+### Bug Fixes
+
+* park a session server that keeps hanging before it serves, instead of restarting it forever ([#219](https://github.com/krelinga/drydock/issues/219)) ([2259134](https://github.com/krelinga/drydock/commit/22591344b75c95b7a6b7b2920aa3832157d2d560))
+
 ## [0.19.3](https://github.com/krelinga/drydock/compare/v0.19.2...v0.19.3) (2026-12-11)
 
 
