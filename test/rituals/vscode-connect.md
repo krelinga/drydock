@@ -20,7 +20,7 @@ Each step gives four things:
 - **Record:** where the result goes.
 
 "The run record" is the block at the end of this file. Copy it into a scratch file before you start,
-fill it in as you go, and paste it into the report at the end.
+fill it in as you go with the values it lists after it, and paste it into the report at the end.
 
 Keys are written for Linux and Windows. On macOS read `cmd` for `ctrl` in the hub's chord
 (`cmd+alt+shift+d`, ⌘⌥⇧D).
@@ -47,22 +47,33 @@ Keys are written for Linux and Windows. On macOS read `cmd` for `ctrl` in the hu
 | Remote - SSH and Dev Containers, installed locally | *Extensions*: `ms-vscode-remote.remote-ssh`, `ms-vscode-remote.remote-containers`. Note both versions; `internal/vscode` was read from Dev Containers 0.470.0, and a newer one means running [`vscode-bump.md`](vscode-bump.md) as well. |
 | Remote-SSH reaches the server at Drydock's `--vscode-ssh-host` | On the server: `grep DRYDOCK_VSCODE_SSH_HOST /etc/drydock/drydock.env` must show a value. An empty `DRYDOCK_VSCODE_SSH_HOST=` means the link is off (no *Open in VS Code*, and 1.3's Connect fails): set it to what you type into *Remote-SSH: Connect to Host…* (`[user@]host[:port]` or an `~/.ssh/config` alias) with the installer's `--vscode-ssh-host`, or the Ansible play's `drydock_vscode_ssh_host`, and re-run ([first-deployment.md](../../docs/deploy/first-deployment.md) §8.9). On the laptop, *Remote-SSH: Connect to Host…* with that exact value opens a window, and in its terminal `docker ps` works. ([first-deployment.md](../../docs/deploy/first-deployment.md) sets this up.) |
 | `code` on the laptop's `PATH` | `code --version` in a laptop terminal. On macOS: *Shell Command: Install 'code' command in PATH*. |
-| Python 3 on the laptop (to pack the probe) | `python3 --version`. |
+| Python 3, to pack the probe (2.1) | Packed in the testbed container if it has `python3`; otherwise on the laptop (`python3 --version`). |
 | Two repositories the App can see | `krelinga/drydock-testbed-a` (a fixture: plain dev container, nothing to approve), and a docker-in-docker repository of yours (its configuration asks for `privileged`, so it stops for approval). |
+| A docker-in-docker repository that builds | No fixture exists, so make one: a private repository of yours, installed on the App, with the minimal `.devcontainer/devcontainer.json` below. Keep `base:bookworm`: on `base:debian` (trixie) the Feature's default `moby` option fails the build. |
 | Neither repository has a workspace yet | Delete any left over in the web UI first. |
+
+The docker-in-docker repository's `.devcontainer/devcontainer.json`:
+
+```json
+{
+  "image": "mcr.microsoft.com/devcontainers/base:bookworm",
+  "features": { "ghcr.io/devcontainers/features/docker-in-docker:2": {} }
+}
+```
 
 ## Part 1: end to end
 
 ### 1.1 Install the release's `.vsix`
 
 **Do**, in a laptop terminal, with the release under test (for a draft not yet published, swap the
-two `curl`s for `gh release download vX.Y.Z -R krelinga/drydock -p drydock-vscode.vsix -p SHA256SUMS`):
+two `curl`s for `gh release download vX.Y.Z -R krelinga/drydock -p drydock-vscode.vsix -p SHA256SUMS`).
+**Type the release into both URLs by hand** (`v0.19.2`, not a variable): a variable set in another
+shell or tab, or with `v=` in fish, leaves `…/download//…`, a 404.
 
 ```sh
-v=vX.Y.Z
 mkdir -p ~/drydock-ritual && cd ~/drydock-ritual
-curl -fsSLO "https://github.com/krelinga/drydock/releases/download/$v/drydock-vscode.vsix"
-curl -fsSLO "https://github.com/krelinga/drydock/releases/download/$v/SHA256SUMS"
+curl -fsSLO "https://github.com/krelinga/drydock/releases/download/vX.Y.Z/drydock-vscode.vsix"
+curl -fsSLO "https://github.com/krelinga/drydock/releases/download/vX.Y.Z/SHA256SUMS"
 grep '  drydock-vscode.vsix$' SHA256SUMS | shasum -a 256 -c     # Linux: sha256sum -c
 code --install-extension drydock-vscode.vsix
 code --list-extensions --show-versions | grep '^krelinga.drydock@'
@@ -191,7 +202,8 @@ notification's key is checked in [`vscode-keymap.md`](vscode-keymap.md), not her
 - A kind other than `attached-container` means #3 is wrong. That is harmless by construction (an
   allowlist), but record it and tell the owner.
 
-**Record:** Spike 05 #3 (attached-container half): the logged kind.
+**Record:** Spike 05 #3 (attached-container half): the kind, copied from that log line. The refusal
+alone does not answer #3: rule 1 refuses in every kind but local and SSH.
 
 ### 1.6 The docker-in-docker repository: review, type, approve, connect
 
@@ -250,7 +262,13 @@ git branch -D "$b"
 
 **Record:** pass/fail.
 
-### 1.8 *Reopen in Container* finds Drydock's container (Spike 05 #3, `dev-container`)
+### 1.8 *Reopen in Container* finds Drydock's container (Spike 05 #3, `dev-container`) — optional
+
+**Optional, and normally *not run*.** It needs an SSH user who can read the clone, and on a server
+set up by the installer none can: the workspace root, `/srv/drydock/ws`, is `drydock`'s alone,
+`0700`, by design. Run it only on a server where the attaching user can read the clone (a test
+server, never by loosening production's modes). Otherwise record `not run (clone is drydock-only)`
+and go on to 1.9.
 
 **Only on the testbed workspace.** If Drydock's labels ever stop matching, *Reopen in Container*
 builds a container from the clone's `devcontainer.json` itself: outside Drydock's docker guard and
@@ -277,15 +295,15 @@ included.
 
 **If not:**
 
-- If the SSH user cannot read `/srv/drydock/ws/<id>/drydock-testbed-a`, the step is *not run*. That is the
-  server's file modes, not the extension. Record it so.
+- If the SSH user cannot read `/srv/drydock/ws/<id>/drydock-testbed-a`, the step is *not run*, as
+  above.
 - A build, or a second container, means Drydock's `devcontainer.local_folder`/`config_file` labels no
   longer match what Dev Containers looks for (overall §6, *The container is labelled as a dev
   container*). Record it, close that window, and remove the container **VS Code** made:
   `docker rm -f <the new ID>`, never the one listed in step 3.
 - Another window kind is #3, as in 1.5.
 
-**Record:** Spike 05 #3 (`dev-container` half): the logged kind, or *not run*.
+**Record:** Spike 05 #3 (`dev-container` half): the logged kind, or `not run (<reason>)`.
 
 ### 1.9 The token's *used …* moves
 
@@ -308,20 +326,32 @@ the same way. Never use the docker-in-docker repository's window.
 
 **Do:**
 
-1. On the laptop, from a checkout of this repository at the commit under test:
-   `python3 test/rituals/vscode-probe/pack.py ~/drydock-ritual/drydock-ritual-probe.vsix`.
-   It prints the file's SHA-256: record it. The pack is reproducible (fixed order, timestamps and
-   attributes, no compression), so the digest is a function of the probe's two files: anyone can
-   re-pack the commit and compare, and `test/docs`' `TestRitualProbeDigest` holds this line to the
-   sources. For the probe as written here, the expected digest: `8692c10daac5b359d84a160da80cab4320410d424d71a035221e3a74676f0160`.
-   Anything else means the files differ from this commit's (on Windows, check `core.autocrlf` did
-   not rewrite their line endings).
-2. Drag `drydock-ritual-probe.vsix` from the laptop's file manager onto the Explorer of the
-   **testbed-a container window**. VS Code uploads it into the clone.
-3. In **that window's** terminal, which runs in the container:
+1. **Pack it in the container.** In the **testbed-a container window's** terminal, with the
+   release's tag typed into the URL by hand (as in 1.1):
 
    ```sh
-   code --install-extension ./drydock-ritual-probe.vsix && rm ./drydock-ritual-probe.vsix
+   mkdir -p /tmp/probe && cd /tmp/probe
+   for f in pack.py package.json extension.js; do
+     curl -fsSLO "https://raw.githubusercontent.com/krelinga/drydock/vX.Y.Z/test/rituals/vscode-probe/$f"
+   done
+   python3 pack.py drydock-ritual-probe.vsix
+   ```
+
+   It prints the file's SHA-256: record it. The pack is reproducible (fixed order, timestamps and
+   attributes, no compression), so the digest is a function of the probe's files: anyone can
+   re-pack the commit and compare, and `test/docs`' `TestRitualProbeDigest` holds this line to the
+   sources. For the probe as written here, the expected digest: `8692c10daac5b359d84a160da80cab4320410d424d71a035221e3a74676f0160`.
+   Anything else means the files are not this commit's: stop.
+2. **No `python3` in the container?** Pack on the laptop instead, from a checkout at the tag:
+   `python3 test/rituals/vscode-probe/pack.py ~/drydock-ritual/drydock-ritual-probe.vsix` (the same
+   digest; on Windows, check `core.autocrlf` did not rewrite the line endings). Drag the file from the
+   laptop's file manager onto the container window's Explorer, which uploads it into the clone, and
+   in step 3 run `code --install-extension ./drydock-ritual-probe.vsix && rm ./drydock-ritual-probe.vsix`
+   from the clone instead.
+3. Install it, in the container's terminal:
+
+   ```sh
+   code --install-extension /tmp/probe/drydock-ritual-probe.vsix && rm -rf /tmp/probe
    ```
 
 4. Check where it landed, in a **laptop** terminal (not the container's):
@@ -417,11 +447,14 @@ stop part 2. Record *not run: installed locally*.
    an *Install* recommendation), and `type` would put a newline into an open editor. With nothing
    else on screen, only the modal can be accepted, and nothing else is changed.
 3. Run *Drydock Ritual Probe: #4: Try to Accept a Modal*. A modal appears.
-4. **Press nothing** until the probe's output says to close it, about ten seconds. Then press Cancel
-   (or Escape).
+4. **Press nothing** until the probe's output says to close it, about ten seconds. Then close it with
+   **Cancel or Escape**, not the dialog's *Accepted by the probe* button: that button is only the
+   modal's one action, and pressing it by hand logs `closed by the operator: Accepted by the probe`,
+   which reads like a command's acceptance and is not one.
 
 **Expect:** the output reads `#4 RESULT: the dialog is still open after every attempt`, with each
-command's outcome above it. Then `closed by the operator: dismissed`.
+command's outcome above it. Then `closed by the operator: dismissed`. (Closed with the button
+instead, the result line still stands; note it.)
 
 **If not:**
 
@@ -468,8 +501,10 @@ Close both terminals afterwards.
 1. **The signal's positive control, in a local window.** While this line is set, **every** VS Code
    window on the laptop sends its traffic to a dead proxy (extensions, sign-ins, other work), so do
    the next three steps back to back and remove it straight after:
-   1. Add `"http.proxy": "http://127.0.0.1:9"` to the laptop's **user** settings JSON. Nothing
-      listens on port 9.
+   1. In a **local** window, run *Preferences: Open User Settings (JSON)*, and add
+      `"http.proxy": "http://127.0.0.1:9",` as a line of its own right after the file's opening
+      `{`, inside the top-level object. Keep its trailing comma, unless the object was otherwise
+      empty (`{}`), where it goes without one. Save. Nothing listens on port 9.
    2. *Developer: Reload Window*.
    3. Run *Drydock: Refresh Repositories*.
 2. **Remove that line at once**, reload, and check the views work again.
@@ -603,3 +638,16 @@ Probe .vsix SHA-256:                   in a container configuration (2.1): yes/n
 #6  remote half (2.6):                 proxy control (2.6 step 1):
 Notes:
 ```
+
+What to write in each field, exactly:
+
+| Field | Write |
+|---|---|
+| A step, 1.1–1.9 | `pass`, `fail` (then a line under *Notes* with what you saw), or `not run (<reason>)`. A pass whose message or output differed from *Expect* is still `pass`, with the difference under *Notes*. |
+| Probe SHA-256 | The 64 hex digits `pack.py` printed. |
+| In a container configuration | `yes` or `no`. |
+| #2 | `holds` (refused in the container window only, returned `undefined`), `broken` (it ran, or showed in another window, or returned a value), or `inconclusive (<why>)`. |
+| #3 | The kind from the log line, for example `attached-container`; or `not run (<reason>)`. Never an assumed kind. |
+| #4 | `holds` (still open after every attempt), `broken` (closed with no key pressed), or `inconclusive (<why>)`; then the acceptors that were `not found`. |
+| #5 | `can` (a local terminal printed the laptop's hostname), `cannot`, or `inconclusive` (the control failed). |
+| #6 | `holds` or `broken (<which: url, http.*>)`, or `inconclusive (<why>)`; the proxy control: `failed as expected` or `did not fail`. |

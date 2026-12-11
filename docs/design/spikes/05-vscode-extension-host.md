@@ -11,18 +11,20 @@ an item not measured says so.
 | # | Belief | Result |
 |---|---|---|
 | 1 | `NODE_EXTRA_CA_CERTS`, set on the launched VS Code, reaches the extension host's `fetch` | **Wrong.** The variable is in the extension host's environment, and its `fetch` still refuses the tier's certificate. The design's fallback holds: the CA in the system store, with `http.systemCertificates` on (VS Code's default), is trusted. CI uses it. |
-| 2 | A command a container window's remote host invokes runs in that window's own local instance | Not measured: needs a real attached-container window. **Laptop ritual.** |
-| 3 | `remoteName` is `attached-container` / `dev-container` in those windows | Not measured: as #2. **Laptop ritual.** |
-| 4 | No workbench command accepts a modal, under either `window.dialogStyle` | Not measured here: the custom style is the nightly keyboard suite's (§12.6, not built yet); the native style needs a desktop. **Laptop ritual** for native. |
-| 5 | Whether a remote host can run `workbench.action.terminal.newLocal` then `sendSequence` | Not measured: needs a real remote extension host. **Laptop ritual.** |
-| 6 | `application`-scoped settings are ignored in remote and workspace settings; remote settings cannot move the local host's `http.*` | **Workspace half: confirmed.** A workspace `.vscode/settings.json` setting `drydock.url` does not change the effective value, and VS Code reports no workspace value for it, while `editor.tabSize` from the same file applies (the control). **Remote half: not measured** — needs a real remote. **Laptop ritual.** |
+| 2 | A command a container window's remote host invokes runs in that window's own local instance | **Right** (laptop ritual, 2026-12-10). The probe's call of `drydock.refreshRepositories` from the container was refused in the container window and no other, and returned `undefined`. Rule 1 judges the right window. |
+| 3 | `remoteName` is `attached-container` / `dev-container` in those windows | **Still open.** The 2026-12-10 run did not record the kind from 1.5's log line (assumed `attached-container`; the refusal itself does not answer it, since rule 1 refuses in every kind but local and SSH), and did not run 1.8 (`dev-container`): the clone is `drydock`'s alone, `0700`. **Laptop ritual.** |
+| 4 | No workbench command accepts a modal, under either `window.dialogStyle` | **Native: right** (laptop ritual, 2026-12-10, macOS): the modal stayed open through every acceptor the probe tried. **Custom: not measured**, the nightly keyboard suite's (§12.6, not built yet). |
+| 5 | Whether a remote host can run `workbench.action.terminal.newLocal` then `sendSequence` | **It can** (laptop ritual, 2026-12-10, macOS). The probe, in the container, opened a local terminal that printed the laptop's hostname: **container code can run code on the laptop.** The residual risk of every attach (vscode-extension §8.2) is measured, not assumed, and is a decision for the owner (§14). |
+| 6 | `application`-scoped settings are ignored in remote and workspace settings; remote settings cannot move the local host's `http.*` | **Right, both halves.** Workspace: a workspace `.vscode/settings.json` setting `drydock.url` does not change the effective value, and VS Code reports no workspace value for it, while `editor.tabSize` from the same file applies (the control). Remote (laptop ritual, 2026-12-10): remote settings moved neither `drydock.url` nor the local `http.*`, and a dead `http.proxy` in *user* settings did break the refresh (the control). |
 | 7 | VS Code's default keybindings can be read from an extension | **Right.** `openTextDocument(vscode://defaultsettings/keybindings.json)` returns the document (1054 bindings on 1.105.1), extensions' contributions included; the `openDefaultKeybindingsFile` fallback is not needed. |
 | 8 | `notification.acceptPrimaryAction`'s default key per platform | Not measured: a per-platform keymap question. **The keymap ritual** (§12.11). |
 | 9 | VS Code's test resolver can be built and loaded for a real remote host in CI | Not attempted. The tier keeps a reported `remoteName` and workspace settings, as designed. |
 
 - **Verified against:** VS Code 1.105.1 (linux-x64, the pinned archive, checked by SHA-256), Node
   24, Ubuntu noble, headless under `xvfb-run`, `--password-store=basic`.
-- **Date:** 2026-10-13.
+  The laptop rows (#2–#6's remote half) against VS Code 1.150.0 on macOS 26.5.1, Remote - SSH
+  0.128.0 and Dev Containers 0.489.0 (*Laptop ritual runs*, below).
+- **Date:** 2026-10-13; the laptop ritual 2026-12-10.
 - **Harness:** the extension-host tier itself — `extension/test/host/` (see *Reproducing*). Its
   specs are the measurements, and it writes each one to a results file.
 
@@ -97,7 +99,7 @@ without the constraint, or with its key still on disk.
 The items marked *laptop ritual* are measured by hand on the owner's laptop (§12.11):
 
 - [`test/rituals/vscode-connect.md`](../../../test/rituals/vscode-connect.md):
-  - part 1's 1.5 and 1.8 measure #3;
+  - part 1's 1.5 and 1.8 (optional) measure #3;
   - part 2 measures #2, #4 (native dialogs), #5 and #6's remote half, with a throwaway probe
     extension ([`test/rituals/vscode-probe/`](../../../test/rituals/vscode-probe/)) installed only into a
     throwaway container.
@@ -106,11 +108,75 @@ The items marked *laptop ritual* are measured by hand on the owner's laptop (§1
 - [`test/rituals/vscode-bump.md`](../../../test/rituals/vscode-bump.md) re-runs all of it, and the
   CI half above, when the pin or the Remote extensions move.
 
-Until a run is recorded below, those items stay open in the design's §14.
+An item no run below has answered stays open in the design's §14.
 
 ## Laptop ritual runs
 
 Each run's record, pasted as the ritual's last step, newest first. A run changes the *Answers so
 far* row of every item it measured.
 
-*None yet.*
+### 2026-12-10 — the first run (owner)
+
+```text
+Ritual: vscode-connect            Date: 2026-12-10   Release: v0.19.2 (server and .vsix)
+Laptop OS: macOS 26.5.1 (25F80)   VS Code: 1.150.0 (c1c08d4bc39acf595a956a93846b9cd257d466af)
+Remote - SSH: 0.128.0             Dev Containers: 0.489.0
+1.1 install ............ pass        1.2 sign in ............. pass (deviation, see Notes)
+1.3 clone .............. pass        (Enter → running: 1 min)
+1.4 connect ............ pass        1.5 rule 1 ............. pass
+1.6 approve + dind ..... pass        1.7 push ............... pass
+1.8 reopen ............. not run (the SSH user cannot read /srv/drydock/ws/<id>/…; drydock-only 0700, by design)
+1.9 used ............... pass
+Probe .vsix SHA-256: 8692c10daac5b359d84a160da80cab4320410d424d71a035221e3a74676f0160
+                     (packed in the container from the three files at fce96fc61178b3c7a03620adca25ab294000203e)
+in a container configuration (2.1): yes — 2.7 step 5 removed it, and the search then printed nothing
+#2  (2.3): holds — "ran, returned undefined"; the refusal in the container window and no other
+#3  attached-container (1.5): not recorded (assumed attached-container)   dev-container (1.8): not run
+#4  native (2.4): holds — dialog still open after every attempt
+#5  (2.5): CAN — the control printed the container's hostname, and a local terminal opened and
+           printed the laptop's hostname
+#6  remote half (2.6): holds      proxy control (2.6 step 1): failed as expected
+Notes: see below
+```
+
+**Notes on the run.**
+
+- **1.2, a deviation, under investigation.** The fake well-formed token was refused with *Drydock
+  could not be reached*, not the expected *Drydock refused this token: it was revoked or has
+  expired, …*. Nothing was signed in and the views stayed signed out, so the step counts as a pass,
+  but the sentence names the wrong fault; a separate fix PR is finding out why.
+- **1.6's repository:** a private repository of the owner's, `mcr.microsoft.com/devcontainers/base:bookworm`
+  with `ghcr.io/devcontainers/features/docker-in-docker:2`. On `base:debian` (trixie) the Feature's
+  default `moby` option fails the build. The ritual now names this repository shape in *Before you
+  start*.
+- **1.8 not run**, as the ritual now says to expect: the workspace root is `drydock`'s alone, `0700`
+  (the installer's), so no SSH user can open the clone. It needs a server where the attaching user
+  can read the clone.
+- **#4's acceptors** (native, `window.dialogStyle` read as `native` by the container's host):
+
+  | Acceptor | Outcome |
+  |---|---|
+  | `workbench.action.acceptSelectedQuickOpenItem` | ran, returned `undefined` |
+  | `notification.acceptPrimaryAction` | ran, returned `undefined` |
+  | `workbench.action.quickInputAccept` | not found |
+  | `workbench.action.dialog.accept` | not found |
+  | `type` (`\n`) | ran, returned `undefined` |
+
+  The dialog stayed open through all five. The operator then closed it with the probe's own button,
+  so the log reads `closed by the operator: Accepted by the probe`: a hand on the button, not a
+  command (the ritual now says to close it with Cancel or Escape). The *for the record* list of
+  commands named *accept*, *confirm* or *dialog* on 1.150.0 is long; of note, **`quickInput.accept`
+  and `quickInput.acceptInBackground` exist and were not run**, so two of the probe's five names are
+  stale. A quick-input accept cannot reach a native modal, so #4 (native) stands, but rule 4 already
+  assumes the quick-input accepts work (§8.1), and the probe's next revision should try the current
+  names.
+- **#5** is the run's one changed belief: a container window can run code on the laptop. It is
+  carried to vscode-extension §8.2 and §14 as a decision for the owner.
+- **Versions:** Dev Containers 0.489.0 is past the 0.470.0 `internal/vscode` was read from, and
+  VS Code 1.150.0 past the pinned 1.105.1. The server's link still opened the right container
+  (1.4 passed), so the authority's form held; [`vscode-bump.md`](../../../test/rituals/vscode-bump.md)'s
+  re-reading (part B) is still owed to move the version named in `internal/vscode`.
+- `code --install-extension` printed Node's `DEP0169` (`url.parse()`) deprecation warning. It is
+  VS Code's own CLI: the extension's source calls no `url.parse` (it uses `URL` and
+  `vscode.Uri.parse`).
+- **Part 3:** *Drydock: Sign Out* revoked the ritual's token.
