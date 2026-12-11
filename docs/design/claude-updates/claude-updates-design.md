@@ -105,6 +105,7 @@ nothing for a classifier to refuse, and an update under a running server changes
 a live session. Keep the hardening: a discovery stream that yields no `env_` id within a bound should
 be a visible fault on the card, and a credential with no `refreshTokenExpiresAt` should say
 "expiry unknown", not show nothing.
+[auto-update-design.md](auto-update-design.md) reopens F: what it would take, and a staged path.
 
 **G. Shrink the version-sensitive surface.** A Feature-installed `SessionStart`/`SessionEnd` hook
 could report session ids over the broker socket. It would carry no environment id, so the OSC 8
