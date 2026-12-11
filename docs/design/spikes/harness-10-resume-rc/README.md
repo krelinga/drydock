@@ -110,7 +110,9 @@ full) and says which name is **not** it, and H3 checks where the turn went (belo
   is reported and left unanswered (it answers Spike 02's open question F). It asks you where the
   app lists `ddspike10h5w` and whether it shows the `WOMBAT` turn.
 
-`h35` keeps every answer typed at a prompt in `$S/run/h35/answers.txt` and prints them at the end.
+`h35` keeps every answer typed at a prompt in `$S/run/h35/answers.txt` and prints them at the end,
+with any escape sequence the terminal answered into the prompt dropped (the owner's 2026-12-11 run
+recorded two answers starting `ESC[?1016;2$y`, a DECRQM report).
 Let the run finish (it reaps what it started), run `reap.sh` and see it print `reaped`, and only
 then delete the scratch.
 
@@ -124,14 +126,16 @@ then delete the scratch.
   `sweep_cfg` and the `reap` that ends with it, plus `ask` (the history test, read from the
   transcript), `bridge` (the bridge's own debug lines) and `gained`; for the human steps,
   `srv_title` (a session's first and derived titles, from the server's debug log), `since` (a
-  debug line after a moment) and `banner`.
+  debug line after a moment), `banner` and `typed` (a typed answer without escape sequences or
+  control bytes).
 - `run.sh <mode>`, the modes above, with `variant` (start a hand-off terminal and report it),
   `takeover_watch`, and the human steps' `h3`, `archive_check`, `h5`/`h5fork` and `answer` (a typed
   line, bounded by `WAIT_APP`, kept in `answers.txt`); `reap.sh`, the same reap and sweep from
   outside a run, non-zero if anything survives.
 - `selftest.sh`, offline: `srv_title`, `since` and `banner` on debug lines shaped as `2.1.289`
-  writes them, and `run.sh`'s `h35` refusals, each beside a positive control that reaches the token
-  guard. Each negative was watched failing with its guard removed.
+  writes them, `typed` on the escape sequences a terminal sends (beside plain answers), and
+  `run.sh`'s `h35` refusals, each beside a positive control that reaches the token guard. Each
+  negative was watched failing with its guard removed.
 
 ## Traps worth knowing if you edit this
 
@@ -171,6 +175,10 @@ All of Spike 06's (its README), and:
   only when the restart left (e)'s `bridge-session` record in place.
 - **A session is renamed by its first message.** See *Naming a session* above: name sessions to the
   owner by what the app shows, never by the server's first name.
+- **The server removes a spawned session's worktree when it stops** (and its branch), if the
+  worktree has no changes: after `h35`, `git worktree list` shows the clone alone. Its transcripts
+  stay, under the removed worktree's project directory. Read H5's location from the server's debug
+  log (`Created agent worktree at:`), not from the clone afterwards.
 - **A resumed conversation writes the file it started in**, not `projects/<cwd>/`: `ask` finds the
   newest `projects/*/<id>.jsonl`.
 - **`claude -w` locks its worktree** with its pid (`git worktree list` says `locked`); the cleanup

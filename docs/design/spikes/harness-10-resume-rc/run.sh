@@ -143,11 +143,13 @@ takeover_watch() {
 
 # answer <step> <question>: one typed line from the owner, bounded by WAIT_APP
 # (counted in the token guard), kept in $RUN/answers.txt beside the logs, so
-# what the app showed is recorded at the moment it was seen.
+# what the app showed is recorded at the moment it was seen. What a terminal
+# answered into the prompt (escape sequences) is dropped first (`typed`).
 answer() {
   local a=""
   printf '>> %s: %s\n>> type it and press Enter (%s s): ' "$1" "$2" "$W_APP"
   IFS= read -r -t "$W_APP" a || { a="(no answer in ${W_APP} s)"; printf '\n'; }
+  a=$(typed "$a")
   printf '%s\t%s\t%s\n' "$1" "$2" "$a" >> "$RUN/answers.txt"
   say "  recorded ($1): $a"
 }

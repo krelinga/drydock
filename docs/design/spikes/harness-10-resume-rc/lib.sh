@@ -228,3 +228,14 @@ banner() {
   for l in "$@"; do printf '##  %s\n' "$l"; done
   printf '##\n%s\n\n' "$r"
 }
+
+# typed <text>: a line the owner typed, as answers.txt keeps it. A terminal can
+# answer a query into the prompt: the owner's 2026-12-11 run recorded two
+# answers beginning `ESC[?1016;2$y` (a DECRQM report). Drop escape sequences
+# (CSI, OSC, two-byte ESC forms) and every other control byte; a tab or a
+# newline becomes a space, so an answer stays one tab-separated field.
+typed() {
+  printf '%s' "$1" \
+    | LC_ALL=C sed -E $'s#\x1b\\[[0-?]*[ -/]*[@-~]##g; s#\x1b\\][^\x07\x1b]*(\x07|\x1b\\\\)##g; s#\x1b[ -/]*[0-~]##g' \
+    | LC_ALL=C tr '\t\n' '  ' | LC_ALL=C tr -d '\000-\010\013-\037\177'
+}

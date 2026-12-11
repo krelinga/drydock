@@ -13,6 +13,9 @@
 #     `Injecting inbound user message`), only after the moment given, and
 #     skips continuation lines (which sort after any timestamp).
 #   - banner carries every line it is given, framed.
+#   - typed drops the escape sequences a terminal can answer into a prompt
+#     (the owner's 2026-12-11 answers began with one) and other control
+#     bytes, and leaves plain text, brackets included, alone.
 #   - run.sh's refusals for h35 (no WAIT_APP; no terminal on stdin), each
 #     with a positive control: an accepted invocation gets past them to the
 #     token guard, which refuses on the empty scratch before anything starts.
@@ -65,6 +68,17 @@ B=$(banner "HUMAN STEP H3: x" "line one" "    Reply with exactly APP3")
 has "banner heading" "$B" "##  HUMAN STEP H3: x"
 has "banner line" "$B" "##      Reply with exactly APP3"
 is "banner frame" "$(grep -cxE '#{78}' <<<"$B")" 2
+
+# typed: the owner's 2026-12-11 answers began with a DECRQM report the
+# terminal sent into the prompt. Controls first: plain text, and text that
+# only looks like a sequence (no ESC), come through unchanged.
+is "typed: plain answer (control)" "$(typed 'original yes, ddspike10a no')" 'original yes, ddspike10a no'
+is "typed: bracket text without ESC (control)" "$(typed 'in [?1016;2$y] the env')" 'in [?1016;2$y] the env'
+is "typed: a DECRQM report" "$(typed $'\e[?1016;2$yarchived, gone')" 'archived, gone'
+is "typed: CSI colours and a cursor move" "$(typed $'\e[1;31min the\e[0m environment\e[2K')" 'in the environment'
+is "typed: an OSC title, BEL and ST" "$(typed $'\e]0;t\ayes\e]2;u\e\\ no')" 'yes no'
+is "typed: a two-byte ESC form" "$(typed $'\e=yes')" 'yes'
+is "typed: a tab is a space, CR and a bare ESC go" "$(typed $'a\tb\rc\e')" 'a bc'
 
 # run.sh's refusals. Each runs on an empty scratch, which has no credentials,
 # so an invocation that gets past them is refused by the token guard (exit 3)

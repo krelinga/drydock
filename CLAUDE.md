@@ -458,13 +458,12 @@ Design §14 orders the phases so the riskiest unknown resolves first.
    the credential and its locks move together and Spike 08's collision is gone; not adopted; its
    `bump` mode is the check a `shared|split` flag would need on every bump; app and live-refresh
    human steps owed), `10` handing a phone conversation to a laptop terminal (`claude --resume
-   --fork-session --rc` run in the folder the conversation ran in — a fork drops a worktree binding,
-   so from the clone a worktree session silently continues in the clone: full history, server
-   untouched, a new app session; a copy, so the phone's session stays, holding a capacity place,
-   until archived; the owner's H1, H2, H4 passed, and a server restart was seen rewriting the
-   server's transcript from the cloud, erasing an unforked hand-off's part; H3, H5 and the archive
-   check owed, `run.sh h35`). Still open: whether a `--spawn worktree` path needs its own
-   trust record.
+   --fork-session --rc` run in the folder the conversation ran in — app-started sessions run in
+   `.claude/worktrees/bridge-cse_…` (no trust record of their own needed; removed at server stop
+   if clean), and from the clone a fork silently continues in the clone: full history, server
+   untouched, a new app session in the environment; a copy, so the phone's session stays until
+   archived, which frees its capacity place; a server restart rewrites the server's transcript from
+   the cloud, erasing an unforked hand-off's part; owner's H1–H5 done, a real-container run owed).
 1. **Front door** — done, and deployed for real.
 2. **Walking skeleton** — done, reboot drill included.
 3. **Credentials** — done.

@@ -383,7 +383,8 @@ H1 and H2 were run by the owner on 2026-10-30 and are recorded above. Left:
   (Spike 00's `mkdir` lock), and how two containers' daemons share `daemon/` and `jobs/`; untested.
 - Path 2 in a real workspace container (Feature environment, `CLAUDE_ENV_FILE` prelude, `/workspace`).
 - How a worktree with no trust record of its own passes the trust check; and Spike 02's question F,
-  which this spike does not answer.
+  which this spike does not answer ([Spike 10's re-run](10-resume-rc-handoff.md#the-owners-re-run-2026-12-11)
+  did: no record of its own is needed).
 
 ## Reproducing
 

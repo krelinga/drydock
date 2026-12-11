@@ -205,7 +205,11 @@ deterministic and testable. Two further notes:
   container** — a real benefit of the §7.1 sharing that was not called out.
 - `--spawn worktree` puts on-demand sessions at *other* paths. Whether a worktree path needs its own
   trust record is **untested** and is the most likely way this bites: it would fail only for the
-  second and later sessions, which is the hardest case to notice. Check it in Phase 5.
+  second and later sessions, which is the hardest case to notice. Check it in Phase 5. **Answered
+  by [Spike 10's re-run](10-resume-rc-handoff.md#the-owners-re-run-2026-12-11)** (2026-12-11,
+  `2.1.289`, on the host, one run): no. The server puts them at
+  `<folder>/.claude/worktrees/bridge-cse_<id>`, inside the trusted folder, and with the folder's
+  record alone a spawned session answered and an interactive `claude` there showed no trust menu.
 
 **G. One more thing the shared volume now shares: machine identity.** Answering the consent prompt
 also writes `remoteControlMachineId` (a UUID) to `.claude.json`. Every container on the shared volume
