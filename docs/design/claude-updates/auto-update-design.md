@@ -136,7 +136,7 @@ workspace down until a Drydock release.
 |---|---|---|---|
 | 7 | Live tokens without `refreshTokenExpiresAt` say *expiry unknown* | none | none |
 | 10 | An exit matching no phrase is its own reason, *unrecognised exit*, with the redacted tail | none | a reworded registration wait still spends the budget |
-| 11, 13 | At the gate, look for another sign that the server serves: the hook ping (#14's row), or `Capacity` when only the header moved. With one, the fault is *output unreadable*, the server is left running, and nothing is restarted. With none, the stop stands, and an unrecognised hang is *degraded*, not a crash | none | the app link, for want of the id |
+| 11, 13 | At the gate, look for another sign that the server serves. On a fresh server that is `Capacity` in practice: the hook ping (#14's row) fires only once a session starts. With one, the server is left running as `serving` with a new reason, `output_unreadable`: no app link, a warning on the card, no schema change. Its run keeps reading, so a late announcement still counts. With none, the stop stands, and an unrecognised hang stays a counted crash, retried with backoff until the budget (fixed separately) is spent, so a transient hang still gets its retries | none | the app link, for want of the id |
 | 12, 18, 20, 17 (names) | **Binary tripwires**: the Feature's install and `claudeimage` grep the binary for every name Drydock writes or relies on (the bun binary's JS is greppable, Spike 00). A missing name refuses the version | none: no setting pre-accepts the gates | a name kept with a new meaning |
 | 14 | `Capacity` used ≥ 1 for a bound with no session id is a fault | a `SessionStart` hook (documented, carries `session_id`) reports ids over the broker socket. The two must agree | none |
 | 15 | none possible: nothing in Claude Code emits the link | none | **silent** |
@@ -168,7 +168,7 @@ start or rebuild the operator asks for.
 0. **Loud first, at the pinned version.** About a week. These pay off without any version change:
    - *expiry unknown*;
    - *unrecognised exit*;
-   - the gate's second look (#11, #13), and an unrecognised hang made *degraded*;
+   - the gate's second look (#11, #13), which leaves a server that shows `Capacity` running as `serving`/`output_unreadable`;
    - the session and prelude hooks.
 1. **The login relay**, replacing the classifier. About a week.
 2. **Checks on a candidate**, as `drydock check-claude <version>`. 3–4 days.
