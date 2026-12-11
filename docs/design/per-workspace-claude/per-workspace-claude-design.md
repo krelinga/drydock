@@ -46,7 +46,8 @@ row number below is that table's), and ends in a spike plan (Spike 11) and a sta
 
 Under the `own` layout these parts of #217 fall away:
 
-- its stage-1 login relay, replaced by stage 1 here, or by its own relay run per workspace (below);
+- its stage-1 login relay, as one relay for the shared volume. Here it becomes a login relay per
+  workspace (stage 1 below), with the general terminal optional on top;
 - the gate's "second look" and `output_unreadable` (rows 11 and 13): no serving gate is left to look
   at;
 - the canary's "soak ends on a refresh of the shared credential": nothing is shared;
@@ -98,10 +99,11 @@ different dependency replaces it. **Kept** means unchanged.
     (Spike 06 #8).
 
   A rebuild that moves the workspace folder is the likely trigger for the first. The fix is a card
-  state, **started, not confirmed**, held until the `SessionStart` hook reports in (below). Whether
-  that hook fires before or after the menus is **unmeasured** (Spike 11 item 6). The ignored `--rc` is
-  likely visible only through `sessions/<pid>.json`'s `bridgeSessionId` (null), which weighs on open
-  question 5.
+  state, **started, not confirmed**, held until the `SessionStart` hook reports in (below). If the
+  hook fires only once the menus are past, that state catches the two hangs. Whether it does is
+  **unmeasured** (Spike 11 item 6). The hook very likely fires even when `--rc` is ignored, so the
+  third case is likely visible only through `sessions/<pid>.json`'s `bridgeSessionId` (null), which
+  weighs on open question 5.
 - **Which conversation to resume.** Resume by id, never `--continue`: Spike 06 #2 and #4 show
   `--continue` landing on another process's conversation and silently re-enabling Remote Control on
   it. The id comes from a **documented** source: a `SessionStart` hook receives `session_id` and
@@ -109,9 +111,15 @@ different dependency replaces it. **Kept** means unchanged.
   the container fires that hook: a second one in a VS Code terminal, a `claude -p` the agent runs, the
   VS Code Claude extension. Each would overwrite the id, and a crash would then resume the wrong
   conversation, the very failure `--continue` is rejected for. So:
-  - **The wrapper sets a marker** in the pane's `claude`'s environment (`DRYDOCK_PANE=1`), and the
-    hook writes the id only when it is present. That stops accidents, not the agent, which can set
-    the variable itself.
+  - **The hook writes only for the pane's own `claude`.** An environment marker would not do this,
+    because every Bash command the conversation runs inherits it, so a `claude -p` the agent runs
+    from inside the pane would carry it too. Instead:
+    - the wrapper `exec`s `claude`, so the pane's pid is `claude`'s;
+    - the hook runs as a child of the `claude` that fired it;
+    - the hook writes only when its `$PPID` equals `tmux display -p -t drydock '#{pane_pid}'`.
+
+    This stops nested and side-by-side `claude` runs. It does not stop the agent, which can write
+    the file directly.
   - **The wrapper validates the id as a UUID** before it goes into argv, because the volume is the
     agent's to write.
   - **The hook is installed as managed settings in the image**, as #217 proposes, never in the
@@ -186,11 +194,17 @@ With a terminal it gets **a shell in every running container**, and with it:
 - The host, through any workspace with host access approved.
 
 **What the flag can and cannot do.** An instance flag (`--web-terminal`, off by default) protects
-only instances that never adopt `own`. Under `own`, sign-in is through the terminal, so the flag is
-on. Two things keep a **general** shell optional under `own`:
+only instances that never adopt `own`, unless sign-in has another way in. In the proposal as stated,
+sign-in under `own` is through the terminal, so the flag is on. Two things keep a **general** shell optional under `own`:
 
-- **A login-only relay per workspace.** #217's relay (server-side screen, `POST`ed lines) run as an
-  `ephemeral` helper on that workspace's volume, with nothing in it but `claude auth login`.
+- **A login-only relay per workspace.** This is #217's relay (a server-side screen, `POST`ed lines)
+  with nothing in it but `claude auth login`:
+  - **For a running workspace** it runs by `docker exec` in that workspace's container. The binary is
+    then the pane's own, so no second version touches the lock (#17).
+  - **For a stopped workspace** it runs as an `ephemeral` helper in `claudeimage` on the volume, while
+    nothing else has the volume mounted.
+  - **After a sign-in**, the supervisor restarts the pane. The pane's `claude` is still sitting at its
+    own login screen and does not pick up a login made elsewhere.
 - **The Feature pre-seeds trust and onboarding**, so no menu needs a human (open question 8).
 
 With both, the general terminal is a convenience the owner can leave off. Without them, the choice is
@@ -214,6 +228,8 @@ and an idle close apply either way.
   six-hour interval and at each start: about 30 containers per interval at 15 workspaces. There is no
   fleet banner and no fleet override (frontend §6.6); each card says *Signed out: sign in*. A blank no
   longer takes the fleet down, so *a fault with one cause gets one message* applies per workspace.
+  A stopped workspace's card keeps its last verdict, marked with its date, until the next start
+  checks again. That is intended: it saves a helper per stopped workspace per interval.
 - **The volume.** It is named `<prefix>-claude-<ulid>` and labelled `<prefix>.claude-config=<id>`.
   §6 step 4 makes it with today's rules (local driver, owner set by today's helper, network
   filesystems refused). Rebuild keeps it. Reconciliation finds it by label: it adopts an orphan
@@ -234,15 +250,25 @@ and an idle close apply either way.
     listable.
   - **Reading `#{pane_dead}` and `#{pane_dead_status}`.** The status tells the prelude's `69` (no
     broker), which is not a crash, from a crash, as today's classifier does.
-  - **Polling cost.** Every 15 s by default: one `docker exec` per running workspace per poll. A tmux
-    `pane-died` hook that tells Drydock over the broker socket would avoid the poll, but needs a new
-    broker verb.
+  - **Polling cost.** Every 15 s by default: one `docker exec` per running workspace per poll. That
+    one exec runs a constant script printing both the pane's state and the hook's id file, so "the
+    hook reports in" costs nothing extra. Like everything in the container, the agent can forge the
+    report; harmlessly, since it affects only its own card.
+  - **A `pane-died` alternative.** A tmux hook could call a new broker verb to save the poll. If it is
+    ever chosen:
+    - it is only a hint that triggers an immediate poll, never a fact Drydock acts on, since any
+      process in the container can call it;
+    - it takes no parameters (socket-as-identity);
+    - it puts the broker's first non-credential verb into §9's protocol.
+
+    The poll alone is simpler.
   - **Restart** with today's backoff (2 s to 60 s, six crashes in ten minutes, then *degraded*). A
     clean `/exit` is not a crash; whether it restarts or waits is open question 4.
   - **Stop**: SIGTERM to the pane's pid, then the container, as today.
 - **The card's states** add **started, not confirmed**: shown from launch until the hook reports, and
-  turning into a sentence pointing at the terminal if it does not report within a bound. That is how
-  the silent gates above become visible.
+  turning into a sentence pointing at the terminal if it does not report within a bound. That makes
+  two of the three silent gates visible, if item 6 finds the hook fires after the menus. The ignored
+  `--rc` likely needs the link file.
 - **A new conversation.** A card action, *New conversation*: SIGTERM, clear the id file, start
   without `--resume`. The SIGTERM archives the old app session. In the terminal, `/clear` does the
   same in place, and the hook records the new id. Whether the app can `/clear` or start a new
@@ -313,15 +339,17 @@ harness mode the owner runs.
    onboarding, then login, then come up with Remote Control? Or does it need `/remote-control` or a
    restart? Which keys must survive so that an unattended restart never hangs?
 6. **When `SessionStart` fires.** Does it fire before or after the trust menu and the theme picker,
-   and does it fire when `--rc` is ignored? This decides whether *started, not confirmed* catches all
-   three silent gates. It needs no login for the trust and onboarding menus; it needs **H** for the
+   and does it fire when `--rc` is ignored? This decides which of the three silent gates *started,
+   not confirmed* catches. It needs no login for the trust and onboarding menus; it needs **H** for the
    ignored `--rc`.
 7. **H: crash and resume.** SIGKILL the pane's `claude`, and let the wrapper run `--resume <id>
    --remote-control`. Check that the app session, the conversation and the link are unchanged, and
    **compare the local transcript's records before and after**: Spike 10 #5 saw a server restart
    rewrite a transcript. Repeat after `docker restart` and after a rebuild that keeps the volume.
    Check that the hook's `session_id` matches `sessions/<pid>.json`'s `sessionId` across `startup`,
-   `resume` and `clear`, and that a marker-less `claude -p` leaves the id file alone.
+   `resume` and `clear`. Check that a `claude -p` run by a Bash tool command **inside** the pane's
+   conversation, which inherits its whole environment, leaves the id file alone (the `$PPID` check).
+   So should a `claude` started in a second tmux window.
 8. **H: new conversation and `/clear`**, from the app and from the terminal. Which app session
    continues and which is archived? What does the hook record? Does the app offer anything new?
 9. **H: where the app lists the session** (*Remote Control* or elsewhere). Does
@@ -343,13 +371,22 @@ harness mode the owner runs.
 ## A staged path
 
 0. **Spike 11, phone first** (item 1, under way). Nothing is built before it.
-1. **The web terminal, on its own**, behind `--web-terminal`, session-scoped, relaying a shell into a
-   workspace's container. It is useful under today's layout too. A login from it writes the shared
-   volume, which replaces #217's login relay.
-2. **The `own` layout, one workspace at a time.** It needs the volume, the Feature's tmux script, the
-   managed-settings `SessionStart` hook, the small supervisor, *started, not confirmed*, the per-card
-   identity, and either the login-only relay or seeding (open questions 3 and 8). The server path
-   stays for `shared`.
+1. **The login relay first.** This is #217's relay, built so it can run per workspace: by exec in a
+   running container, or as a helper on a stopped one's volume. Under `shared` it is #217's stage 1
+   unchanged, one relay for the one volume, and it already removes the login parsing. **The general
+   terminal comes after it, optional**, behind `--web-terminal`, off by default, session-scoped. No
+   layout needs it to sign in.
+2. **The `own` layout, one workspace at a time.** It needs:
+   - the volume;
+   - the Feature's tmux script;
+   - the managed-settings `SessionStart` hook, with its `$PPID` check;
+   - the small supervisor;
+   - *started, not confirmed*;
+   - the per-card identity;
+   - the relay's restart of the pane after a sign-in;
+   - optionally, seeding (open question 8).
+
+   The server path stays for `shared`.
 3. **The card**: the link, *New conversation*, the delete's logout (the `logout` helper kind) and its
    confirmation.
 4. **Retire `shared`** once every workspace has moved. That deletes the server supervisor, the
@@ -365,7 +402,7 @@ as the Claude account. The doc's preferences:
 
 - Build the login-only relay, and decide on seeding, so the general shell stays optional.
 - Use `POST` to open, SSE for output and `POST` for input, so the gate gains no websocket branch.
-- Take the conversation id from the managed-settings hook, behind the marker.
+- Take the conversation id from the managed-settings hook, written only for the pane's own `claude`.
 
 ## Open questions for the owner
 
