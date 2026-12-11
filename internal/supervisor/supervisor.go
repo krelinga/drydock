@@ -80,7 +80,12 @@
 // never charged to the budget (2 s→60 s, 6 in 10 min, then degraded); the
 // organization refusal is awaiting_login; trust and --spawn are degraded, not
 // retried. No environment within GateTimeout is a hang: stopped, then named by
-// its prompt, never answered. A stored identity of blanked or absent starts
+// its prompt, never answered. A hang at neither known prompt is a counted
+// crash and also counts toward GateHangs (3 in a row, reset by a run that
+// serves), which parks it degraded with hang_no_environment: a hang costs the
+// whole 90 s gate, so seven never fit the budget's 10 min and the budget alone
+// restarted a hung server for ever. A hang while the identity is signed out is
+// not counted: it parks awaiting_login, as an exit then does. A stored identity of blanked or absent starts
 // nothing and spends nothing. A sign-in resumes the supervisors waiting on one
 // through internal/provision — a supervisor job per workspace (Resume), started
 // by the identity watch's OnChange, never by an event subscription — and a
@@ -193,7 +198,11 @@ const (
 	ReasonBadCommandLine   Reason = "bad_command_line"  // refusal: Drydock's argv is wrong
 	ReasonHangRemoteDialog Reason = "hang_remote_dialog"
 	ReasonHangTrust        Reason = "hang_trust"
-	ReasonBudgetSpent      Reason = "budget_spent" // too many exits in the window
+	// ReasonHangNoEnvironment: GateHangs runs in a row announced no
+	// environment within the gate, at no prompt Drydock recognises. Not
+	// left to the budget, which a 90 s hang never fills.
+	ReasonHangNoEnvironment Reason = "hang_no_environment"
+	ReasonBudgetSpent       Reason = "budget_spent" // too many exits in the window
 	// ReasonStaleBrokerMount: the container has the broker socket mounted
 	// as a file, as a Drydock before the directory mount made it, so it has
 	// had no broker since the restart and every command's secrets prelude
@@ -242,6 +251,12 @@ type Policy struct {
 	// environment before it is treated as hung (§8, Spike 02: two gates
 	// hang instead of failing).
 	GateTimeout time.Duration
+	// GateHangs is how many runs in a row may hang at the gate, at no
+	// prompt Drydock recognises, before the supervisor parks in degraded
+	// (hang_no_environment). Its own count, because a hang takes the whole
+	// gate: at §8's numbers seven never fall within BudgetWindow, so the
+	// budget would restart a hung server forever. A run that serves resets it.
+	GateHangs int
 	// StopTimeout is how long a SIGTERMed server has to exit before
 	// SIGKILL; KillWait how long after SIGKILL before giving up on it.
 	StopTimeout, KillWait time.Duration
@@ -262,7 +277,7 @@ func DefaultPolicy() Policy {
 	return Policy{
 		Capacity: 4, Backoff: 2 * time.Second, BackoffMax: 60 * time.Second,
 		Budget: 6, BudgetWindow: 10 * time.Minute, RegistrationRetry: 15 * time.Second,
-		GateTimeout: 90 * time.Second, StopTimeout: 15 * time.Second, KillWait: 5 * time.Second,
+		GateTimeout: 90 * time.Second, GateHangs: 3, StopTimeout: 15 * time.Second, KillWait: 5 * time.Second,
 		StopPoll: 500 * time.Millisecond, Cols: 200, Rows: 50, LogBytes: 1 << 20,
 		HeartbeatEvery: 30 * time.Second,
 	}
@@ -424,6 +439,9 @@ func (m *Manager) policy() Policy {
 	}
 	if p.GateTimeout <= 0 {
 		p.GateTimeout = d.GateTimeout
+	}
+	if p.GateHangs <= 0 {
+		p.GateHangs = d.GateHangs
 	}
 	if p.StopTimeout <= 0 {
 		p.StopTimeout = d.StopTimeout

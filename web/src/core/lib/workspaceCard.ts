@@ -143,6 +143,15 @@ const STOP_FAILED = 'stop_failed'
 const CONTAINER_PAUSED = 'container_paused'
 
 /**
+ * The session server hung at the gate, at no prompt Drydock knows, three
+ * starts in a row (design §8, *Hung gates*): no environment, no message to
+ * name. Its own line, so the card does not read as a crash loop; the detail
+ * says what to look at, and a restart is the fix once that is fixed (or the
+ * network is back).
+ */
+const HANG_NO_ENVIRONMENT = 'hang_no_environment'
+
+/**
  * §6.1's rows for `running` × `supervisor.state`, read from the supervisor
  * entity — `supervisor.state` events and the views' `supervisor`, never
  * `workspace.state` — with §6.6's fleet override over them. Its action takes
@@ -203,6 +212,9 @@ function supervisorHalf(w: Workspace, fleet: FleetLogin): CardStatus | null {
         // §9: the trust record or the consent key is missing — the Feature
         // writes both at create, so a rebuild is the fix, not a restart.
         return { line: 'Container misconfigured', tone: 'bad', note: s.detail, action: 'rebuild' }
+      }
+      if (s.reason === HANG_NO_ENVIRONMENT) {
+        return { line: 'Session server did not connect', tone: 'bad', note: s.detail, action: 'restart_session' }
       }
       if (s.reason === 'bad_command_line') {
         return { line: 'Drydock built a bad command line', tone: 'bad', note: s.detail, action: null }

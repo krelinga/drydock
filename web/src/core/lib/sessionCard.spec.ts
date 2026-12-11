@@ -34,6 +34,9 @@ describe('the card, supervisor half (§6.1)', () => {
     // server off: Stop, then Start, restores both; a restart would not.
     ['degraded', 'container_paused', 'Container paused', 'idle', 'stop'],
     ['degraded', 'bad_command_line', 'Drydock built a bad command line', 'bad', null],
+    // Hung at the gate three starts in a row at no prompt Drydock knows (design
+    // §8): not a config fault, and not read as a crash loop either.
+    ['degraded', 'hang_no_environment', 'Session server did not connect', 'bad', 'restart_session'],
     // A restart whose stop half failed (design §8): Docker could not be asked,
     // so asking again is the fix; or the server outlived SIGKILL, so only
     // replacing the container is.
