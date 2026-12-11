@@ -3,10 +3,12 @@
 package supervisor
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,7 +23,8 @@ import (
 //     Drydock knows, and waits for ever (a new output format, a prompt no
 //     one has seen, no network);
 //   - serve: serves, and stays;
-//   - servecrash: serves, then exits 1 once the test says so (end).
+//   - servecrash: serves, then exits 1 once the test says so (end);
+//   - crash: exits 1 at once, announcing nothing.
 //
 // Every other bound on the clock has a duration none of the ones the test
 // waits on shares, so WaitingFor names the timer meant.
@@ -29,9 +32,8 @@ type gateRig struct {
 	*rig
 	clock *sys.FakeClock
 	p     Policy
-	// cleared counts the served runs whose orphaned gate the test fired,
-	// so WaitingFor(gate) is again the current run's alone.
-	cleared int
+	// identity is the stored verdict the supervisor reads (Manager.Identity).
+	identity atomic.Value
 }
 
 func newGateRig(t *testing.T, opt func(*Policy), plan ...string) *gateRig {
@@ -51,6 +53,7 @@ func newGateRig(t *testing.T, opt func(*Policy), plan ...string) *gateRig {
 a=$(sed -n "${n}p" %[2]q); [ -n "$a" ] || a=$(tail -n 1 %[2]q)
 case "$a" in
 hang) printf 'Remote Control is starting up' ;;
+crash) printf 'boom\r\n'; exit 1 ;;
 *) printf 'Environment ID: env_01STUBBORN0000000000000000\r\n    Capacity: 0/4 · x\r\n' ;;
 esac
 while :; do
@@ -58,8 +61,11 @@ while :; do
 	sleep 0.05
 done
 `, filepath.Join(r.dir, "launched"), filepath.Join(r.dir, "plan"), filepath.Join(r.dir, "end")))
+	g := &gateRig{rig: r, clock: clock, p: p}
+	g.identity.Store("ok")
+	r.m.Identity = func(context.Context) (string, bool) { return g.identity.Load().(string), true }
 	r.start()
-	return &gateRig{rig: r, clock: clock, p: p}
+	return g
 }
 
 // launched waits for launch n and for its gate to be set.
@@ -87,7 +93,7 @@ func (g *gateRig) afterExit(n int) Reason {
 	g.t.Helper()
 	var pause time.Duration
 	g.waitFor(10*time.Second, fmt.Sprintf("launch %d parked or backing off", n), func() bool {
-		if l := g.last(); l.State == string(Degraded) {
+		if l := g.last(); l.State == string(Degraded) || l.State == string(AwaitingLogin) {
 			return true
 		}
 		for k := 1; k <= g.p.Budget+1; k++ {
@@ -98,11 +104,23 @@ func (g *gateRig) afterExit(n int) Reason {
 		}
 		return false
 	})
-	if l := g.last(); l.State == string(Degraded) {
+	if l := g.last(); l.State == string(Degraded) || l.State == string(AwaitingLogin) {
 		return Reason(l.Reason)
+	}
+	// A run that ended before its gate left the gate set: fire it with the
+	// pause, so the next run's is the only one.
+	if g.clock.WaitingFor(g.p.GateTimeout) > 0 {
+		pause = g.p.GateTimeout
 	}
 	g.clock.Advance(pause)
 	return ReasonBackoff
+}
+
+// crash lets launch n exit before its gate.
+func (g *gateRig) crash(n int) Reason {
+	g.t.Helper()
+	g.launched(n)
+	return g.afterExit(n)
 }
 
 // serve lets launch n serve, then fires its gate, which the run has dropped,
@@ -116,8 +134,8 @@ func (g *gateRig) serve(n int) {
 
 // The bug: a server that hangs at no prompt Drydock recognises costs the
 // whole gate each time, so at §8's numbers seven hangs never fall within
-// the budget's ten minutes — the budget alone restarted it every two and a
-// half minutes, for ever. Now the hangs park it on their own count, with a
+// the budget's ten minutes — the budget alone restarted it about every
+// 122 s (the steady state's average), for ever. Now the hangs park it on their own count, with a
 // sentence saying what to look at.
 func TestRepeatedGateHangsPark(t *testing.T) {
 	// The premise, as a control: with the new count out of the way
@@ -189,5 +207,52 @@ func TestAServedRunResetsTheGateHangs(t *testing.T) {
 		if s.Reason == string(ReasonHangNoEnvironment) || s.Reason == string(ReasonBudgetSpent) {
 			t.Errorf("parked on the way: %+v", s)
 		}
+	}
+}
+
+// A crash between hangs is not a run that served: it neither counts nor
+// resets the streak, so hang, crash, hang, crash, hang parks on the third
+// hang. (Reset on any crash, a server that alternates would never park.)
+func TestACrashDoesNotResetTheGateHangs(t *testing.T) {
+	g := newGateRig(t, nil, "hang", "crash", "hang", "crash", "hang")
+	for n := 1; n <= 4; n++ {
+		var got Reason
+		if n%2 == 1 {
+			got = g.hang(n)
+		} else {
+			got = g.crash(n)
+		}
+		if got != ReasonBackoff {
+			t.Fatalf("launch %d ended %s (%q); want restarted", n, got, g.last().Detail)
+		}
+	}
+	if got := g.hang(5); got != ReasonHangNoEnvironment {
+		t.Fatalf("the third hang (launch 5) ended %s (%q); want degraded/%s", got, g.last().Detail, ReasonHangNoEnvironment)
+	}
+	if n := g.launches(); n != 5 {
+		t.Errorf("%d launches; want 5", n)
+	}
+}
+
+// A hang once the fleet is signed out is the sign-out's: the third parks
+// awaiting a sign-in, which revives it, not in hang_no_environment, which
+// only a restart would. The control is TestRepeatedGateHangsPark: the same
+// three hangs, signed in, park degraded.
+func TestAHangWhileSignedOutAwaitsASignIn(t *testing.T) {
+	g := newGateRig(t, nil, "hang")
+	for n := 1; n <= 2; n++ {
+		if got := g.hang(n); got != ReasonBackoff {
+			t.Fatalf("hang %d ended %s", n, got)
+		}
+	}
+	g.launched(3)
+	g.waitFor(10*time.Second, "the server's words", func() bool { return strings.Contains(g.heldBack(), "starting up") })
+	g.identity.Store("blanked") // the credential blanked while the third run waits
+	g.clock.Advance(g.p.GateTimeout)
+	if got := g.afterExit(3); got != ReasonSignedOut {
+		t.Fatalf("the third hang, signed out, ended %s (%q); want awaiting_login/%s", got, g.last().Detail, ReasonSignedOut)
+	}
+	if st, _ := g.row(); st != AwaitingLogin {
+		t.Errorf("row state %s; want awaiting_login", st)
 	}
 }

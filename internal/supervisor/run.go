@@ -511,6 +511,13 @@ func (s *sup) runOnce(ctx context.Context) outcome {
 			durationText(p.GateTimeout))}
 	case "":
 	default:
+		// A hang while the fleet is signed out is the sign-out's, as an exit
+		// then is: the top of the loop parks it awaiting a sign-in, which
+		// revives it, rather than counting it toward hang_no_environment,
+		// which only a restart would.
+		if st, known := m.identity(ctx); known && signedOut(st) {
+			return outcome{kind: outSignedOut}
+		}
 		return outcome{kind: outCrash, hung: true, detail: fmt.Sprintf("announced no environment within %s", durationText(p.GateTimeout))}
 	}
 	tail := rd.tail()

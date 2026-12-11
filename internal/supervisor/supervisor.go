@@ -84,7 +84,8 @@
 // crash and also counts toward GateHangs (3 in a row, reset by a run that
 // serves), which parks it degraded with hang_no_environment: a hang costs the
 // whole 90 s gate, so seven never fit the budget's 10 min and the budget alone
-// restarted a hung server for ever. A stored identity of blanked or absent starts
+// restarted a hung server for ever. A hang while the identity is signed out is
+// not counted: it parks awaiting_login, as an exit then does. A stored identity of blanked or absent starts
 // nothing and spends nothing. A sign-in resumes the supervisors waiting on one
 // through internal/provision — a supervisor job per workspace (Resume), started
 // by the identity watch's OnChange, never by an event subscription — and a
