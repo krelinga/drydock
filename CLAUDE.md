@@ -12,7 +12,8 @@ The design: `docs/design/overall/drydock-design.md`, supplemented by port forwar
 (`docs/design/frontend/`); a VS Code extension (`docs/design/vscode-extension/`, being built); a settled brand mark (`docs/design/brand/`, v1.1, with the shipping icon
 assets); an adversarial security review (`docs/design/security-review.md`); an exploration of running on
 non-root Docker (`docs/design/rootless-docker/`, declined for now); options for keeping Claude Code
-current without a manual bump each time (`docs/design/claude-updates/`, proposed); and ten spikes with
+current without a manual bump each time, and what letting it auto-update would take (`docs/design/claude-updates/`,
+proposed); and ten spikes with
 re-runnable harnesses under `docs/design/spikes/`. Read the overall design before making
 architectural decisions — most "why is it like this?" questions are answered there. When a change
 contradicts it, update the doc in the same change.
