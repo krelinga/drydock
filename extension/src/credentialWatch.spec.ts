@@ -101,7 +101,7 @@ describe('a sign-in, then a clone while its notification is still open', () => {
       return text.includes(' is running.') ? CONNECT : undefined
     }
     w.prompter.typed = [TOKEN2]
-    void signIn({ ...w, applied: () => watch.check() })
+    void signIn({ ...w, applied: () => watch.check(), platform: 'linux' })
     await flush()
     expect(w.prompter.shown.some((s) => s.text.startsWith('Signed in to Drydock'))).toBe(true)
     expect(JSON.parse(w.secrets.value!).token).toBe(TOKEN2)

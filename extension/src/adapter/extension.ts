@@ -130,7 +130,7 @@ export function activate(context: vscode.ExtensionContext): Seam | undefined {
   const credentials = new CredentialStore(secrets)
   const client = new DrydockClient({ transport: nodeTransport, credentials, origin: () => originOf(settings.url()) })
   // `applied` is reread, below: a sign-in or sign-out reaches the stream before anything is shown.
-  const session: SessionDeps = { prompter, opener, settings, credentials, client, log, applied: () => reread() }
+  const session: SessionDeps = { prompter, opener, settings, credentials, client, log, applied: () => reread(), platform: process.platform }
 
   // The window's live state: the reducer over the stream (live.ts), and the
   // flows over it (flows.ts).
@@ -283,7 +283,7 @@ export function activate(context: vscode.ExtensionContext): Seam | undefined {
     'drydock.decline': () => decline(reviewDeps),
   }
   const dispatcher: Dispatcher = new Dispatcher(
-    { prompter, window, opener, settings, log, signIn: async () => void (await dispatcher.run('drydock.signIn')()) },
+    { prompter, window, opener, settings, log, signIn: async () => void (await dispatcher.run('drydock.signIn')()), platform: process.platform },
     handlers,
   )
   for (const c of COMMANDS) {

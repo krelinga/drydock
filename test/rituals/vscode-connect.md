@@ -125,6 +125,13 @@ VS Code. The activity bar has *Drydock*.
 
 - The fake token accepted means the server's token check or the extension's `GET /api/meta` handshake
   is broken. This is a release blocker.
+- The fake token answered *Could not reach Drydock: <cause>. …* rather than refused means its
+  request got no response at all, and the cause names why; the real token signing in just after is
+  no contradiction. On macOS, *no route to host* (with the hint to check **System Settings →
+  Privacy & Security → Local Network**) is the first connection VS Code made to a LAN address
+  before Local Network access was allowed: allow Visual Studio Code there, and rerun step 4. Any
+  other cause is a fault to record, with its *Drydock: Show Log* line `sign in: 0 network: no
+  response: …`.
 - A refusal of the real token, with the server on the same release, is a bug in the token path.
 - `drydock_` in the log means the redaction rule broke (§12.8). That is a blocker; also revoke the
   token in Settings.

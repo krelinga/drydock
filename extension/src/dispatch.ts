@@ -13,9 +13,9 @@
 //     the caller.
 
 import { ApiError } from '../../web/src/core/errors'
-import { describeError } from '../../web/src/core/messages'
 import { NotConfigured, SignInNeeded } from './client'
 import { COMMANDS, type CommandDef, type CommandId } from './commands'
+import { describeFailure } from './failure'
 import { errorLine } from './log'
 import type { Log, Opener, Prompter, Settings, Window } from './ports'
 import { originOf } from './settings'
@@ -34,6 +34,8 @@ export interface DispatchDeps {
   log: Log
   /** Runs Sign In, for the action a SignInNeeded offers. */
   signIn: () => Promise<void>
+  /** Node's process.platform, from the adapter (failure.ts). */
+  platform: string
 }
 
 /** A command's work. `id` is a workspace id from a tree item, only for a command that takes one. */
@@ -100,7 +102,7 @@ export class Dispatcher {
     }
     if (e instanceof ApiError) {
       this.deps.log.warn(`${id}: ${errorLine(e)}`)
-      await p.message('error', describeError(e))
+      await p.message('error', describeFailure(e, this.deps.platform))
       return
     }
     this.deps.log.warn(`${id}: ${errorLine(e)}`)

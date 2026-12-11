@@ -83,7 +83,10 @@ from a tree item or its node; a mutating command never does.
   `contract.json` names (a parameter is one plain segment: no `%`, no dot segment), with `Origin`
   on every mutation, never following a redirect. A 401 is the one 401 path (the entry is cleared);
   a `403 forbidden_scope` and a 503 are not. A network failure keeps its cause's name and code
-  (`ECONNREFUSED`, `CERT_…`) for Show Log, never its message.
+  (`ECONNREFUSED`, `CERT_…`) for Show Log, never its message, and `src/failure.ts` says that
+  cause in the notification too (*Could not reach Drydock: no route to host.*), a fixed phrase or
+  the bare code and nothing else, with macOS's Local Network hint for a route error there: a
+  cleared Show Log must not leave a failure undiagnosable.
 - **No token is left live by accident** (`src/session.ts`): Sign Out revokes the token at the
   origin it was stored for, and a sign-in that replaces a token revokes the old one there, best
   effort, and forgets it. A `drydock.url` that no longer names the stored token's origin revokes

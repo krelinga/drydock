@@ -12,6 +12,7 @@ import { openInBrowser, PASTE_TOKEN, signIn, signOut, type SessionDeps } from '.
 import { cloneCommand, connectCommand, go, refreshRepositories } from './flows'
 import { approve, decline, reviewApproval } from './review'
 import { ELSEWHERE } from './windowRule'
+import { LOCAL_NETWORK_HINT } from './failure'
 import { FakeWindow, MemoryLog, ORIGIN, RecordingOpener, ScriptedPrompter, TOKEN2, errorResponse, settingsOf } from '../test/fakes'
 import { flowWorld, reviewWorld } from '../test/fakeDrydock'
 
@@ -28,7 +29,7 @@ function world(remoteName: string | undefined) {
   prompter.typed = Array(10).fill(TOKEN2)
   prompter.pickAnswers = Array(10).fill(0)
   prompter.dismissNow = true
-  const session: SessionDeps = { prompter, opener, settings, credentials, client, log }
+  const session: SessionDeps = { prompter, opener, settings, credentials, client, log, platform: 'linux' }
   const r = reviewWorld(f)
   const handlers: Record<CommandId, Handler> = {
     'drydock.signIn': async () => void (await signIn(session)),
@@ -43,7 +44,7 @@ function world(remoteName: string | undefined) {
     'drydock.approve': () => approve(r),
     'drydock.decline': () => decline(r),
   }
-  const d: Dispatcher = new Dispatcher({ prompter, window, opener, settings, log, signIn: async () => void (await d.run('drydock.signIn')()) }, handlers)
+  const d: Dispatcher = new Dispatcher({ prompter, window, opener, settings, log, signIn: async () => void (await d.run('drydock.signIn')()), platform: 'linux' }, handlers)
   return { d, transport: f.server.transport, server: f.server, secrets, prompter, opener, log, live: f.live }
 }
 
@@ -96,7 +97,7 @@ describe('rule 2: only a read or a connect takes an id', () => {
   it('a tree item\'s id reaches connect; anything not a workspace id is dropped, and the command asks', async () => {
     const seen: Array<string | undefined> = []
     const w = world(undefined)
-    const d = new Dispatcher({ prompter: w.prompter, window: new FakeWindow(), opener: w.opener, settings: settingsOf(ORIGIN), log: w.log, signIn: async () => {} },
+    const d = new Dispatcher({ prompter: w.prompter, window: new FakeWindow(), opener: w.opener, settings: settingsOf(ORIGIN), log: w.log, signIn: async () => {}, platform: 'linux' },
       Object.fromEntries(COMMANDS.map((c) => [c.id, async (id?: string) => { seen.push(id) }])) as Record<CommandId, Handler>)
     await d.run('drydock.connect')('01JA0000000000000000000010')
     await d.run('drydock.connect')('../../api/secrets')
@@ -154,10 +155,17 @@ describe('failures are shown, never thrown', () => {
       'drydock.reviewApproval': async () => {}, 'drydock.approve': async () => {}, 'drydock.decline': async () => {},
       'drydock.openInBrowser': async () => { throw e },
     })
-    const deps = { prompter, window: new FakeWindow(), opener: new RecordingOpener(), settings: settingsOf(ORIGIN), log, signIn: async () => {} }
+    const deps = { prompter, window: new FakeWindow(), opener: new RecordingOpener(), settings: settingsOf(ORIGIN), log, signIn: async () => {}, platform: 'linux' }
     await new Dispatcher(deps, throwing(new ApiError(401, 'unauthenticated'))).run('drydock.openInBrowser')()
     await new Dispatcher(deps, throwing(new ApiError(409, 'in_progress'))).run('drydock.openInBrowser')()
     expect(prompter.shown[0]).toMatchObject({ text: TOKEN_ENDED, actions: ['Sign In'] })
     expect(prompter.shown[1]!.text).toBe('Already in progress.')
+    // No response: the cause, where to look, and on macOS the Local Network hint.
+    const noRoute = new ApiError(0, 'network', null, 'no response: TypeError EHOSTUNREACH')
+    await new Dispatcher({ ...deps, platform: 'darwin' }, throwing(noRoute)).run('drydock.openInBrowser')()
+    await new Dispatcher({ ...deps, platform: 'linux' }, throwing(noRoute)).run('drydock.openInBrowser')()
+    expect(prompter.shown[2]!.text).toBe(
+      `Could not reach Drydock: no route to host. Check the connection and try again. ${LOCAL_NETWORK_HINT} Show Log has the details.`)
+    expect(prompter.shown[3]!.text).toBe('Could not reach Drydock: no route to host. Check the connection and try again. Show Log has the details.')
   })
 })

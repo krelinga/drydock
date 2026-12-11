@@ -57,7 +57,9 @@ tier on `NODE_EXTRA_CA_CERTS` alone, Spike 05 #1's negative, which is expected t
 
 They live in `extension/test/client/` (Vitest resolves `vitest` and the extension's own modules
 from there), configured by `extension/vitest.client.config.mts`: sign-in with a minted token and
-`GET /api/meta`; `Origin` (absent → `forbidden_origin`, the client's → `202`); cookie plus
+`GET /api/meta`; a well-formed token Drydock never issued (`drydock_` + 43×`A`) answered `401`
+through Caddy and said as *Drydock refused this token*, a malformed paste refused before anything
+is sent, and the minted token as the control; `Origin` (absent → `forbidden_origin`, the client's → `202`); cookie plus
 `Authorization` → `401`; the token never sent to a second site, never past a redirect, never to a
 wrong-host certificate; a bearer stream, live and replayed, with no `secret.*`/`api_token.*` event
 and not the secret's name (a cookie stream over the same window has them); a Caddy restart closed

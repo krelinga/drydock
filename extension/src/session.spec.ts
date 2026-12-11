@@ -11,6 +11,7 @@ import {
   staleSentence, type SessionDeps,
 } from './session'
 import { SERVER_NEWER } from './handshake'
+import { LOCAL_NETWORK_HINT } from './failure'
 import { originOf } from './settings'
 import {
   FakeClock, FakeTransport, FakeWindow, MemoryLog, flush, MemorySecrets, ORIGIN, RecordingOpener, ScriptedPrompter, TOKEN, TOKEN2, errorResponse,
@@ -29,7 +30,7 @@ function setup(url = ORIGIN) {
   const settings = settingsOf(url)
   const credentials = new CredentialStore(secrets)
   const client = new DrydockClient({ transport, credentials, origin: () => originOf(settings.url()) })
-  const d: SessionDeps = { prompter, opener, settings, credentials, client, log }
+  const d: SessionDeps = { prompter, opener, settings, credentials, client, log, platform: 'linux' }
   return { d, transport, secrets, prompter, opener, log, settings }
 }
 
@@ -68,6 +69,29 @@ describe('Sign In', () => {
     expect(await signIn(t.d)).toBeNull()
     expect(t.secrets.writes).toBe(0)
     expect(t.prompter.texts()).toContain(TOKEN_REFUSED)
+  })
+
+  it('no response says why and where to look, with macOS\'s Local Network hint for a route error; a 401 on macOS is still the refusal (control)', async () => {
+    const t = setup()
+    t.d.platform = 'darwin'
+    t.transport.route = () => {
+      throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect EHOSTUNREACH'), { code: 'EHOSTUNREACH' }) })
+    }
+    t.prompter.answers = [PASTE_TOKEN]
+    t.prompter.typed = [TOKEN]
+    expect(await signIn(t.d)).toBeNull()
+    expect(t.secrets.writes).toBe(0)
+    expect(t.prompter.texts().at(-1)).toBe(
+      `Could not reach Drydock: no route to host. Check the connection and try again. ${LOCAL_NETWORK_HINT} Show Log has the details.`)
+    expect(t.log.lines.join('\n')).toContain('EHOSTUNREACH')
+
+    const r = setup()
+    r.d.platform = 'darwin'
+    r.transport.route = () => errorResponse(401, 'unauthenticated')
+    r.prompter.answers = [PASTE_TOKEN]
+    r.prompter.typed = [TOKEN]
+    expect(await signIn(r.d)).toBeNull()
+    expect(r.prompter.texts().at(-1)).toBe(TOKEN_REFUSED)
   })
 
   it('an answer that is not a meta body is not stored', async () => {
@@ -189,6 +213,19 @@ describe('Sign Out', () => {
     forgotten.prompter.answers = [FORGET_ANYWAY]
     await signOut(forgotten.d)
     expect(forgotten.secrets.value).toBeUndefined()
+
+    // No response at all: the sentence names why, then that the token is kept.
+    const unreachable = setup()
+    unreachable.secrets.value = JSON.stringify({ origin: ORIGIN, token: TOKEN })
+    unreachable.transport.route = () => {
+      throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) })
+    }
+    await signOut(unreachable.d)
+    expect(unreachable.secrets.value).toContain(TOKEN)
+    expect(unreachable.prompter.shown[0]!.text).toBe(
+      `Could not reach Drydock: connection refused. Check the connection and try again. Show Log has the details. The token was not revoked and is still stored: sign out once Drydock answers, or revoke it in Drydock's Settings at ${ORIGIN}.`)
+    // Said once, not twice.
+    expect(unreachable.prompter.shown[0]!.text.match(/try again/gi)).toHaveLength(1)
   })
 
   it('a token is revoked at the origin it was stored for, never at the one drydock.url names now', async () => {
