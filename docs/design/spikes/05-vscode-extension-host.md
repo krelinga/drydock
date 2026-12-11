@@ -171,7 +171,8 @@ Notes: see below
   assumes the quick-input accepts work (§8.1), and the probe's next revision should try the current
   names.
 - **#5** is the run's one changed belief: a container window can run code on the laptop. It is
-  carried to vscode-extension §8.2 and §14 as a decision for the owner.
+  carried to vscode-extension §8.2 and §14, where the owner accepted it as the residual risk of an
+  attach (2026-12-11), with option 1's fleet-wide condition.
 - **Versions:** Dev Containers 0.489.0 is past the 0.470.0 `internal/vscode` was read from, and
   VS Code 1.150.0 past the pinned 1.105.1. The server's link still opened the right container
   (1.4 passed), so the authority's form held; [`vscode-bump.md`](../../../test/rituals/vscode-bump.md)'s
