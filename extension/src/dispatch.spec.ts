@@ -12,6 +12,7 @@ import { openInBrowser, PASTE_TOKEN, signIn, signOut, type SessionDeps } from '.
 import { cloneCommand, connectCommand, go, refreshRepositories } from './flows'
 import { approve, decline, reviewApproval } from './review'
 import { ELSEWHERE } from './windowRule'
+import { LOCAL_NETWORK_HINT } from './failure'
 import { FakeWindow, MemoryLog, ORIGIN, RecordingOpener, ScriptedPrompter, TOKEN2, errorResponse, settingsOf } from '../test/fakes'
 import { flowWorld, reviewWorld } from '../test/fakeDrydock'
 
@@ -159,5 +160,12 @@ describe('failures are shown, never thrown', () => {
     await new Dispatcher(deps, throwing(new ApiError(409, 'in_progress'))).run('drydock.openInBrowser')()
     expect(prompter.shown[0]).toMatchObject({ text: TOKEN_ENDED, actions: ['Sign In'] })
     expect(prompter.shown[1]!.text).toBe('Already in progress.')
+    // No response: the cause, where to look, and on macOS the Local Network hint.
+    const noRoute = new ApiError(0, 'network', null, 'no response: TypeError EHOSTUNREACH')
+    await new Dispatcher({ ...deps, platform: 'darwin' }, throwing(noRoute)).run('drydock.openInBrowser')()
+    await new Dispatcher({ ...deps, platform: 'linux' }, throwing(noRoute)).run('drydock.openInBrowser')()
+    expect(prompter.shown[2]!.text).toBe(
+      `Could not reach Drydock: no route to host. Check the connection and try again. ${LOCAL_NETWORK_HINT} Show Log has the details.`)
+    expect(prompter.shown[3]!.text).toBe('Could not reach Drydock: no route to host. Check the connection and try again. Show Log has the details.')
   })
 })
