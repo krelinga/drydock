@@ -1366,6 +1366,11 @@ turn it on instead.
   that window instead of opening a second one. The link carries only the container's name, the SSH address
   and the folder: no token and no secret. A stopped workspace has no link — start it in Drydock
   first, so it has its broker.
+- [ ] **Know what an attach exposes.** Code in an attached container can run code on your laptop
+  as you (measured), and from there use the SSH key to this server, whose `docker` group is root.
+  Attach only while no running workspace's agent has been reading untrusted input: workspaces share
+  Claude Code's configuration, so any of them can very likely reach the attached window
+  ([vscode-extension design §8.2](../design/vscode-extension/vscode-extension-design.md)).
 - [ ] **Never use VS Code's own *Rebuild Container*** on a Drydock workspace: it would replace
   Drydock's container with one Drydock does not know — no broker, no secrets, no approval. Use
   Drydock's **Rebuild**.
