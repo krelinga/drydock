@@ -209,7 +209,9 @@ deterministic and testable. Two further notes:
   by [Spike 10's re-run](10-resume-rc-handoff.md#the-owners-re-run-2026-12-11)** (2026-12-11,
   `2.1.289`, on the host, one run): no. The server puts them at
   `<folder>/.claude/worktrees/bridge-cse_<id>`, inside the trusted folder, and with the folder's
-  record alone a spawned session answered and an interactive `claude` there showed no trust menu.
+  record alone an interactive `claude` there showed no trust menu (the evidence about trust; the
+  spawned session, a `--print` child that shows no trust dialog, answering shows only that a second
+  session runs).
 
 **G. One more thing the shared volume now shares: machine identity.** Answering the consent prompt
 also writes `remoteControlMachineId` (a UUID) to `.claude.json`. Every container on the shared volume

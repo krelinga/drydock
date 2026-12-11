@@ -116,10 +116,11 @@ branch. That needs nothing from Drydock.
 | 8 | A clone conversation resumed from the worktree | runs where it was launched (the worktree) and appends to the clone's transcript file | `worktree` (e) |
 | 8 | Either resumed from `$HOME` (no trust record) | the trust menu (`❯ No, exit` / `Yes, I trust this folder`), which waits | `worktree` (f) |
 | 8 | A session the app starts (the server's `--spawn worktree`, H5) | the server made `<clone>/.claude/worktrees/bridge-cse_<id>` on branch `worktree-bridge-cse_<id>` and ran the session there (every record's `cwd`; its transcript under that worktree's project directory). **0 `worktree-state` records**, unlike `claude -w`. The app titled it from the message (`WOMBAT… confirmation`), not `ddspike10-…`. One run | `h35` H5 |
-| 8 | Its trust (Spike 02's question F) | **no record of its own needed**: `.claude.json` trusted the clone alone (as `setup.sh` seeds it, and still after the run); the spawned session answered, and an interactive `claude` in the worktree (h5w) showed no trust menu | `h35` H5 |
+| 8 | Its trust (Spike 02's question F) | **no record of its own needed**: `.claude.json` trusted the clone alone (as `setup.sh` seeds it, and still after the run); an interactive `claude` on a PTY in the worktree (h5w) showed no trust menu, which is the evidence about trust (with `worktree` (c)'s runs from a `claude -w` worktree). The spawned session answering shows only that a second session runs: it is a `--print` child, which shows no trust dialog | `h35` H5 |
 | 8 | `--resume <its id> --fork-session --rc` from its worktree (h5w) | runs **in the worktree**, history kept (`WOMBAT…` recalled; carries the session's first user record), `Flushing 2 history events`. *Owner:* `ddspike10h5w` listed **in the environment**, showing the `WOMBAT…` turn | `h35` H5 |
 | 8 | Same from the clone (h5c) | runs **in the clone** (its transcript under the clone's project directory), history kept, descends. As (g), though here there was no binding to drop | `h35` H5 |
-| 8 | The server stopped (`SIGTERM`) | stopped the spawned session, then **removed its worktree and its branch** (`Removed agent worktree at: …`; `git worktree list` afterwards: the clone alone), then `Skipping archive+deregister to allow resume`. The worktree had no changes. That one with changes is kept is *read* only, from the binary's strings: `removeAgentWorktree` has an abort for *"N changed file(s) would be lost"*. Transcripts stay | `h35` end |
+| 8 | The server stopped (`SIGTERM`) | stopped the spawned session, then **removed its worktree and its branch** (`Removed agent worktree at: …`; `git worktree list` afterwards: the clone alone), then `Skipping archive+deregister to allow resume`. The worktree had no changes. Transcripts stay. What is kept is *read* (the bundle, not measured): before removing, the server's worktree cleanup runs `git status` (any output, untracked files included, is *dirty*) and counts commits past the commit the worktree was made from, and keeps the worktree and its branch if either is non-zero (`kept worktree … · uncommitted changes · N commits`). So a removal loses a branch still at its base commit and a checkout with nothing in it | `h35` end |
+| 8 | When the server runs that cleanup (*read*) | when a spawned session ends `completed` (which is what an archive ends it as: the original's `exited status=completed` here), `interrupted` or killed, and for every worktree still held at the server's own shutdown. A session ending *idle* (parked) or *crashed* keeps its worktree, as does any worktree when the server itself dies without its shutdown | read |
 
 ### 2 — `--resume <id> --rc`: a copy with its own app session
 
@@ -292,15 +293,23 @@ plain resume of a `claude -w` conversation into its worktree was (*inferred*) it
 record. So every session the app creates after the server's pre-created one lives in a worktree,
 and its hand-off is run from there.
 
-**That worktree lives only as long as the server, unless it has changes.** At the server's
-`SIGTERM` it removed the spawned session's worktree and branch (the worktree had none; that one
-with changes is kept is *read*, result 8's last row). A Drydock server stops on a workspace's stop,
-rebuild and restart, so a session the phone started and left without changing anything has no
-folder after the next one. Its hand-off can then only run from the workspace folder, where the
-fork continues, losing nothing, since nothing was there (*inferred*). Unmeasured: whether the
-server also removes the worktree when the session is archived (the hand-off's last step) or while
-a terminal's fork is still running in it, and what a restarted server does with a session whose
-worktree is gone.
+**That worktree lives only until its session ends or the server stops, unless it holds work.** At
+the server's `SIGTERM` it removed the spawned session's worktree and branch (measured; the worktree
+was clean). The rest is *read* from the bundle (result 8's last two rows), not measured. A worktree
+is kept, branch included, if it has uncommitted changes, untracked files or **commits past its base
+commit**, so committed but unpushed work is not deleted (*read*: no; a one-commit run is owed). What
+a removal loses is a branch at its base commit and an empty checkout. Drydock sends that `SIGTERM`
+on a workspace's stop, rebuild and delete, on *Restart session server*, and at boot adoption (every
+start first stops the server the pid file names); its own shutdown signals nobody. A server that
+crashes, and is restarted under the supervisor's backoff, runs no cleanup, so its worktrees stay.
+**And archiving a session ends it `completed`, which goes through the same cleanup** (*read*; the
+session archived here had no worktree, so nothing showed it). The recommended hand-off is: fork in
+the worktree, then archive the phone's session. If the terminal has changed nothing by then, the
+archive would remove the worktree and branch from under the running fork, and the fork's next
+shell command meets *Working directory "…" no longer exists* (a string in the bundle). One
+measurement is owed before the docs sentence ships: a fork idle in a spawned worktree, then the
+spawned session archived. Until then, archive the phone's session only after the terminal has
+changed something there, or expect to restart in the workspace folder.
 
 ---
 
@@ -394,14 +403,14 @@ prompt); it is ignored here, and `answer` now strips such sequences. One run.
 | (b) | `--resume <id> --fork-session --rc` at 21:33:59, after (a) had exited (21:33:57): `Flushing 4 history events`, the marker recalled. **Its history is (a)'s branch: `APP1`, (a)'s question and answer. `APP3` is not in it** | (b)'s debug log; the fork's transcript, one chain. *Inferred*: the file's newest `last-prompt` record then named (a)'s leaf. It follows `APP3`'s records in the file, so it was written after them, at (a)'s exit; the one naming `APP3`'s leaf comes after it, from the session process (*inferred*: at its end, 21:34:48) |
 | Archive | **Done.** *Owner:* archived, gone from the environment's list. **The place is freed** | the session process, 21:34:48.205: `end_session received, reason=archived`, then exit 0; the server, 21:34:48.466–.673: `exited status=completed duration=3m 53s`, `POST …/archive -> 200`, `Session completed, returning to idle (multi-session mode)`, `stopWork succeeded`. The server's screen: `Capacity: 1/4`, then `0/4`, then `1/4` again only with H5's session (the capture has no timestamps; the order is the debug log's: no other session started or ended between). No session was pre-created in the original's place. (b), live throughout, logged nothing at the archive and tore down normally at 21:35:03 (`Torn down (archive=200)`) |
 | H5 | **Done.** The owner started a new session at 21:36:13. The server made a worktree, `<clone>/.claude/worktrees/bridge-cse_<id>` on branch `worktree-bridge-cse_<id>` (from local `HEAD`: the scratch has no remote, `fetch of origin/main failed`), and spawned the session in it. The app named it `WOMBAT… confirmation`, not `ddspike10-…`. Its transcript is under the worktree's project directory, every record's `cwd` the worktree, **0 `worktree-state` records**. Its local id is result 7's uuid5 of its `--sdk-url` | the server's debug log, 21:36:13.440–.592: `Created agent worktree at: …`, `Created worktree for sessionId=…`, `Spawning …`, `server title for session_…`; the transcript |
-| Trust (Spike 02 F) | **No record of its own needed.** The scratch's `.claude.json` had one `projects` key, the clone, after the run; the spawned session (a `--print --sdk-url` child) answered `OK5` at 21:36:15, and h5w, an interactive `claude` on a PTY in the worktree, showed no trust menu | `.claude.json`; the spawned session's debug log; h5w's capture: no `trust` |
+| Trust (Spike 02 F) | **No record of its own needed.** The scratch's `.claude.json` had one `projects` key, the clone, after the run; h5w, an interactive `claude` on a PTY in the worktree, showed no trust menu, which is what carries the trust argument. The spawned session (a `--print --sdk-url` child, which shows no trust dialog) answered `OK5` at 21:36:15, which shows only that a second session runs | `.claude.json`; the spawned session's debug log; h5w's capture: no `trust` |
 | h5w | `--resume <its id> --fork-session --rc` **from the worktree**: ran **in the worktree** (the fork's transcript under the worktree's project directory, `cwd` the worktree, 0 `worktree-state` records), `Flushing 2 history events`, recalled `WOMBAT…`, carries the spawned session's first user record. *Owner:* `ddspike10h5w` is listed **in the environment** and shows the `WOMBAT…` turn | h5w's debug log, 21:36:15.749–21:36:16.037; the fork's transcript |
 | h5c | the same **from the clone**: ran **in the clone** (its transcript under the clone's project directory, `cwd` the clone), `Flushing 2 history events`, recalled `WOMBAT…`, descends | h5c's debug log, 21:38:13; the fork's transcript |
 | Server stop | at the run's `SIGTERM` (21:38:38.743) the server stopped the spawned session, **removed its worktree and branch**, then `Skipping archive+deregister to allow resume` and marked the environment offline. The worktree held no changes. The transcripts stay | the server's debug log, 21:38:39.057: `Removed agent worktree at: …`; afterwards `git worktree list`: the clone alone; `git branch`: `master` alone |
 | Exits | each terminal on exit: `refusing end_session: this process is exiting`, `Torn down (archive=200)`, as before | (a), (b), h5w, h5c |
 
-**What it changes.** Nothing contradicts the results above; three gaps close and two findings are
-new. H3 confirms the expected (a phone turn after the hand-off never reaches the terminal) and
+**What it changes.** Nothing contradicts the results above; three gaps close and one finding is
+new, with one consequence the owner should weigh, read from the binary rather than measured. H3 confirms the expected (a phone turn after the hand-off never reaches the terminal) and
 shows what an unforked hand-off then does to the file: two branches, of which a later resume, even
 the recommended fork, took one, and here not the phone's. That is one more reason the plain
 `--resume --rc` is withdrawn, not a reason against `--fork-session`. A fork run alone leaves the
@@ -410,9 +419,13 @@ server's process the only writer on the server's file, so the file has one branc
 step is what keeps repeated hand-offs from filling the capacity. H5 answers where the app's later
 sessions live (`.claude/worktrees/bridge-cse_<id>`), that the fork rule holds for them, that the
 recommended fork is listed in the environment (once), and Spike 02's question F. New: the server
-**removes a clean spawned worktree when it stops**, so a phone session that changed nothing has no
-folder after a restart. Result 8 and [What Drydock would build](#what-drydock-would-build) say what
-follows.
+**removes a clean spawned worktree when it stops** (a worktree with uncommitted changes, untracked
+files or commits past its base is kept: *read*), so a phone session that changed nothing has no
+folder after a restart. **For the owner:** the bundle runs the same cleanup when a session is
+archived, so the recommended "fork in the worktree, then archive the phone's session" would, *read*
+and unmeasured, delete a still-clean worktree from under the terminal's fork. The docs sentence now
+says to archive only after the terminal has changed something, and one measurement is owed (result
+8's prose, [Owed](#owed)).
 
 ---
 
@@ -421,7 +434,8 @@ follows.
 **Use `claude --resume --fork-session --rc` and pick (or `claude --resume <id> --fork-session
 --rc`), run in the container's terminal in the folder the conversation ran in: the workspace folder
 for the server's first session, its worktree for a session that ran in one. Then archive the phone's
-session.** On the terminal side it does everything the owner's flow asks for: it is accepted while
+session** (from a worktree, once the terminal has changed something there: *read*, an archive
+removes a worktree holding no work; result 8). On the terminal side it does everything the owner's flow asks for: it is accepted while
 the phone's session is live, it brings the whole local history, it leaves the server and its
 capacity alone, and it shares the continued conversation to the app as a new Remote Control session
 that carries the history. In the owner's run the app showed that history and turns went both ways
@@ -456,16 +470,20 @@ a server restart, opens a second app session beside it. Both belong in the docs 
    `.claude/worktrees/<name>` on branch `worktree-<name>`. If you are not sure which, run the
    command in the workspace folder first, press Ctrl+W to list every worktree's conversations, read
    the branch on the one you want, press Esc, `cd` into that worktree and run it again. If the
-   worktree is gone (the session server removes one with no changes when it stops), run it in the
+   worktree is gone (the session server removes one holding no work when it stops), run it in the
    workspace folder. A wrong folder is not refused: picked from the workspace folder, a
    conversation that ran in a worktree silently continues in the workspace folder, away from its
    work. Then archive the phone's session in the app: until you do, it holds one of the server's
-   four places, and anything typed there does not reach this terminal. The continued conversation
-   is a new session in the workspace's environment.* H1–H5 and the archive check are done, once
-   each ([the re-run](#the-owners-re-run-2026-12-11)); the worktree layout and its removal at a
-   stop are from one run, and the removal sparing a worktree with changes is *read*. Measured on
-   the host, so one run in a real workspace container should go with it (Spike 06 owes the same
-   for `claude --rc`).
+   four places, and anything typed there does not reach this terminal. If you are working in a
+   worktree, archive it only once this terminal has changed something there: archiving a session
+   whose worktree holds no work removes that worktree, from under this terminal too. The continued
+   conversation is a new session in the workspace's environment.* H1–H5 and the archive check are
+   done, once each ([the re-run](#the-owners-re-run-2026-12-11)); the worktree layout and its
+   removal at a stop are from one run. What the removal spares (uncommitted changes, untracked
+   files, commits past the base) and that an archive removes a clean worktree are *read*, so the
+   archive caveat rests on the bundle: **measure it before the sentence ships** ([Owed](#owed)),
+   and drop or keep the caveat by what that shows. Measured on the host, so one run in a real
+   workspace container should go with it (Spike 06 owes the same for `claude --rc`).
    This report used to offer an alternative to finding the folder: a plain `claude --resume --rc`
    from the workspace folder, which follows a worktree conversation into its worktree (result 8).
    It is withdrawn. It shares the phone session's transcript and local id, and the owner's run
@@ -481,9 +499,10 @@ a server restart, opens a second app session beside it. Both belong in the docs 
    integrated terminal in the one chosen and runs `claude --resume --fork-session --rc` there; the
    picker chooses the conversation. The branch is what the picker shows for a conversation, so the
    operator can match the two; nothing can check the match, since the folder must be chosen before
-   the picker runs. A session's worktree is gone after a server stop if it had no changes, so the
+   the picker runs. A session's worktree is gone after a server stop if it held no work, so the
    list may not have it: the workspace folder is then the one. Never `$HOME`. Its message also
-   says to archive the phone's session. This needs
+   says to archive the phone's session, and, for a worktree, only once the terminal has changed
+   something there (the archive caveat above, *read* until measured). This needs
    no API, schema or Feature change.
 3. **By id, only if the picker proves not enough.** A card or tree item per session would run
    `cd <its folder> && claude --resume <local id> --fork-session --rc` for one chosen session. That
@@ -508,6 +527,15 @@ and H3, the archive check and H5 ([the re-run](#the-owners-re-run-2026-12-11)), 
 
 - **One run in a real workspace container** before the docs sentence ships (Feature environment,
   `CLAUDE_ENV_FILE` prelude, the workspace folder's path), as Spike 06 owes for `claude --rc`.
+- **The archive of a spawned session, with a fork idle in its worktree** (*read*: the worktree
+  and branch are removed, and the fork's next shell command fails). Needs the app: an `h35`-like
+  step after H5, with h5w left running in the worktree, asking the owner to archive the spawned
+  session, then reading the server's `[bridge:worktree]`/`Removed agent worktree` lines, `git
+  worktree list`, and a command typed into h5w. Not in the harness yet. Gates the docs sentence's
+  archive caveat.
+- **A spawned worktree with one commit and nothing else, at a server stop** (*read*: kept, branch
+  included, `kept worktree … · 1 commit`). Needs a session the app starts; the commit can be made
+  from the terminal.
 - Where the app lists (b), the fork of the server's first session, was never recorded; H5's fork
   of a spawned session was listed in the environment.
 
@@ -525,9 +553,9 @@ and H3, the archive check and H5 ([the re-run](#the-owners-re-run-2026-12-11)), 
   *read*).
 - Which branch a resume continues when a file has two (H3's (b) took the terminal's; the newest
   `last-prompt` record is the *inferred* reason), and whether a fork run alone ever meets two.
-- The spawned worktree's lifetime: does archiving its session remove it (the hand-off's last step),
-  is it removed from under a terminal still running in it, is one with changes really kept (*read*
-  only), and what a restarted server does with a session whose worktree it removed.
+- The spawned worktree's lifetime, beyond the two measurements owed above: what a restarted server
+  does with a session whose worktree it removed, and whether a worktree kept with work (*read*) is
+  picked up again by the session after a restart.
 
 ## Reproducing
 

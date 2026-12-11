@@ -110,6 +110,10 @@ full) and says which name is **not** it, and H3 checks where the turn went (belo
   is reported and left unanswered (it answers Spike 02's open question F). It asks you where the
   app lists `ddspike10h5w` and whether it shows the `WOMBAT` turn.
 
+Not built yet, and owed (the report's *Owed*): archiving H5's spawned session while h5w is still
+running in its worktree (the bundle says a clean worktree is then removed from under it), and a
+server stop with one commit in a spawned worktree (the bundle says it is kept).
+
 `h35` keeps every answer typed at a prompt in `$S/run/h35/answers.txt` and prints them at the end,
 with any escape sequence the terminal answered into the prompt dropped (the owner's 2026-12-11 run
 recorded two answers starting `ESC[?1016;2$y`, a DECRQM report).
