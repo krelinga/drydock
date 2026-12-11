@@ -18,6 +18,10 @@ export interface Credential {
   token: string
 }
 
+/** A paste that is not a token's shape: what a token looks like, never what was pasted. */
+export const NOT_A_TOKEN =
+  "That is not a Drydock token. A token starts with drydock_ and is shown once, when it is created in Drydock's Settings."
+
 export type PasteResult = { ok: true; token: string } | { ok: false; sentence: string }
 
 /**
@@ -31,10 +35,7 @@ export function checkPaste(raw: string): PasteResult {
   if (token === '') return { ok: false, sentence: 'Nothing was pasted.' }
   // Says what a token looks like, never what was pasted: it may be some
   // other secret pasted into the wrong box.
-  return {
-    ok: false,
-    sentence: "That is not a Drydock token. A token starts with drydock_ and is shown once, when it is created in Drydock's Settings.",
-  }
+  return { ok: false, sentence: NOT_A_TOKEN }
 }
 
 /** The stored entry, or null when it is absent or not one this extension wrote. */

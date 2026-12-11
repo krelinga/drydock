@@ -16,7 +16,8 @@ import { SignInNeeded } from '../../src/client'
 import { parseMeta } from '../../src/handshake'
 import { remoteURI } from '../../src/link'
 import { nodeTransport } from '../../src/node/transport'
-import { PASTE_TOKEN, signIn, signOut, type SessionDeps } from '../../src/session'
+import { NOT_A_TOKEN } from '../../src/credential'
+import { PASTE_TOKEN, TOKEN_REFUSED, signIn, signOut, type SessionDeps } from '../../src/session'
 import { SseParser } from '../../src/sse'
 import { MemoryLog, RecordingOpener, ScriptedPrompter, settingsOf } from '../fakes'
 import { Follower, bound, until } from './world'
@@ -59,6 +60,33 @@ describe('sign-in and the handshake', () => {
     expect(holds(b.secrets.value, stack.origin, token)).toBe(true)
     expect(fromTap()).toEqual([{ method: 'GET', path: '/api/meta', authorization: stack.labelOf(token), origin: null }])
     expect(stack.tap.seen.some((s) => s.path.startsWith('/api/auth/session'))).toBe(false)
+  })
+
+  it('a well-formed token Drydock never issued is 401 through Caddy and said as refused; a malformed paste is refused before anything is sent; the real token signs in (control)', async () => {
+    const run = async (typed: string) => {
+      const b = bound(stack.origin, null)
+      const prompter = new ScriptedPrompter()
+      prompter.answers = [PASTE_TOKEN]
+      prompter.typed = [typed]
+      const d: SessionDeps = {
+        prompter, opener: new RecordingOpener(), settings: settingsOf(stack.origin), credentials: b.credentials, client: b.client, log: new MemoryLog(),
+      }
+      stack.tap.clear()
+      const meta = await signIn(d)
+      return { meta, shown: prompter.texts().slice(1), tap: stack.tap.seen.map((s) => [s.method, s.path, s.status]), stored: b.secrets.value }
+    }
+    // The owner's paste: the shape is right, the token is no one's.
+    const unknown = await run(`drydock_${'A'.repeat(43)}`)
+    expect(unknown).toEqual({ meta: null, shown: [TOKEN_REFUSED], tap: [['GET', '/api/meta', 401]], stored: undefined })
+    // One character short: the extension's own refusal, and nothing reaches Drydock.
+    const malformed = await run(`drydock_${'A'.repeat(42)}`)
+    expect(malformed).toEqual({ meta: null, shown: [NOT_A_TOKEN], tap: [], stored: undefined })
+    // The control: a token Drydock minted, through the same path.
+    const { token } = await stack.mintToken(['read'])
+    const real = await run(token)
+    expect(real.meta).not.toBeNull()
+    expect(real.tap).toEqual([['GET', '/api/meta', 200]])
+    expect(holds(real.stored, stack.origin, token)).toBe(true)
   })
 
   it('GET /api/meta answers the stack\'s version and api', async () => {
