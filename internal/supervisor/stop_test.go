@@ -404,7 +404,8 @@ func TestTheLogIsRedactedToItsLastLine(t *testing.T) {
 			return "printf 'control " + secret + " terminated\\r\\n'\n" +
 				"printf 'waiting: " + secret + " no newline'\nwhile :; do sleep 0.05; done\n"
 		},
-		end: func(r *rig) { r.waitState(Degraded, ReasonBudgetSpent) },
+		// Hung at no prompt Drydock knows, it parks on its own count.
+		end: func(r *rig) { r.waitState(Degraded, ReasonHangNoEnvironment) },
 	}}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

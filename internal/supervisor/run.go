@@ -47,6 +47,13 @@ type sup struct {
 	// has launched none since, so a stop asked now has nothing to send.
 	serverGone bool
 
+	// gateHangs is the owner goroutine's alone: how many runs in a row the
+	// gate stopped for announcing no environment at a prompt Drydock does
+	// not recognise, since a run of this sup last served. A run that serves
+	// resets it; a crash or a registration wait between hangs neither
+	// counts nor resets.
+	gateHangs int
+
 	// wmu serialises this sup's state writes (write), from the check for a
 	// change to the memory update after the commit. Taken before mu, and
 	// held across the commit, which mu never is.
@@ -113,6 +120,9 @@ type outcome struct {
 	kind   outcomeKind
 	reason Reason // for fatal, login, and the crash cause in detail
 	detail string
+	// hung: a crash that is the gate's, with no prompt Drydock recognises
+	// (counted in gateHangs as well as the budget).
+	hung bool
 }
 
 type outcomeKind int
@@ -206,6 +216,17 @@ func (s *sup) loop(ctx context.Context) {
 			s.ownSet(ctx, Degraded, out.reason, out.detail, 0)
 			return
 		case outCrash:
+			// Repeated gate hangs park on their own count: a hang costs the
+			// whole gate, so seven never fit the budget's window (90 s × 7
+			// plus backoff is past 10 min) and the budget alone would
+			// restart a hung server forever (design §8, *Hung gates*).
+			if out.hung {
+				s.gateHangs++
+				if s.gateHangs >= p.GateHangs {
+					s.ownSet(ctx, Degraded, ReasonHangNoEnvironment, gateHangsSentence(s.gateHangs, p.GateTimeout), 0)
+					return
+				}
+			}
 			now := m.clock().Now()
 			s.mu.Lock()
 			kept := s.crashes[:0]
@@ -454,6 +475,12 @@ func (s *sup) runOnce(ctx context.Context) outcome {
 			arm()
 		}
 	}
+	// A run that served ends a streak of gate hangs, however it ended:
+	// asked of the reading, not the select, which may take the terminal's
+	// end before the served signal it closed first.
+	if rd.serving() {
+		s.gateHangs = 0
+	}
 	// Drydock's end has exited by now — the terminal's end is its — save
 	// where a stop that worked killed it or closed the terminal on it: bound
 	// that wait as the terminal's was.
@@ -484,7 +511,7 @@ func (s *sup) runOnce(ctx context.Context) outcome {
 			durationText(p.GateTimeout))}
 	case "":
 	default:
-		return outcome{kind: outCrash, detail: fmt.Sprintf("announced no environment within %s", durationText(p.GateTimeout))}
+		return outcome{kind: outCrash, hung: true, detail: fmt.Sprintf("announced no environment within %s", durationText(p.GateTimeout))}
 	}
 	tail := rd.tail()
 	ref, _ := classify.ClassifyRefusal(tail)
@@ -645,6 +672,14 @@ func hangReason(text string) Reason {
 		return ReasonHangTrust
 	}
 	return "no_environment"
+}
+
+// gateHangsSentence is hang_no_environment's: what the timeout saw, and what
+// to look at, since a hang at no prompt Drydock knows has no message to name.
+func gateHangsSentence(n int, gate time.Duration) string {
+	return fmt.Sprintf(
+		"The session server announced no environment within %s on %d starts in a row, waiting at nothing Drydock recognises, so Drydock stopped restarting it. Its log shows where it stopped: a prompt Drydock does not know, output from a Claude Code version whose format Drydock does not read, or no network path to Anthropic. Restart it from the workspace once the cause is fixed.",
+		durationText(gate), n)
 }
 
 func keepTail(b []byte, n int) []byte {
