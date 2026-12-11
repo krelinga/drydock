@@ -340,7 +340,7 @@ the same way. Never use the docker-in-docker repository's window.
    It prints the file's SHA-256: record it. The pack is reproducible (fixed order, timestamps and
    attributes, no compression), so the digest is a function of the probe's files: anyone can
    re-pack the commit and compare, and `test/docs`' `TestRitualProbeDigest` holds this line to the
-   sources. For the probe as written here, the expected digest: `8692c10daac5b359d84a160da80cab4320410d424d71a035221e3a74676f0160`.
+   sources, so read this step at the tag you fetch from. For the probe as written here, the expected digest: `8692c10daac5b359d84a160da80cab4320410d424d71a035221e3a74676f0160`.
    Anything else means the files are not this commit's: stop.
 2. **No `python3` in the container?** Pack on the laptop instead, from a checkout at the tag:
    `python3 test/rituals/vscode-probe/pack.py ~/drydock-ritual/drydock-ritual-probe.vsix` (the same
