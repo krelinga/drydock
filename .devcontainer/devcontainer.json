@@ -78,11 +78,20 @@
   // rebuild instead of being pasted in again. Same root-owned-parent problem,
   // for /home/vscode/.config. 0700 because hosts.yml holds the token in plain
   // text: there is no keyring in this container.
+  //
+  // Every name carries ${devcontainerId}, so the volumes are this dev
+  // container's alone. A bare name is one volume per daemon: a Drydock
+  // workspace of this repo on the same host mounted these same three, so two
+  // dockerds ran on one /var/lib/docker, the workspace read this container's
+  // gh login, and its user (Drydock's uid) could not write the browser cache
+  // this one (uid 1000) had filled. The id is stable across rebuilds of one
+  // checkout (and, under Drydock, of one workspace), which is what the
+  // volumes are for.
   "postCreateCommand": "sudo chown vscode:vscode /home/vscode/.cache /home/vscode/.cache/ms-playwright /home/vscode/.config /home/vscode/.config/gh && chmod 0700 /home/vscode/.config/gh && cd web && npm ci && npx playwright install --with-deps chromium firefox webkit",
 
   "mounts": [
-    "source=drydock-dind-lib,target=/var/lib/docker,type=volume",
-    "source=drydock-playwright-cache,target=/home/vscode/.cache/ms-playwright,type=volume",
-    "source=drydock-gh-config,target=/home/vscode/.config/gh,type=volume"
+    "source=drydock-dind-lib-${devcontainerId},target=/var/lib/docker,type=volume",
+    "source=drydock-playwright-cache-${devcontainerId},target=/home/vscode/.cache/ms-playwright,type=volume",
+    "source=drydock-gh-config-${devcontainerId},target=/home/vscode/.config/gh,type=volume"
   ]
 }

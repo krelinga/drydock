@@ -103,7 +103,7 @@ Two docs ship something runnable; open them before arguing the subject in prose:
 - **Docker-in-docker, deliberately not DooD.** Drydock hands the daemon host paths to bind-mount (the
   clone, the broker directory); under DooD the daemon is the host's, those paths resolve differently,
   and every mount breaks — the same path-identity problem §1 gives for not containerizing Drydock. The
-  inner `/var/lib/docker` is a named volume (run only one such container at a time), and containers
+  inner `/var/lib/docker` is a named volume of its own (`drydock-dind-lib-${devcontainerId}`: two dockerds on one volume corrupt it), and containers
   Drydock creates are invisible to the host's `docker ps`.
 - **`devcontainer-lock.json` is generated — never hand-edit it.** Its digests are trusted *input*
   during resolution, so a wrong hand-written digest silently installs content the tag no longer points
@@ -111,14 +111,16 @@ Two docs ship something runnable; open them before arguing the subject in prose:
 - **Playwright's browsers are not installed by features** (`--with-deps` pulls ~40 system libraries,
   and a package list of them goes stale silently). `postCreateCommand` runs `npm ci` in `web/` then
   `npx playwright install --with-deps chromium firefox webkit`, cached in the
-  `drydock-playwright-cache` volume. A changed `postCreate` needs a rebuild; until then run the two
+  `drydock-playwright-cache-${devcontainerId}` volume. A changed `postCreate` needs a rebuild; until then run the two
   commands by hand in `web/` (system libraries: `sudo npx playwright install-deps chromium firefox
   webkit`). `certutil` (`libnss3-tools`) is how the browser tier's test CA gets into Chromium's trust
   store — the only route that keeps certificate validation on.
 - `@playwright/test` is pinned in `web/`; bump it with the §11.6 ritual (a new Chromium is a new set of
   cookie rules), and move CI's `mcr.microsoft.com/playwright:v<version>-noble@sha256:…` tag and digest
   with it — `test/docs` fails while they disagree or the image is not pinned by digest.
-- `drydock-gh-config` keeps `gh`'s login across rebuilds. Log in with a **fine-grained token scoped to
+- `drydock-gh-config-${devcontainerId}` keeps `gh`'s login across rebuilds. **Every volume name carries
+  `${devcontainerId}`**: a bare name is shared by every container on the daemon, and a Drydock
+  workspace of this repo once mounted this container's `/var/lib/docker` and `gh` login. Log in with a **fine-grained token scoped to
   this repository alone** (`! gh auth login --with-token`), not the default OAuth login; `hosts.yml`
   holds it in plain text in a `0700` directory.
 
