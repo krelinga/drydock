@@ -50,10 +50,12 @@ runs:
 
     # The broker clients' two transports: socat, and OpenBSD nc where socat
     # is absent. Named rather than left to the runner image, since
-    # DRYDOCK_REQUIRE_TRANSPORTS fails the suite without either.
-    - name: Install socat and nc
+    # DRYDOCK_REQUIRE_TRANSPORTS fails the suite without either. And
+    # shellcheck, for the connect ritual's script (test/docs), held by
+    # DRYDOCK_REQUIRE_SHELLCHECK the same way.
+    - name: Install socat, nc and shellcheck
       shell: bash
-      run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends socat netcat-openbsd
+      run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends socat netcat-openbsd shellcheck
 
     - name: gofmt
       if: inputs.run-suite == 'true'
@@ -70,7 +72,8 @@ runs:
     # and the container tier (test/container), and the commits since the last
     # release that test/docs reads (the checkout needs fetch-depth: 0), and
     # socat and nc, without which the broker's argv sweep is skipped, and
-    # python3, without which the connect ritual's probe digest is unchecked.
+    # python3, without which the connect ritual's probe digest is unchecked,
+    # and shellcheck, without which its script is not linted.
     - name: go test
       if: inputs.run-suite == 'true'
       shell: bash
@@ -80,6 +83,7 @@ runs:
         DRYDOCK_REQUIRE_RELEASE_HISTORY: "1"
         DRYDOCK_REQUIRE_TRANSPORTS: "1"
         DRYDOCK_REQUIRE_PYTHON: "1"
+        DRYDOCK_REQUIRE_SHELLCHECK: "1"
         DRYDOCK_PR_TITLE: ${{ inputs.pr-title }}
       # -timeout 20m, twice the default: test/container takes under five
       # minutes green, and its network-bound steps are bounded inside the

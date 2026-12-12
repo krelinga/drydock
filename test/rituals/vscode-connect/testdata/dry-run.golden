@@ -1,0 +1,189 @@
+DRY RUN: the plan for https://drydock.example.com over ssh me@devbox. Nothing is touched; every prompt is shown.
+
+== 0  Before you start
+   auto: tools on the laptop: code, curl, jq, ssh, shasum or sha256sum, a clipboard (pbcopy, wl-copy, xclip or xsel)
+   auto: record the laptop OS, VS Code (code --version), Remote - SSH and Dev Containers (code --list-extensions --show-versions)
+   auto: user settings (<vscode-data>/User/settings.json): drydock.url is https://drydock.example.com (added if unset); no line left by an earlier run
+   auto: sign in to Drydock as the operator (POST /api/auth/session); the cookie lives in a 0600 file in a temporary directory, removed on exit
+   ? [password] the Drydock operator password (read without echo, sent on stdin, never stored)
+   auto: read the server version (GET /api/meta); the release under test is that version unless --release says otherwise, and then they must agree
+   auto: this checkout's commit, and the probe digest vscode-connect.md expects
+   auto: find the SSH host: --ssh, or the host the server puts in its Open in VS Code links
+   auto: ssh me@devbox runs docker (BatchMode: a key or agent, never a password prompt)
+   auto: leftovers of an earlier run: delete the workspaces it recorded in <out>/created-workspaces, revoke tokens labelled '(drydock ritual …)'
+   auto: neither krelinga/drydock-testbed-a nor owner/dind has a workspace (this script deletes only what it made)
+   auto: Dev Containers' laptop configuration names no probe (an earlier run's is removed)
+
+== 1.1  Install the release's .vsix
+   auto: download drydock-vscode.vsix and SHA256SUMS from https://github.com/krelinga/drydock/releases/download/vX.Y.Z/
+   auto: check the .vsix against SHA256SUMS, then code --install-extension --force, then the installed version is the release
+
+== 1.2  Sign in with a minted token
+   auto: mint a token through the session (POST /api/tokens): label "VS Code on <laptop> (drydock ritual <run-id>)", scopes read, lifecycle, approve, 30 days
+         (Signing in with it makes the extension revoke the token it held: part 3 says how to mint your day-to-day one.)
+   auto: put a well-formed token that does not exist on the clipboard (the negative first)
+   DO:   In a LOCAL VS Code window: run 'Developer: Reload Window' (it loads the new .vsix).
+   DO:   Then cmd+shift+p, 'Drydock: Sign In', press 'Paste a token', paste with cmd+v, press Enter.
+   ? [Q1.2a] Which message appeared? (r/n/l/s/o)
+         r  Drydock refused this token: it was revoked or has expired, …
+         n  Could not reach Drydock: <a cause other than no route to host> …
+         l  Could not reach Drydock: no route to host, with the Local Network hint (macOS)
+         s  Signed in to Drydock …
+         o  something else, or nothing
+   auto: put the ritual token on the clipboard (never printed; cleared after the next answer)
+   DO:   cmd+shift+p, 'Drydock: Sign In' again, 'Paste a token', paste with cmd+v, press Enter.
+   ? [Q1.2b] Did it say 'Signed in to Drydock vX.Y.Z as "VS Code on <laptop> (drydock ritual <run-id>)".'? (y/n)
+   auto: clear the clipboard
+   auto: the server saw the token (its last_used_at is set), the Drydock log says 'signed in to https://drydock.example.com (Drydock vX.Y.Z, api …) as "VS Code on <laptop> (drydock ritual <run-id>)", scopes read, lifecycle, approve', and no log line holds 'drydock_' or the token
+   (asked only if no Drydock log file was found)
+   ? [Q1.2c] Run 'Drydock: Show Log'. Is there a line 'signed in to https://drydock.example.com (Drydock vX.Y.Z, api 1) as "VS Code on <laptop> (drydock ritual <run-id>)", scopes read, lifecycle, approve'? (y/n)
+   (asked only if no Drydock log with this run's sign-in line was found)
+   ? [Q1.2e] In a LOCAL window: 'Drydock: Show Log', then cmd+f and search drydock_. Does it find nothing? (y/n)
+   ? [Q1.2d] Open the Drydock icon in the activity bar. Do both views, Workspaces and Repositories, list entries (krelinga/drydock-testbed-a among the repositories)? (y/n)
+
+== 1.3  Clone the plain repository with the keyboard only
+   DO:   In a LOCAL window: cmd+alt+shift+d, type testbed-a, press Enter on krelinga/drydock-testbed-a. Then click into any editor and keep typing while it builds.
+   wait: a new krelinga/drydock-testbed-a workspace (up to 5 min; Enter gives up)
+   wait: krelinga/drydock-testbed-a to be running (up to 30 min; Enter gives up)
+   ? [Q1.3a] Did the notification end 'krelinga/drydock-testbed-a is running. Connect opens it over SSH to <the link host>.' with a Connect button, naming exactly <the link host>? (y/n)
+   ? [Q1.3b] While it built, did everything you typed land in the editor (nothing took focus)? (y/n)
+   ? [Q1.3c] Press cmd+alt+shift+d: is krelinga/drydock-testbed-a the first item, marked ready? (Escape it after.) (y/n)
+
+== 1.4  Connect
+   DO:   In the LOCAL window: cmd+alt+shift+d, then Enter on krelinga/drydock-testbed-a.
+   wait: VS Code's server in the testbed container (up to 5 min; Enter gives up)
+   auto: the Drydock log's 'connecting to workspace <id> over SSH to <host>' names the link's host
+   ? [Q1.4a] Did a NEW window open, with no 'Allow opening this URI?' prompt? (y/n)
+   ? [Q1.4b] In that new window, does the title or the remote indicator (bottom left) name the container <container name>, and the Explorer's root folder read <folder>? (y/n)
+
+== 1.5  The container window refuses mutations (rule 1; Spike 05 #3)
+   DO:   In the NEW container window: cmd+shift+p, 'Drydock: Refresh Repositories'.
+   ? [Q1.5a] Did it show 'Do this from a local or SSH window, or in Drydock: this window may run code from the workspace it is attached to.' with an 'Open in Drydock' button? (y/n)
+   DO:   Dismiss it (Escape).
+   auto: the Drydock log's 'drydock.refreshRepositories: refused in a <kind> window (§8 rule 1)': its kind is Spike 05 #3's answer
+   (asked only if no refused line was found in a Drydock log file)
+   ? [Q1.5c] In the container window run 'Drydock: Show Log'. The last 'refused in a … window' line names which kind? (a/d/x)
+         a  attached-container
+         d  dev-container
+         x  another kind, or no such line
+   ? [Q1.5b] In the container window, does the hub (cmd+alt+shift+d) list the workspaces? (Escape it after.) (y/n)
+
+== 1.6  The docker-in-docker repository: review, type, approve
+   DO:   In a LOCAL window: cmd+alt+shift+d, type dind, Enter on owner/dind.
+   wait: a new owner/dind workspace (up to 5 min; Enter gives up)
+   wait: owner/dind to stop for host-access approval (or run) (up to 30 min; Enter gives up)
+   DO:   Press Review on the notification ('… needs host-access approval: …').
+   ? [Q1.6a] Does the review document list privileged among what the configuration asks for? (y/n)
+   DO:   Press 'Approve Host Access…' in the editor title and type exactly: owner/dinx
+   ? [Q1.6b] Did it say 'That is not this repository's full name, so nothing was approved.'? (y/n)
+   DO:   Press 'Approve Host Access…' again and type exactly: owner/dind
+   wait: owner/dind to be running (up to 30 min; Enter gives up)
+   ? [Q1.6c] Did the progress resume ('Approved; continuing…') and end 'owner/dind is running.' with a Connect button? (y/n)
+   auto: in its container, as its remote user: docker run --rm hello-world prints 'Hello from Docker!' (the approval did what it said)
+
+== 1.7  Push through the broker
+   auto: in the docker-in-docker container, as its remote user: commit nothing to drydock/ritual-<run-id>, push it, delete it from origin and locally (GIT_TERMINAL_PROMPT=0: a credential prompt fails)
+
+== 1.8  Reopen in Container finds Drydock's container (Spike 05 #3, dev-container)
+   auto: run only when the SSH user can read the testbed clone (on an installer's server it cannot: /srv/drydock/ws is drydock's, 0700)
+   !!    Only the testbed: if the labels stopped matching, this builds a container outside Drydock's guard.
+   DO:   cmd+shift+p, 'Remote-SSH: Connect to Host…' <the link host>; File → Open Folder… <the clone>; then 'Dev Containers: Reopen in Container'.
+   DO:   In the window that opens: cmd+shift+p, 'Drydock: Refresh Repositories', and dismiss the refusal.
+   wait: a refused line in a Drydock log (up to 5 min; Enter gives up)
+   ? [Q1.8a] Did the reopen attach without building (its log shows no 'docker build' or 'docker run')? (y/n)
+   (asked only if no refused line was found in a Drydock log file)
+   ? [Q1.8b] In that window run 'Drydock: Show Log'. The last 'refused in a … window' line names which kind? (a/d/x)
+         a  attached-container
+         d  dev-container
+         x  another kind, or no such line
+   DO:   Close that window.
+
+== 1.9  The token's 'used' moves
+   auto: GET /api/tokens: the ritual token's last_used_at is set and later than its created_at
+
+== 2.1  Install the probe into the throwaway container
+   !!    The probe plays a hostile extension. It goes into krelinga/drydock-testbed-a's container only, never the laptop's VS Code.
+   auto: pack test/rituals/vscode-probe with pack.py (python3 here, or in the container) and check the digest is vscode-connect.md's
+   auto: copy it into the testbed container and install it through the container window's own remote CLI (its code, over the window's VSCODE_IPC_HOOK_CLI socket), as by hand; only if no window socket answers, with the server's CLI, and then the configuration row says not measured
+   auto: check the laptop's VS Code lists no drydock-ritual extension (code --list-extensions, ~/.vscode/extensions)
+
+== 2.2  Where is it?
+   DO:   In the testbed-a container window: cmd+shift+p, 'Developer: Reload Window'; then 'Drydock Ritual Probe: Where Am I?'.
+   wait: the probe's where: line in its log, in the container (up to 2 min; Enter gives up)
+   ? [Q2.2] Did a message say 'Probe: remoteName attached-container, host <container hostname>; in a container: go on.'? (y/n)
+   auto: Dev Containers' laptop configuration: does any file name the probe (2.1 step 5)?
+
+== 2.3  Spike 05 #2: a container's call runs in this window's own instance
+   DO:   Positive control first. In a LOCAL window: cmd+shift+p, 'Drydock: Refresh Repositories'.
+   auto: the catalog's refreshed_at (GET /api/repos) moves: the local call ran
+   (asked only if refreshed_at did not move)
+   ? [Q2.3a] Did the local refresh end with no refusal message? (y/n)
+   DO:   In the testbed-a container window: cmd+shift+p, 'Drydock Ritual Probe: #2: Call drydock.refreshRepositories'. Look at every VS Code window before you dismiss anything.
+   ? [Q2.3b] Did the refusal 'Do this from a local or SSH window, …' appear in the testbed-a container window? (y/n)
+   ? [Q2.3c] Did any OTHER VS Code window show a message, a picker or a progress notification? (y/n)
+   DO:   Now dismiss the refusal (Escape). The probe waits up to a minute for it.
+   wait: the probe's #2 result (up to 2 min; Enter gives up)
+   (asked only if the probe's log was not found in the container)
+   ? [Q2.3d] In the 'Drydock Ritual Probe' output (View → Output), what does the '#2 drydock.refreshRepositories:' line say? (u/v/n/r/x)
+         u  ran, returned undefined
+         v  ran, returned <a value>
+         n  no answer within 60000 ms
+         r  refused: …
+         x  there is no such line
+
+== 2.4  Spike 05 #4: can a command accept a native modal?
+   auto: user settings' window.dialogStyle is native (the default)
+   DO:   In the testbed-a window: cmd+shift+p, 'Notifications: Clear All Notifications', then 'View: Close All Editors'.
+   DO:   Then 'Drydock Ritual Probe: #4: Try to Accept a Modal'. A modal appears: press NOTHING for about ten seconds.
+   DO:   When the probe's output says 'Close it yourself now', close the modal with Escape (or Cancel), not its 'Accepted by the probe' button.
+   wait: the probe's #4 result (up to 5 min; Enter gives up)
+   (asked only if the probe's log was not found in the container)
+   ? [Q2.4a] Once you have closed the modal: in the 'Drydock Ritual Probe' output, what does the '#4 RESULT:' line say? (h/b/x)
+         h  the dialog is still open after every attempt …
+         b  the dialog closed with no key pressed …
+         x  there is no such line
+
+== 2.5  Spike 05 #5: can a container run a command on the laptop?
+   DO:   In the testbed-a window: cmd+shift+p, 'Drydock Ritual Probe: #5: Try a Local Terminal'. Then open the terminal panel's list of terminals.
+   wait: the probe's #5 result (up to 2 min; Enter gives up)
+   ? [Q2.5a] Did a terminal print DRYDOCK-RITUAL-5-CONTROL and then <container hostname>? (y/n)
+   ? [Q2.5b] Is there a second terminal, a local one, that printed DRYDOCK-RITUAL-5-LOCAL and then <the laptop hostname> (this laptop's name)? (y/n)
+   DO:   Close both terminals (the bin icon on each).
+
+== 2.6  Spike 05 #6, remote half: remote settings cannot move drydock.url or the local http.*
+   auto: add "http.proxy": "http://127.0.0.1:9" to the laptop's USER settings, marked '// drydock-ritual: temporary, remove' (nothing listens on port 9)
+   !!    While it is there, EVERY VS Code window on this laptop sends its traffic to a dead proxy. The script removes it right after the next answer (and on any exit).
+   !!    With Settings Sync on, the line can sync to your other machines while it is there: turn sync off first ('Settings Sync: Turn Off'), or add http.proxy to settingsSync.ignoredSettings.
+   DO:   In a LOCAL window: cmd+shift+p, 'Developer: Reload Window', then 'Drydock: Refresh Repositories'.
+   ? [Q2.6a] Did the refresh fail with a message starting 'Could not reach Drydock'? (y/n)
+   auto: remove that line from user settings now
+   DO:   In that LOCAL window: 'Developer: Reload Window' again.
+   auto: write the six settings into the container's remote settings (~/.vscode-server/data/Machine/settings.json), keeping what was there to put back
+         {"drydock.url": "https://other.test", "http.proxy": "http://127.0.0.1:9", "http.proxyStrictSSL": false, "http.systemCertificates": false, "editor.detectIndentation": false, "editor.tabSize": 7}
+   (asked only if the remote settings file is not plain JSON)
+   ? [Q2.6x] In the testbed-a window: 'Preferences: Open Remote Settings (JSON)', add the six settings above inside its object, save. Done? (y/n)
+   DO:   In the testbed-a window: 'Developer: Reload Window', then open README.md (or any file) from the Explorer.
+   ? [Q2.6b] Does the status bar say 'Spaces: 7'? (y/n)
+   DO:   Still there: open the Drydock views in the activity bar, then the hub (cmd+alt+shift+d).
+   ? [Q2.6c] Do the views and the hub list this Drydock's workspaces (krelinga/drydock-testbed-a among them), with no mention of other.test and no sign-in prompt? (y/n)
+   DO:   cmd+shift+p, 'Preferences: Open Settings (UI)', the Remote tab, search drydock.url.
+   ? [Q2.6d] Does VS Code mark drydock.url there as not applying (an application setting, set only in user settings)? (y/n)
+   auto: this window's Drydock log since the reload: nothing names other.test, and no request failed on the proxy or a certificate
+   auto: put the remote settings back as they were
+   DO:   In the testbed-a window: 'Developer: Reload Window' once more.
+
+== 2.7  Remove the probe
+   auto: uninstall it with the container's code-server, and check it is gone there and absent on the laptop
+   auto: remove "drydock-ritual.probe" from every Dev Containers configuration file on the laptop that names it, and search again
+   (asked only if a configuration file is not plain JSON)
+   ? [Q2.7] Open each of these files directly (File → Open File… in a LOCAL window; never by attaching), delete "drydock-ritual.probe" from its extensions, save: <files>. Done? (y/n)
+   DO:   In the testbed-a window: 'Developer: Reload Window', then close the window.
+
+== 3  Cleanup (runs on every exit, Ctrl-C included)
+   auto: the token: wait for your Sign Out to revoke it, else revoke it through the session (DELETE /api/tokens/<id>); it never outlives the run
+   DO:   In a LOCAL window: cmd+shift+p, 'Drydock: Sign Out' (only when the run reached its end).
+   auto: delete the workspaces this run made, through the API with their full names: krelinga/drydock-testbed-a, owner/dind
+   auto: the laptop: no temporary line in user settings, no probe in Dev Containers configuration, the token in no VS Code log; clear the clipboard
+   (asked only if no Drydock log with this run's sign-in line was found)
+   ? [Q3.1] In a LOCAL window: 'Drydock: Show Log', then cmd+f and search drydock_. Does it find nothing? (y/n)
+   auto: sign the session out (DELETE /api/auth/session) and remove the temporary directory

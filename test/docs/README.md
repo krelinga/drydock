@@ -14,3 +14,9 @@
   between), and to the expected digest `test/rituals/vscode-connect.md` records, so a run's
   recorded digest can be audited against the commit. Skips without `python3`, unless
   `DRYDOCK_REQUIRE_PYTHON` is set, which CI (`.github/actions/go-suite`) and the stress job do.
+- `ritual_connect_test.go`: the connect ritual's script (`test/rituals/vscode-connect/`) passes
+  `shellcheck` (a positive control first; skips without it unless `DRYDOCK_REQUIRE_SHELLCHECK`,
+  which `go-suite` sets), its `--dry-run` plan matches `testdata/dry-run.golden` and touches
+  nothing, its helpers do what they claim against stand-ins (each mutation-checked), every question
+  id it asks is documented in `vscode-connect.md` and none other is, and the document's example run
+  record is the script's own rendering. `DRYDOCK_UPDATE_GOLDEN=1` rewrites the goldens.
