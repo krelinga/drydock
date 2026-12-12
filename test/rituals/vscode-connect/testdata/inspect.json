@@ -1,0 +1,20 @@
+[
+  {
+    "Id": "4f1c0123456789ab4f1c0123456789ab4f1c0123456789ab4f1c0123456789ab",
+    "Name": "/drydock-drydock-testbed-a-3k9xq2-7h2m",
+    "Config": {
+      "Hostname": "4f1c01234567",
+      "Labels": {
+        "drydock.workspace": "01JF0000000000000000000000",
+        "devcontainer.local_folder": "/srv/drydock/ws/01JF0000000000000000000000/drydock-testbed-a",
+        "devcontainer.config_file": "/srv/drydock/ws/01JF0000000000000000000000/drydock-testbed-a/.devcontainer/devcontainer.json",
+        "devcontainer.metadata": "[{\"id\":\"ghcr.io/devcontainers/features/common-utils:2\"},{\"remoteUser\":\"vscode\"},{\"id\":\"ghcr.io/krelinga/drydock/drydock:1\"},{\"remoteUser\":\"dev\"}]"
+      }
+    },
+    "Mounts": [
+      { "Type": "volume", "Source": "/var/lib/docker/volumes/drydock-claude/_data", "Destination": "/home/vscode/.claude" },
+      { "Type": "bind", "Source": "/srv/drydock/ws/01JF0000000000000000000000/drydock-testbed-a", "Destination": "/workspaces/drydock-testbed-a" },
+      { "Type": "bind", "Source": "/srv/drydock/broker/01JF0000000000000000000000", "Destination": "/run/drydock" }
+    ]
+  }
+]

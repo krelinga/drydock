@@ -96,9 +96,11 @@ private key deleted as soon as the three leaves are signed; its directory made b
 `0700`, and trusted before it is handed to the invoking user. `run.sh host` refuses a trusted CA
 without the constraint, or with its key still on disk.
 
-The items marked *laptop ritual* are measured by hand on the owner's laptop (§12.11):
+The items marked *laptop ritual* are measured on the owner's laptop (§12.11):
 
-- [`test/rituals/vscode-connect.md`](../../../test/rituals/vscode-connect.md):
+- [`test/rituals/vscode-connect.md`](../../../test/rituals/vscode-connect.md), run by its script
+  ([`vscode-connect/run.sh`](../../../test/rituals/vscode-connect/run.sh)), which asks only yes/no
+  questions and writes the run record:
   - part 1's 1.5 and 1.8 (optional) measure #3;
   - part 2 measures #2, #4 (native dialogs), #5 and #6's remote half, with a throwaway probe
     extension ([`test/rituals/vscode-probe/`](../../../test/rituals/vscode-probe/)) installed only into a
@@ -112,8 +114,9 @@ An item no run below has answered stays open in the design's §14.
 
 ## Laptop ritual runs
 
-Each run's record, pasted as the ritual's last step, newest first. A run changes the *Answers so
-far* row of every item it measured.
+Each run's record, newest first. From the second run on it is the file the ritual's script
+writes, pasted whole (the first run below was filled by hand, in the format before the script). A
+run changes the *Answers so far* row of every item it measured.
 
 ### 2026-12-10 — the first run (owner)
 

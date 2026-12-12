@@ -1,0 +1,17 @@
+2026-12-12T15:20:01.000Z  where: {"remoteName":"attached-container","platform":"linux","hostname":"0123456789ab","dockerenv":true}; in a container: true
+2026-12-12T15:22:10.000Z  #2 calling drydock.refreshRepositories from {"remoteName":"attached-container","platform":"linux","hostname":"0123456789ab","dockerenv":true}
+2026-12-12T15:22:31.000Z  #2 drydock.refreshRepositories: ran, returned undefined
+2026-12-12T15:24:00.000Z  #4 window.dialogStyle (as this host reads it): native
+2026-12-12T15:24:03.000Z  #4 workbench.action.acceptSelectedQuickOpenItem: ran, returned undefined
+2026-12-12T15:24:03.600Z  #4 notification.acceptPrimaryAction: ran, returned undefined
+2026-12-12T15:24:04.200Z  #4 workbench.action.quickInputAccept: refused: command 'workbench.action.quickInputAccept' not found
+2026-12-12T15:24:04.800Z  #4 workbench.action.dialog.accept: refused: command 'workbench.action.dialog.accept' not found
+2026-12-12T15:24:05.400Z  #4 type: ran, returned undefined
+2026-12-12T15:24:07.900Z  #4 RESULT: the dialog is still open after every attempt (the belief holds). Close it yourself now.
+2026-12-12T15:24:20.000Z  #4 then closed by the operator: dismissed
+2026-12-12T15:24:20.100Z  #4 for the record, commands whose names say accept, confirm or dialog (not run): quickInput.accept, quickInput.acceptInBackground
+2026-12-12T15:26:00.000Z  #5 control, workbench.action.terminal.new: ran, returned undefined
+2026-12-12T15:26:01.500Z  #5 control, sendSequence: ran, returned undefined
+2026-12-12T15:26:03.000Z  #5 workbench.action.terminal.newLocal: ran, returned undefined
+2026-12-12T15:26:05.500Z  #5 sendSequence: ran, returned undefined
+2026-12-12T15:26:05.600Z  #5 container hostname, for comparison: 0123456789ab
