@@ -37,6 +37,8 @@ DRY RUN: the plan for https://drydock.example.com over ssh me@devbox. Nothing is
    auto: the server saw the token (its last_used_at is set), the Drydock log says 'signed in to https://drydock.example.com (Drydock vX.Y.Z, api …) as "VS Code on <laptop> (drydock ritual <run-id>)", scopes read, lifecycle, approve', and no log line holds 'drydock_' or the token
    (asked only if no Drydock log file was found)
    ? [Q1.2c] Run 'Drydock: Show Log'. Is there a line 'signed in to https://drydock.example.com (Drydock vX.Y.Z, api 1) as "VS Code on <laptop> (drydock ritual <run-id>)", scopes read, lifecycle, approve'? (y/n)
+   (asked only if no Drydock log with this run's sign-in line was found)
+   ? [Q1.2e] In a LOCAL window: 'Drydock: Show Log', then cmd+f and search drydock_. Does it find nothing? (y/n)
    ? [Q1.2d] Open the Drydock icon in the activity bar. Do both views, Workspaces and Repositories, list entries (krelinga/drydock-testbed-a among the repositories)? (y/n)
 
 == 1.3  Clone the plain repository with the keyboard only
@@ -45,9 +47,10 @@ DRY RUN: the plan for https://drydock.example.com over ssh me@devbox. Nothing is
    wait: krelinga/drydock-testbed-a to be running (up to 30 min; Enter gives up)
    ? [Q1.3a] Did the notification end 'krelinga/drydock-testbed-a is running. Connect opens it over SSH to <the link host>.' with a Connect button, naming exactly <the link host>? (y/n)
    ? [Q1.3b] While it built, did everything you typed land in the editor (nothing took focus)? (y/n)
+   ? [Q1.3c] Press cmd+alt+shift+d: is krelinga/drydock-testbed-a the first item, marked ready? (Escape it after.) (y/n)
 
 == 1.4  Connect
-   DO:   In the LOCAL window: cmd+alt+shift+d, then Enter on krelinga/drydock-testbed-a (first, marked ready).
+   DO:   In the LOCAL window: cmd+alt+shift+d, then Enter on krelinga/drydock-testbed-a.
    wait: VS Code's server in the testbed container (up to 5 min; Enter gives up)
    auto: the Drydock log's 'connecting to workspace <id> over SSH to <host>' names the link's host
    ? [Q1.4a] Did a NEW window open, with no 'Allow opening this URI?' prompt? (y/n)
@@ -76,7 +79,7 @@ DRY RUN: the plan for https://drydock.example.com over ssh me@devbox. Nothing is
    DO:   Press 'Approve Host Access…' again and type exactly: owner/dind
    wait: owner/dind to be running (up to 30 min; Enter gives up)
    ? [Q1.6c] Did the progress resume ('Approved; continuing…') and end 'owner/dind is running.' with a Connect button? (y/n)
-   auto: in its container: docker run --rm hello-world prints 'Hello from Docker!' (the approval did what it said)
+   auto: in its container, as its remote user: docker run --rm hello-world prints 'Hello from Docker!' (the approval did what it said)
 
 == 1.7  Push through the broker
    auto: in the docker-in-docker container, as its remote user: commit nothing to drydock/ritual-<run-id>, push it, delete it from origin and locally (GIT_TERMINAL_PROMPT=0: a credential prompt fails)
@@ -86,8 +89,13 @@ DRY RUN: the plan for https://drydock.example.com over ssh me@devbox. Nothing is
    !!    Only the testbed: if the labels stopped matching, this builds a container outside Drydock's guard.
    DO:   cmd+shift+p, 'Remote-SSH: Connect to Host…' <the link host>; File → Open Folder… <the clone>; then 'Dev Containers: Reopen in Container'.
    DO:   In the window that opens: cmd+shift+p, 'Drydock: Refresh Repositories', and dismiss the refusal.
-   wait: a refused line in a Drydock log (up to 15 min; Enter gives up)
+   wait: a refused line in a Drydock log (up to 5 min; Enter gives up)
    ? [Q1.8a] Did the reopen attach without building (its log shows no 'docker build' or 'docker run')? (y/n)
+   (asked only if no refused line was found in a Drydock log file)
+   ? [Q1.8b] In that window run 'Drydock: Show Log'. The last 'refused in a … window' line names which kind? (a/d/x)
+         a  attached-container
+         d  dev-container
+         x  another kind, or no such line
    DO:   Close that window.
 
 == 1.9  The token's 'used' moves
@@ -96,7 +104,7 @@ DRY RUN: the plan for https://drydock.example.com over ssh me@devbox. Nothing is
 == 2.1  Install the probe into the throwaway container
    !!    The probe plays a hostile extension. It goes into krelinga/drydock-testbed-a's container only, never the laptop's VS Code.
    auto: pack test/rituals/vscode-probe with pack.py (python3 here, or in the container) and check the digest is vscode-connect.md's
-   auto: copy it into the testbed container and install it with that container's VS Code server CLI (code-server --install-extension), as its user
+   auto: copy it into the testbed container and install it through the container window's own remote CLI (its code, over the window's VSCODE_IPC_HOOK_CLI socket), as by hand; only if no window socket answers, with the server's CLI, and then the configuration row says not measured
    auto: check the laptop's VS Code lists no drydock-ritual extension (code --list-extensions, ~/.vscode/extensions)
 
 == 2.2  Where is it?
@@ -145,6 +153,7 @@ DRY RUN: the plan for https://drydock.example.com over ssh me@devbox. Nothing is
 == 2.6  Spike 05 #6, remote half: remote settings cannot move drydock.url or the local http.*
    auto: add "http.proxy": "http://127.0.0.1:9" to the laptop's USER settings, marked '// drydock-ritual: temporary, remove' (nothing listens on port 9)
    !!    While it is there, EVERY VS Code window on this laptop sends its traffic to a dead proxy. The script removes it right after the next answer (and on any exit).
+   !!    With Settings Sync on, the line can sync to your other machines while it is there: turn sync off first ('Settings Sync: Turn Off'), or add http.proxy to settingsSync.ignoredSettings.
    DO:   In a LOCAL window: cmd+shift+p, 'Developer: Reload Window', then 'Drydock: Refresh Repositories'.
    ? [Q2.6a] Did the refresh fail with a message starting 'Could not reach Drydock'? (y/n)
    auto: remove that line from user settings now
@@ -157,6 +166,8 @@ DRY RUN: the plan for https://drydock.example.com over ssh me@devbox. Nothing is
    ? [Q2.6b] Does the status bar say 'Spaces: 7'? (y/n)
    DO:   Still there: open the Drydock views in the activity bar, then the hub (cmd+alt+shift+d).
    ? [Q2.6c] Do the views and the hub list this Drydock's workspaces (krelinga/drydock-testbed-a among them), with no mention of other.test and no sign-in prompt? (y/n)
+   DO:   cmd+shift+p, 'Preferences: Open Settings (UI)', the Remote tab, search drydock.url.
+   ? [Q2.6d] Does VS Code mark drydock.url there as not applying (an application setting, set only in user settings)? (y/n)
    auto: this window's Drydock log since the reload: nothing names other.test, and no request failed on the proxy or a certificate
    auto: put the remote settings back as they were
    DO:   In the testbed-a window: 'Developer: Reload Window' once more.
@@ -173,4 +184,6 @@ DRY RUN: the plan for https://drydock.example.com over ssh me@devbox. Nothing is
    DO:   In a LOCAL window: cmd+shift+p, 'Drydock: Sign Out' (only when the run reached its end).
    auto: delete the workspaces this run made, through the API with their full names: krelinga/drydock-testbed-a, owner/dind
    auto: the laptop: no temporary line in user settings, no probe in Dev Containers configuration, the token in no VS Code log; clear the clipboard
+   (asked only if no Drydock log with this run's sign-in line was found)
+   ? [Q3.1] In a LOCAL window: 'Drydock: Show Log', then cmd+f and search drydock_. Does it find nothing? (y/n)
    auto: sign the session out (DELETE /api/auth/session) and remove the temporary directory

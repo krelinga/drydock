@@ -170,18 +170,69 @@ verdict_5() {
   if [ "$2" = y ]; then echo 'can'; else echo 'cannot'; fi
 }
 
-# verdict_6 PROXY_CONTROL(y|n) SPACES7(y|n) VIEWS_OK(y|n) OTHER_TEST_IN_LOG(y|n) FAILURE_IN_LOG(y|n)
+# verdict_6 PROXY_CONTROL(y|n|x) SPACES7(y|n) VIEWS_OK(y|n) OTHER_TEST_IN_LOG(y|n) FAILURE_IN_LOG(y|n)
+# PROXY_CONTROL x: the control did not run (user settings already set http.proxy).
 verdict_6() {
   local control=$1 spaces=$2 views=$3 other=$4 failed=$5 broken=''
   if [ "$spaces" != y ]; then echo 'inconclusive (the remote settings did not apply: no Spaces: 7)'; return; fi
   if [ "$views" != y ] || [ "$other" = y ]; then broken=url; fi
   if [ "$failed" = y ]; then broken="${broken:+$broken, }http.*"; fi
   if [ -n "$broken" ]; then echo "broken ($broken)"; return; fi
-  if [ "$control" != y ]; then echo 'holds (url); inconclusive (proxy: the control did not fail)'; return; fi
-  echo holds
+  case $control in
+    y) echo holds ;;
+    x) echo 'holds (url); not measured (proxy: the control did not run)' ;;
+    *) echo 'holds (url); inconclusive (proxy: the control did not fail)' ;;
+  esac
 }
 
-verdict_6_control() { if [ "$1" = y ]; then echo 'failed as expected'; else echo 'did not fail'; fi; }
+verdict_6_control() {
+  case $1 in
+    y) echo 'failed as expected' ;;
+    x) echo 'not run (user settings already set http.proxy)' ;;
+    *) echo 'did not fail' ;;
+  esac
+}
+
+# classify_6 VERDICT: what the step does with #6's verdict. blocker: url
+# broke (application scope, §6.4); tell: http.* broke (§12.9 #6);
+# inconclusive: the step's measurement failed; measured: anything else,
+# a proxy half not measured included.
+classify_6() {
+  case $1 in
+    broken*url*) echo blocker ;;
+    broken*) echo tell ;;
+    inconclusive*) echo inconclusive ;;
+    *) echo measured ;;
+  esac
+}
+
+# canary_judge URL: stdin is this run's Drydock log text. ok: the log holds
+# this run's `signed in to URL` line (the positive control: the log was
+# found and is the extension's) and no `drydock_`; hit: it holds
+# `drydock_`, whatever else; nocontrol: no sign-in line, so an absence
+# proves nothing.
+canary_judge() {
+  local t
+  t=$(cat)
+  if printf '%s\n' "$t" | grep -q 'drydock_'; then echo hit; return; fi
+  if printf '%s\n' "$t" | grep -qF "signed in to $1 "; then echo ok; else echo nocontrol; fi
+}
+
+# grep_judge STATUS: a `grep -l` for a credential. 1 (nothing found) is the
+# only pass; 0 is a hit, anything else could not search, and is a failure.
+grep_judge() {
+  case $1 in
+    1) echo ok ;;
+    0) echo hit ;;
+    *) echo "error (grep exit $1)" ;;
+  esac
+}
+
+# valid_ssh_host H: H is [user@]host[:port], config.VSCodeSSHHost's rule
+# (internal/config): never something ssh would read as an option.
+valid_ssh_host() {
+  printf '%s\n' "$1" | grep -Eq '^([A-Za-z0-9_][A-Za-z0-9_.-]{0,31}@)?[A-Za-z0-9]([A-Za-z0-9._-]{0,251}[A-Za-z0-9])?(:[1-9][0-9]{0,4})?$'
+}
 
 # ---- what the run parses --------------------------------------------------------
 
@@ -198,12 +249,13 @@ link_ssh_host() {
   part=$(printf '%s\n' "$1" | sed -n 's#^vscode://vscode-remote/attached-container+[0-9a-f]*@ssh-remote+\([A-Za-z0-9._-]*\)/.*#\1#p')
   [ -n "$part" ] || return 0
   case $part in
-    *[!0-9a-f]*) printf '%s\n' "$part"; return ;;
+    *[!0-9a-f]*) if valid_ssh_host "$part"; then printf '%s\n' "$part"; fi; return ;;
   esac
   j=$(hex_decode "$part" | jq -r 'if type == "object" and has("hostName") then
       (if .user then .user + "@" else "" end) + .hostName + (if .port then ":" + (.port|tostring) else "" end)
     else empty end' 2>/dev/null)
-  if [ -n "$j" ]; then printf '%s\n' "$j"; else printf '%s\n' "$part"; fi
+  [ -n "$j" ] || j=$part
+  if valid_ssh_host "$j"; then printf '%s\n' "$j"; fi
 }
 
 # vscode_log_since SINCE: stdin's VS Code log lines (`YYYY-MM-DD HH:MM:SS.mmm [level] …`)
@@ -249,7 +301,7 @@ jsonc_has() {
 }
 
 # jsonc_insert FILE KV COMMENT: KV (`"key": value`) as a line of its own right
-# after the file's first `{`, with a comma unless the object was empty, then
+# after the file's first `{` outside a `//` comment, with a comma unless the object was empty, then
 # COMMENT (`// …`), which is how jsonc_remove finds the line again. Writes in
 # place (cat >), so a symlinked settings.json stays a symlink.
 jsonc_insert() {
@@ -259,16 +311,22 @@ jsonc_insert() {
     return
   fi
   out=$(awk -v kv="$kv" -v c="$c" '
-    { s = s $0 "\n" }
+    found { rest = rest $0 "\n"; next }
+    {
+      l = $0
+      k = index(l, "//")
+      if (k) l = substr(l, 1, k - 1)
+      i = index(l, "{")
+      if (i) { found = 1; head = head substr($0, 1, i); rest = substr($0, i + 1) "\n" }
+      else head = head $0 "\n"
+    }
     END {
-      i = index(s, "{")
-      if (i == 0) exit 3
-      rest = substr(s, i + 1)
+      if (!found) exit 3
       t = rest; gsub(/[ \t\r\n]/, "", t)
       sep = (substr(t, 1, 1) == "}") ? "" : ","
       if (substr(rest, 1, 1) == "\n") rest = substr(rest, 2)
       if (c != "") c = " " c
-      printf "%s\n  %s%s%s\n%s", substr(s, 1, i), kv, sep, c, rest
+      printf "%s\n  %s%s%s\n%s", head, kv, sep, c, rest
     }' "$f") || return 1
   printf '%s\n' "$out" > "$f"
 }

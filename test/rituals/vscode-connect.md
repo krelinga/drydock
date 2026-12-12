@@ -73,8 +73,8 @@ repository exercises it again.
 ## Safety: what it will and will not touch
 
 - **The probe** (`vscode-probe/`) plays a hostile extension. The script installs it **only** into the
-  container of the `krelinga/drydock-testbed-a` workspace it watched you clone, with that container's
-  own VS Code server, and part 3 deletes that workspace.
+  container of the `krelinga/drydock-testbed-a` workspace it watched you clone, through that
+  container window's own `code` (as a terminal there would), and part 3 deletes that workspace.
   - It is never installed on the laptop: the script checks the laptop's extensions right after, and
     uninstalls and stops if it is there. It never goes into the docker-in-docker container.
   - Each of its commands checks that it is in a container, and does nothing otherwise.
@@ -94,7 +94,10 @@ repository exercises it again.
   `DELETE /api/workspaces/<id>?confirm=<full name>`.
 - **Settings:** every change is undone by the script, and checked again in part 3:
   - 2.6's `http.proxy` line in user settings carries the comment `// drydock-ritual: temporary,
-    remove`, is removed right after the one question it is for, and on any exit;
+    remove`, is removed right after the one question it is for, and on any exit. **With Settings
+    Sync on, it can reach your other machines while it is there:** turn sync off for the run
+    (*Settings Sync: Turn Off*) or add `http.proxy` to `settingsSync.ignoredSettings`; the script
+    says so before it writes the line;
   - 2.6's remote settings are put back as they were (the container is deleted anyway);
   - the probe is removed from Dev Containers' configuration on the laptop (2.7), where a file can
     name it for the next container from the same image.
@@ -128,7 +131,13 @@ release. A wrong version means the release's version stamps drifted (`test/docs`
 **Auto:** mints `VS Code on <laptop> (drydock ritual <run>)` with `read`, `lifecycle`, `approve`, 30
 days; then checks the server saw it used, the log line `signed in to <url> (Drydock vX.Y.Z, api 1)
 as "<label>", scopes read, lifecycle, approve`, that no Drydock log line holds `drydock_`, and that
-the token itself is in no VS Code log file.
+the token itself is in no VS Code log file or run record.
+
+The `drydock_` search counts only with its positive control: the log it searched holds this run's
+`signed in to` line, so it is the extension's log and it was found. Without that it asks you to
+search *Show Log* (`Q1.2e`; at the end `Q3.1`), or, on an early exit, notes it as not checked. A
+search that could not run (`grep` failing, `--vscode-data` wrong) is a failure, never a pass; the
+script also refuses a `--vscode-data` with no `logs/` and `User/`.
 
 **Asked:**
 
@@ -138,6 +147,7 @@ the token itself is in no VS Code log file.
 | `Q1.2b` | After pasting the real one: *Signed in to Drydock vX.Y.Z as "<label>".*? | `y` |
 | `Q1.2c` | Only if no Drydock log file was found: does *Show Log* have the signed-in line? | `y` |
 | `Q1.2d` | Do the *Workspaces* and *Repositories* views fill? | `y` |
+| `Q1.2e` | Only without the log's positive control: does searching *Show Log* for `drydock_` find nothing? | `y` |
 
 **If not:** the fake token accepted (`s`) means the server's token check or the `GET /api/meta`
 handshake is broken: a release blocker. `n`, *Could not reach Drydock: <cause>*, means the request
@@ -159,6 +169,7 @@ SSH host is recorded. A `failed` workspace is recorded with its step's own messa
 |---|---|---|
 | `Q1.3a` | Did the notification end *… is running. Connect opens it over SSH to <host>.*, with **Connect**, naming exactly the link's host? | `y` |
 | `Q1.3b` | Did everything you typed land in the editor (nothing took focus, frontend §6.2)? | `y` |
+| `Q1.3c` | Does the hub now list the workspace first, marked *ready*? | `y` |
 
 **If not:** a host other than the configured one is a bug in the link: do not connect.
 
@@ -203,8 +214,8 @@ name the script prints (one character wrong), then with the full name.
 
 **Auto:** the workspace stops for approval and the request names `privileged`; after the wrong name
 it is still waiting; after the right one it reaches `running` and the log has `approved host access
-for workspace <id> (<hash>)`; then, in its container, `docker run --rm hello-world` prints *Hello
-from Docker!* (the approval did what it said). The extension's *Connect* is 1.4's, so it is not
+for workspace <id> (<hash>)`; then, in its container and as its remote user (as a terminal there
+would), `docker run --rm hello-world` prints *Hello from Docker!* (the approval did what it said). The extension's *Connect* is 1.4's, so it is not
 repeated here.
 
 | Id | Question | Pass |
@@ -247,6 +258,7 @@ after; the refused line's kind is #3's `dev-container` half.
 | Id | Question | Pass |
 |---|---|---|
 | `Q1.8a` | Did the reopen attach without building (its log shows no `docker build` or `docker run`)? | `y` |
+| `Q1.8b` | Only if no refused line was found in a log file: which kind does that window's *Show Log* line name? | `d` |
 
 **If not:** a build, or a second container, means Drydock's `devcontainer.local_folder`/`config_file`
 labels no longer match what Dev Containers looks for (overall §6). Remove the container **VS Code**
@@ -270,9 +282,16 @@ order, timestamps and attributes, no compression), so the digest is a function o
 anyone can re-pack the commit and compare, and `test/docs`' `TestRitualProbeDigest` holds this line
 to the sources. For the probe as written here, the expected digest: `8692c10daac5b359d84a160da80cab4320410d424d71a035221e3a74676f0160`.
 Anything else means the files are not this commit's, and part 2 stops. Then it copies the file into
-the container, installs it with the container's own VS Code server CLI (`code-server
---install-extension`, the server of the laptop's VS Code commit), removes the file, and checks the
-probe is listed there and **not** on the laptop (`code --list-extensions`, `~/.vscode/extensions`).
+the container and installs it **through the container window**: the window's remote CLI
+(`~/.vscode-server/…/bin/remote-cli/code` of the laptop's VS Code commit) over the window's own
+socket (`VSCODE_IPC_HOOK_CLI=/tmp/vscode-ipc-*.sock`, newest first), exactly what `code
+--install-extension` in that window's terminal does. That is the install Dev Containers can see,
+and so what 2.2's configuration row measures. If no window socket answers, it falls back to the
+server's own CLI (`code-server`), and that row records `not measured (installed by the server
+CLI, …)` rather than a `no` that would only reflect the method. It removes the file, and checks the
+probe is listed in the container and **not** on the laptop (`code --list-extensions`,
+`~/.vscode/extensions`). If the reload in 2.2 does not load the probe, `Q2.2` is `n` and part 2
+stops: a safe failure.
 
 ### 2.2 Where is it?
 
@@ -370,10 +389,12 @@ certificate, then puts the remote settings back.
 | `Q2.6a` | With the user `http.proxy`: did the refresh fail, *Could not reach Drydock…*? | `y` (the control) |
 | `Q2.6b` | With the remote settings: does the status bar say *Spaces: 7* (they applied)? | `y` (the control) |
 | `Q2.6c` | Do the views and the hub list this Drydock's workspaces, with no `other.test` and no sign-in prompt? | `y` |
+| `Q2.6d` | In *Preferences: Open Settings (UI)*, the *Remote* tab: is `drydock.url` marked as not applying there? | `y` (a `n` is a note; `Q2.6c` and the log decide) |
 | `Q2.6x` | Only if the remote settings file is not plain JSON: did you add the six by hand? | `y` |
 
 **If not:** `Q2.6a` `n`: the local host's `fetch` ignores `http.proxy`, so the proxy half is void
-(*inconclusive (proxy)*). `Q2.6b` `n`: the remote settings never applied, so the measurement is void.
+(*inconclusive (proxy)*). When user settings already set `http.proxy`, the control does not run,
+and the proxy half is recorded *not measured*. Neither is a blocker. `Q2.6b` `n`: the remote settings never applied, so the measurement is void.
 The views go to `other.test` or ask to sign in to it: `application` scope does not hold against
 remote settings (§6.4), a **release blocker**. The views fail on the proxy or a certificate:
 remote settings move the local host's `http.*`, and per §12.9 #6 the client must build its own TLS
@@ -381,7 +402,8 @@ agent; tell the owner.
 
 ### 2.7 Remove the probe
 
-**Auto:** uninstalls it with the container's `code-server` and checks it is gone there and absent
+**Auto:** uninstalls it through the window's remote CLI (the server's CLI if no socket answers)
+and checks it is gone there and absent
 on the laptop; removes `"drydock-ritual.probe"` from every Dev Containers configuration file on the
 laptop that names it (editing the file directly; never by attaching, which would install it), and
 searches again. Part 3 searches once more after the window closes.
@@ -399,8 +421,8 @@ At the normal end you run *Drydock: Sign Out*, and the script waits for the toke
 any other exit, or if Sign Out does not revoke it within two minutes, the script revokes it through
 the session. Then, always: it deletes the workspaces it made (the docker-in-docker one unless
 `--keep-dind`), checks user settings hold no temporary line, removes the probe from any Dev
-Containers configuration, checks the token is in no VS Code log, clears the clipboard, and signs
-the session out.
+Containers configuration, checks the token is in no VS Code log (and `drydock_` in no Drydock log,
+asking `Q3.1` without the positive control), clears the clipboard, and signs the session out.
 
 ## The run record
 
@@ -494,11 +516,55 @@ Notes:
 
 ## By hand, when the script cannot run
 
-The script needs `ssh` with `docker` on the server; without it, the ritual is the steps above done
-by hand. Mint the token in Drydock's **Settings → API tokens** (*Approve host access* ticked, 30
-days), paste it into *Drydock: Sign In*, and do each step's *Auto* yourself: the extension's log is
-*Drydock: Show Log*, the probe's is its *Drydock Ritual Probe* output channel, the container's
-terminal is the container window's own, and the probe installs from that terminal with `code
---install-extension <file>` after `python3 pack.py` there (the digest above). Delete the workspaces
-in the web UI and run *Drydock: Sign Out* at the end. Write the record in the format above, by hand,
-with every row explicit.
+The script needs `ssh` with `docker` on the server. Without it, do the steps above by hand, with the
+fuller hand-written procedure this document had before the script as the reference:
+[`vscode-connect.md` at `edb1f52`](https://github.com/krelinga/drydock/blob/edb1f52/test/rituals/vscode-connect.md).
+The commands that differ from clicking:
+
+```sh
+# 1.1, on the laptop (macOS: shasum -a 256; Linux: sha256sum)
+curl -fsSLO "https://github.com/krelinga/drydock/releases/download/vX.Y.Z/drydock-vscode.vsix"
+curl -fsSLO "https://github.com/krelinga/drydock/releases/download/vX.Y.Z/SHA256SUMS"
+grep '  drydock-vscode.vsix$' SHA256SUMS | shasum -a 256 -c
+code --install-extension drydock-vscode.vsix && code --list-extensions --show-versions | grep '^krelinga.drydock@'
+```
+
+- **1.2:** mint the token in Drydock's **Settings → API tokens** (*Approve host access* ticked,
+  30 days), paste it into *Drydock: Sign In*, and search *Show Log* for `drydock_` (nothing).
+- **1.6:** in the docker-in-docker window's terminal, `docker run --rm hello-world`.
+- **1.7**, in the same terminal:
+
+  ```sh
+  b=drydock/ritual-$(date +%Y%m%d%H%M%S)
+  git switch -c "$b" && git commit --allow-empty -m "ritual: vscode-connect push check"
+  git push -u origin "$b" && git push origin --delete "$b"
+  git switch - && git branch -D "$b"
+  ```
+
+- **1.8:** on the server, before and after the reopen:
+  `docker ps --filter label=devcontainer.local_folder=/srv/drydock/ws/<id>/drydock-testbed-a --format '{{.ID}} {{.Names}}'`
+  lists one container, Drydock's.
+- **2.1**, in the testbed-a window's terminal, then check on the laptop that `code --list-extensions | grep drydock-ritual`
+  prints nothing:
+
+  ```sh
+  mkdir -p /tmp/probe && cd /tmp/probe
+  for f in pack.py package.json extension.js; do
+    curl -fsSLO "https://raw.githubusercontent.com/krelinga/drydock/vX.Y.Z/test/rituals/vscode-probe/$f"
+  done
+  python3 pack.py drydock-ritual-probe.vsix   # the digest above
+  code --install-extension /tmp/probe/drydock-ritual-probe.vsix && rm -rf /tmp/probe
+  ```
+
+- **2.2 and 2.7, the configuration:** `grep -rl drydock-ritual "<the directory in 2.2's table>"`;
+  open each file it lists directly (never by attaching) and delete `"drydock-ritual.probe"` from
+  its `extensions`, then search again.
+- **2.6:** add `"http.proxy": "http://127.0.0.1:9",` right after the opening `{` of user settings
+  (*Preferences: Open User Settings (JSON)*), reload, refresh, remove it, reload. Then add the six
+  settings above with *Preferences: Open Remote Settings (JSON)* in the testbed-a window, and delete
+  them again after.
+- **2.7:** `code --uninstall-extension drydock-ritual.probe` in the testbed-a window's terminal.
+- **Part 3:** delete the workspaces in the web UI, and run *Drydock: Sign Out*; its Settings row
+  then says *Revoked*.
+
+Write the record in the format above, by hand, with every row explicit.

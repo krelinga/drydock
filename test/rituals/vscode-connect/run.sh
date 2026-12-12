@@ -115,7 +115,7 @@ CREATED="$OUT/created-workspaces"   # "<id> <full name>" per workspace a run mad
 TOKEN='' TOKEN_ID='' LABEL='' SESSION=0 PROXY_SET=0 REMOTE_SET=0 REMOTE_ORIG='' REMOTE_EXISTED=0
 TB_ID='' TB_CID='' DIND_ID='' DIND_CID='' LINK_HOST='' CHOST='' RUSER_V='' VHOME='' CS=''
 API_STATUS='' API_BODY='' ANSWER='' NORMAL_END=0 SSH_DEST='' SSH_P='' VSCODE_COMMIT=''
-EXPECTED_DIGEST='' HAVE_TTY=0 LAPTOP_HOST='' LAPTOP_LOG_OK=0 PROBE_LOG_OK=0
+EXPECTED_DIGEST='' HAVE_TTY=0 LAPTOP_HOST='' LAPTOP_LOG_OK=0 PROBE_LOG_OK=0 PROBE_VIA='' WCODE='' WSOCK=''
 if live && (: < /dev/tty) 2>/dev/null; then HAVE_TTY=1; fi
 
 # ---- output and prompts -------------------------------------------------------------
@@ -221,12 +221,12 @@ sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 # shellcheck disable=SC2086 # SSH_P is empty or "-p <port>"
 ssh_master() {
   ssh -o BatchMode=yes -o ConnectTimeout=15 -o ControlMaster=yes -o "ControlPath=$TMP/ssh-%C" \
-    -o ControlPersist=1h $SSH_P -fN "$SSH_DEST" < /dev/null > /dev/null 2>&1
+    -o ControlPersist=1h $SSH_P -fN -- "$SSH_DEST" < /dev/null > /dev/null 2>&1
 }
 # shellcheck disable=SC2086
 ssh_cmd() {
   ssh -o BatchMode=yes -o ConnectTimeout=15 -o ControlMaster=no -o "ControlPath=$TMP/ssh-%C" \
-    $SSH_P "$SSH_DEST" "$@"
+    $SSH_P -- "$SSH_DEST" "$@"
 }
 # remote ARG…: ARGs run on the server, each quoted for its shell. Standard
 # input reaches the remote command only when it is not the terminal, so ssh
@@ -251,6 +251,21 @@ c_name() { inspect "$1" | jq -r '.[0].Name | ltrimstr("/")'; }
 c_hostname() { inspect "$1" | jq -r '.[0].Config.Hostname'; }
 c_vscode_home() {
   cexec "$1" sh -c 'for d in /root /home/*; do [ -d "$d/.vscode-server" ] && echo "$d"; done' 2>/dev/null | head -n 1
+}
+# window_code ARG…: the container window's remote CLI (bin/remote-cli/code of
+# the laptop's commit) over a window socket, as `code` in that window's
+# terminal runs; each /tmp/vscode-ipc-*.sock is tried, newest first.
+window_code() {
+  local sock
+  WCODE=$(cexec "$TB_CID" sh -c 'find /root /home -path "*/.vscode-server/*" -path "*/remote-cli/code" 2>/dev/null' | grep -F "$VSCODE_COMMIT" | head -n 1)
+  [ -n "$WCODE" ] || return 1
+  for sock in $(cexec "$TB_CID" sh -c 'ls -t /tmp/vscode-ipc-*.sock 2>/dev/null'); do
+    if cexec -u "$RUSER_V" -e "HOME=$VHOME" -e "VSCODE_IPC_HOOK_CLI=$sock" "$TB_CID" "$WCODE" "$@"; then
+      WSOCK=$sock
+      return 0
+    fi
+  done
+  return 1
 }
 probe_log() {
   cexec "$TB_CID" sh -c 'find /root /home -path "*/.vscode-server/data/logs/*" -name "*Drydock Ritual Probe*.log" -exec cat {} + 2>/dev/null' | sort
@@ -374,6 +389,9 @@ preflight() {
 
   auto "user settings ($USER_SETTINGS): drydock.url is $URL (added if unset); no line left by an earlier run"
   if live; then
+    if [ ! -d "$VSC_DATA/logs" ] || [ ! -d "$VSC_DATA/User" ]; then
+      die "$VSC_DATA has no logs/ and User/: pass --vscode-data with VS Code's data directory"
+    fi
     if [ -f "$USER_SETTINGS" ] && grep -qF -- "$MARKER" "$USER_SETTINGS"; then
       jsonc_remove "$USER_SETTINGS" "$MARKER"
       note 'removed a temporary http.proxy line an earlier, interrupted run left in user settings'
@@ -441,6 +459,7 @@ preflight() {
       [ -n "$SSH" ] || die 'no running workspace names the SSH host: pass --ssh'
     fi
   fi
+  if live && ! valid_ssh_host "$SSH"; then die "--ssh '$SSH' is not [user@]host[:port]"; fi
   rec_set host.ssh "$SSH"
   case $SSH in
     *:[0-9]*) SSH_P="-p ${SSH##*:}"; SSH_DEST=${SSH%:*} ;;
@@ -597,14 +616,15 @@ step_1_2() {
       q_1_2c
       if [ "$ANSWER" = y ]; then check 1.2 ok 'log line (seen)'; else check 1.2 fail 'no signed-in log line'; fi
     fi
-    canary 1.2
-    if [ -n "$(find "$VSC_DATA/logs" -type f -name Drydock.log -newer "$MARK" 2>/dev/null | head -n 1)" ]; then
+    if drydock_log '0000' | grep -qF "signed in to $URL "; then
       LAPTOP_LOG_OK=1
     else
-      note "no Drydock.log was found under $VSC_DATA/logs, so the log checks were asked or not made (is --vscode-data right?)"
+      note "no Drydock.log with this run's sign-in line was found under $VSC_DATA/logs, so the log checks were asked or not made (is --vscode-data right?)"
     fi
+    canary 1.2 Q1.2e
   else
     q_1_2c
+    q_canary Q1.2e
   fi
   ask Q1.2d "Open the Drydock icon in the activity bar. Do both views, Workspaces and Repositories, list entries ($TESTBED among the repositories)?" 'y n'
   if [ "$ANSWER" = y ]; then check 1.2 ok views; else check 1.2 fail 'the views did not fill'; fi
@@ -615,18 +635,43 @@ q_1_2c() {
   ask_if 'no Drydock log file was found' Q1.2c "Run 'Drydock: Show Log'. Is there a line 'signed in to $URL (Drydock $RELEASE, api 1) as \"$LABEL\", scopes read, lifecycle, approve'?" 'y n'
 }
 
-# canary STEP: no Drydock log holds 'drydock_', and no VS Code log anywhere holds the token.
+# canary STEP QID: no Drydock log holds 'drydock_', and no VS Code log or run
+# record holds the token. An absence counts only once the log is shown to be
+# there (this run's sign-in line in it, canary_judge); without that the
+# operator searches Show Log (QID), or, outside a normal end, it is noted
+# as not checked. A grep that cannot search is a failure.
 canary() {
-  if drydock_log '0000' | grep -q 'drydock_'; then
-    check "$1" fail "'drydock_' in a Drydock log (redaction broke, §12.8: revoke the token)"
+  local j rc d dirs=''
+  j=$(drydock_log '0000' | canary_judge "$URL")
+  case $j in
+    hit) check "$1" fail "'drydock_' in a Drydock log (redaction broke, §12.8: a release blocker; revoke the token)" ;;
+    ok) check "$1" ok "no drydock_ in this run's Drydock log" ;;
+    *)
+      if [ -n "$2" ]; then
+        q_canary "$2"
+        if [ "$ANSWER" = y ]; then check "$1" ok 'no drydock_ in Show Log (searched by hand)'; else check "$1" fail "'drydock_' in Show Log (a release blocker; revoke the token)"; fi
+      else
+        step_note "$1" 'drydock_ not checked: no Drydock log with this run'"'"'s sign-in line was found'
+      fi ;;
+  esac
+  [ -n "$TOKEN" ] || return 0
+  for d in "$VSC_DATA/logs" "$OUT"; do [ -d "$d" ] && dirs=1; done
+  [ -n "$dirs" ] || { check "$1" fail "could not search for the token: no $VSC_DATA/logs"; return 0; }
+  if [ -d "$OUT" ]; then
+    grep -rlF -f <(printf '%s\n' "$TOKEN") "$VSC_DATA/logs" "$OUT" > /dev/null 2>&1
   else
-    check "$1" ok 'no drydock_ in the log'
+    grep -rlF -f <(printf '%s\n' "$TOKEN") "$VSC_DATA/logs" > /dev/null 2>&1
   fi
-  if [ -n "$TOKEN" ] && grep -rlF -f <(printf '%s\n' "$TOKEN") "$VSC_DATA/logs" "$OUT" > /dev/null 2>&1; then
-    check "$1" fail 'the token itself is in a VS Code log file or a run record'
-  else
-    check "$1" ok 'the token is in no VS Code log and no run record'
-  fi
+  rc=$?
+  case $(grep_judge "$rc") in
+    ok) check "$1" ok 'the token is in no VS Code log and no run record' ;;
+    hit) check "$1" fail 'the token itself is in a VS Code log file or a run record' ;;
+    *) check "$1" fail "could not search for the token ($(grep_judge "$rc"))" ;;
+  esac
+}
+
+q_canary() {
+  ask_if "no Drydock log with this run's sign-in line was found" "$1" "In a LOCAL window: 'Drydock: Show Log', then $MOD+f and search drydock_. Does it find nothing?" 'y n'
 }
 
 step_1_3() {
@@ -657,6 +702,8 @@ step_1_3() {
   if [ "$ANSWER" = y ]; then check 1.3 ok notification; else check 1.3 fail 'the end notification or its host was wrong'; fi
   ask Q1.3b 'While it built, did everything you typed land in the editor (nothing took focus)?' 'y n'
   if [ "$ANSWER" = y ]; then check 1.3 ok focus; else check 1.3 fail 'focus was stolen (frontend §6.2)'; fi
+  ask Q1.3c "Press $HUB: is $TESTBED the first item, marked ready? (Escape it after.)" 'y n'
+  if [ "$ANSWER" = y ]; then check 1.3 ok 'hub lists it first'; else check 1.3 fail 'the hub does not list it first as ready'; fi
   finish 1.3
 }
 
@@ -666,7 +713,7 @@ step_1_4() {
   local since line folder name
   hdr 1.4 'Connect'
   live && since=$(now_local)
-  act "In the LOCAL window: $HUB, then Enter on $TESTBED (first, marked ready)."
+  act "In the LOCAL window: $HUB, then Enter on $TESTBED."
   wait_until "VS Code's server in the testbed container" 300 vscode_attached
   auto "the Drydock log's 'connecting to workspace <id> over SSH to <host>' names the link's host"
   if live; then
@@ -789,12 +836,12 @@ step_1_6() {
       ;;
     *) check 1.6 fail "the workspace is $st: $(ws_failure)"; return 1 ;;
   esac
-  auto "in its container: docker run --rm hello-world prints 'Hello from Docker!' (the approval did what it said)"
+  auto "in its container, as its remote user: docker run --rm hello-world prints 'Hello from Docker!' (the approval did what it said)"
   if live; then
     ws_get "$DIND_ID"
     [ "$(ws_field .state)" = running ] || { check 1.6 fail "the workspace is $(ws_field .state): $(ws_failure)"; return 1; }
     DIND_CID=$(ws_field '.container_id // empty')
-    out=$(cexec -u root "$DIND_CID" docker run --rm hello-world 2>&1)
+    out=$(cexec -u "$(c_user "$DIND_CID")" "$DIND_CID" docker run --rm hello-world 2>&1)
     if printf '%s' "$out" | grep -q 'Hello from Docker!'; then
       check 1.6 ok hello-world
       evidence 1.6 'docker run --rm hello-world: Hello from Docker!'
@@ -835,6 +882,11 @@ step_1_7() {
   finish 1.7
 }
 
+q_1_8b() {
+  ask_if 'no refused line was found in a Drydock log file' Q1.8b "In that window run 'Drydock: Show Log'. The last 'refused in a … window' line names which kind?" 'a d x' \
+    'a  attached-container' 'd  dev-container' 'x  another kind, or no such line'
+}
+
 step_1_8() {
   local lf n0 n1 since kind
   hdr 1.8 "Reopen in Container finds Drydock's container (Spike 05 #3, dev-container)"
@@ -855,7 +907,9 @@ step_1_8() {
   warn "Only the testbed: if the labels stopped matching, this builds a container outside Drydock's guard."
   act "$PALETTE, 'Remote-SSH: Connect to Host…' $LINK_HOST; File → Open Folder… $lf; then 'Dev Containers: Reopen in Container'."
   act "In the window that opens: $PALETTE, 'Drydock: Refresh Repositories', and dismiss the refusal."
-  wait_until "a refused line in a Drydock log" 900 eval '[ -n "$(drydock_log "$since" | refused_kind)" ]'
+  if dry || [ "$LAPTOP_LOG_OK" = 1 ]; then
+    wait_until "a refused line in a Drydock log" 300 eval '[ -n "$(drydock_log "$since" | refused_kind)" ]'
+  fi
   ask Q1.8a "Did the reopen attach without building (its log shows no 'docker build' or 'docker run')?" 'y n'
   if [ "$ANSWER" = y ]; then check 1.8 ok 'no build'; else check 1.8 fail 'it built'; fi
   if live; then
@@ -863,7 +917,13 @@ step_1_8() {
     evidence 1.8 "containers labelled devcontainer.local_folder=$lf: $n0 before, $n1 after"
     if [ "$n0" = 1 ] && [ "$n1" = 1 ]; then check 1.8 ok 'one container'; else check 1.8 fail "containers for the clone: $n0 before, $n1 after (remove VS Code's, never Drydock's)"; fi
     kind=$(drydock_log "$since" | refused_kind)
+    if [ -z "$kind" ]; then
+      q_1_8b
+      case $ANSWER in a) kind=attached-container ;; d) kind=dev-container ;; esac
+    fi
     rec_set spike.3.dev "$(verdict_3 "$kind")"
+  else
+    q_1_8b
   fi
   act 'Close that window.'
   finish 1.8
@@ -902,7 +962,7 @@ step_2_1() {
   hdr 2.1 'Install the probe into the throwaway container'
   warn "The probe plays a hostile extension. It goes into $TESTBED's container only, never the laptop's VS Code."
   auto "pack test/rituals/vscode-probe with pack.py (python3 here, or in the container) and check the digest is vscode-connect.md's"
-  auto "copy it into the testbed container and install it with that container's VS Code server CLI (code-server --install-extension), as its user"
+  auto "copy it into the testbed container and install it through the container window's own remote CLI (its code, over the window's VSCODE_IPC_HOOK_CLI socket), as by hand; only if no window socket answers, with the server's CLI, and then the configuration row says not measured"
   auto "check the laptop's VS Code lists no drydock-ritual extension (code --list-extensions, ~/.vscode/extensions)"
   dry && return 0
   [ -n "$TB_CID" ] || { skip_part2 'the testbed workspace never ran'; return 1; }
@@ -933,11 +993,18 @@ step_2_1() {
     return 1
   fi
   check 2.1 ok digest
-  v=$(cexec -u "$RUSER_V" -e "HOME=$VHOME" "$TB_CID" "$CS" --install-extension /tmp/ddr-probe.vsix 2>&1)
+  if v=$(window_code --install-extension /tmp/ddr-probe.vsix 2>&1); then
+    PROBE_VIA=window
+    evidence 2.1 "installed through the window's remote CLI ($WCODE, socket $WSOCK)"
+  else
+    PROBE_VIA=server
+    v=$(cexec -u "$RUSER_V" -e "HOME=$VHOME" "$TB_CID" "$CS" --install-extension /tmp/ddr-probe.vsix 2>&1)
+    note "2.1: no window socket answered, so the probe went in by the server's CLI, which Dev Containers does not see: the configuration row is not measured"
+  fi
   cexec "$TB_CID" rm -f /tmp/ddr-probe.vsix
   if cexec -u "$RUSER_V" -e "HOME=$VHOME" "$TB_CID" "$CS" --list-extensions 2>/dev/null | grep -q '^drydock-ritual\.probe$'; then
     check 2.1 ok installed
-    evidence 2.1 "installed as $RUSER_V by $CS"
+    evidence 2.1 "listed by $CS as $RUSER_V"
   else
     check 2.1 fail "the container's VS Code server did not install it: $(printf '%s' "$v" | tail -n 1)"
     skip_part2 'the probe did not install'
@@ -971,7 +1038,13 @@ step_2_2() {
       note "the probe's output log was not found in the container, so part 2 asked for its lines instead"
       [ "$ANSWER" = y ] || { skip_part2 'the probe did not say it is in a container'; return 1; }
     fi
-    if [ -n "$(dc_configs)" ]; then rec_set probe.config yes; else rec_set probe.config 'no (as of 2.2; 2.7 and part 3 look again)'; fi
+    if [ "$PROBE_VIA" != window ]; then
+      rec_set probe.config 'not measured (installed by the server CLI, which Dev Containers does not see)'
+    elif [ -n "$(dc_configs)" ]; then
+      rec_set probe.config yes
+    else
+      rec_set probe.config 'no (as of 2.2; 2.7 and part 3 look again)'
+    fi
   fi
   finish 2.2
 }
@@ -1137,8 +1210,10 @@ step_2_6() {
   hdr 2.6 "Spike 05 #6, remote half: remote settings cannot move drydock.url or the local http.*"
   auto "add \"http.proxy\": \"http://127.0.0.1:9\" to the laptop's USER settings, marked '$MARKER' (nothing listens on port 9)"
   warn 'While it is there, EVERY VS Code window on this laptop sends its traffic to a dead proxy. The script removes it right after the next answer (and on any exit).'
+  warn "With Settings Sync on, the line can sync to your other machines while it is there: turn sync off first ('Settings Sync: Turn Off'), or add http.proxy to settingsSync.ignoredSettings."
   if live && jsonc_has "$USER_SETTINGS" http.proxy; then
-    rec_set spike.6.control 'not run (user settings already set http.proxy)'
+    control=x
+    rec_set spike.6.control "$(verdict_6_control x)"
   else
     if live; then
       jsonc_insert "$USER_SETTINGS" '"http.proxy": "http://127.0.0.1:9"' "$MARKER" || { check 2.6 fail 'could not edit user settings'; return 1; }
@@ -1186,6 +1261,9 @@ step_2_6() {
   act "Still there: open the Drydock views in the activity bar, then the hub ($HUB)."
   ask Q2.6c "Do the views and the hub list this Drydock's workspaces ($TESTBED among them), with no mention of other.test and no sign-in prompt?" 'y n'
   views=$ANSWER
+  act "$PALETTE, 'Preferences: Open Settings (UI)', the Remote tab, search drydock.url."
+  ask Q2.6d 'Does VS Code mark drydock.url there as not applying (an application setting, set only in user settings)?' 'y n'
+  [ "$ANSWER" = y ] || step_note 2.6 'the Settings editor did not mark drydock.url as not applying in remote settings'
   auto "this window's Drydock log since the reload: nothing names other.test, and no request failed on the proxy or a certificate"
   if live && [ "$LAPTOP_LOG_OK" != 1 ]; then
     evidence 2.6 'no Drydock log file to scan: the answers alone decide'
@@ -1195,10 +1273,10 @@ step_2_6() {
     evidence 2.6 "log since the reload: other.test $other, network or certificate failure $failed"
   fi
   rec_set spike.6 "$(verdict_6 "$control" "$spaces" "$views" "$other" "$failed")"
-  case $(rec_get spike.6) in
-    inconclusive*) check 2.6 fail "$(rec_get spike.6)" ;;
-    *url*) check 2.6 ok measured; note "BLOCKER: Spike 05 #6 is $(rec_get spike.6): application scope does not hold against remote settings (§6.4). Tell the owner." ;;
-    broken*) check 2.6 ok measured; note "#6: remote settings moved the local http.* ($(rec_get spike.6)): per §12.9 #6 the client must build its own TLS agent. Tell the owner." ;;
+  case $(classify_6 "$(rec_get spike.6)") in
+    inconclusive) check 2.6 fail "$(rec_get spike.6)" ;;
+    blocker) check 2.6 ok measured; note "BLOCKER: Spike 05 #6 is $(rec_get spike.6): application scope does not hold against remote settings (§6.4). Tell the owner." ;;
+    tell) check 2.6 ok measured; note "#6: remote settings moved the local http.* ($(rec_get spike.6)): per §12.9 #6 the client must build its own TLS agent. Tell the owner." ;;
     *) check 2.6 ok measured ;;
   esac
   auto 'put the remote settings back as they were'
@@ -1219,7 +1297,8 @@ step_2_7() {
   auto "uninstall it with the container's code-server, and check it is gone there and absent on the laptop"
   auto "remove \"drydock-ritual.probe\" from every Dev Containers configuration file on the laptop that names it, and search again"
   if live; then
-    cexec -u "$RUSER_V" -e "HOME=$VHOME" "$TB_CID" "$CS" --uninstall-extension drydock-ritual.probe > /dev/null 2>&1
+    window_code --uninstall-extension drydock-ritual.probe > /dev/null 2>&1 ||
+      cexec -u "$RUSER_V" -e "HOME=$VHOME" "$TB_CID" "$CS" --uninstall-extension drydock-ritual.probe > /dev/null 2>&1
     if cexec -u "$RUSER_V" -e "HOME=$VHOME" "$TB_CID" "$CS" --list-extensions 2>/dev/null | grep -q drydock-ritual; then
       check 2.7 fail 'still installed in the container (part 3 deletes the container)'
     else
@@ -1227,7 +1306,7 @@ step_2_7() {
     fi
     if laptop_probe_found; then check 2.7 fail 'listed on the laptop'; else check 2.7 ok 'not on the laptop'; fi
     if [ -n "$(dc_configs)" ]; then
-      rec_set probe.config "yes: $(dc_configs | join_lines ', ')"
+      [ "$PROBE_VIA" != window ] || rec_set probe.config "yes: $(dc_configs | join_lines ', ')"
       left=$(dc_clean)
       if [ -n "$left" ]; then
         q_2_7 "$left"
@@ -1260,6 +1339,7 @@ cleanup() {
     act "In a LOCAL window: $PALETTE, 'Drydock: Sign Out' (only when the run reached its end)."
     auto "delete the workspaces this run made, through the API with their full names: $TESTBED$( [ -n "$DIND" ] && [ "$KEEP_DIND" = 0 ] && printf ', %s' "$DIND")"
     auto 'the laptop: no temporary line in user settings, no probe in Dev Containers configuration, the token in no VS Code log; clear the clipboard'
+    q_canary Q3.1
     auto 'sign the session out (DELETE /api/auth/session) and remove the temporary directory'
     return 0
   fi
@@ -1307,7 +1387,9 @@ cleanup() {
     check 3 ok 'no probe in Dev Containers configuration'
   fi
   if laptop_probe_found; then code --uninstall-extension drydock-ritual.probe > /dev/null 2>&1; check 3 fail 'the probe was on the laptop (uninstalled)'; fi
-  if [ -n "$TOKEN" ]; then canary 3; fi
+  if [ -n "$TOKEN" ]; then
+    if [ "$NORMAL_END" = 1 ]; then canary 3 Q3.1; else canary 3 ''; fi
+  fi
   clip_clear 2>/dev/null
   if [ "$SESSION" = 1 ]; then api DELETE /api/auth/session && SESSION=0; fi
   finish 3
@@ -1324,7 +1406,7 @@ on_exit() {
   TOKEN=''
   if live; then
     # shellcheck disable=SC2086 # SSH_P is empty or "-p <port>"
-    [ -z "$SSH_DEST" ] || ssh -o "ControlPath=$TMP/ssh-%C" $SSH_P -O exit "$SSH_DEST" > /dev/null 2>&1
+    [ -z "$SSH_DEST" ] || ssh -o "ControlPath=$TMP/ssh-%C" $SSH_P -O exit -- "$SSH_DEST" > /dev/null 2>&1
     rec_set run.finished "$(now_utc)"
     out="$OUT/vscode-connect-$RUN_ID.txt"
     render_record > "$out"

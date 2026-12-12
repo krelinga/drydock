@@ -258,6 +258,11 @@ func TestRitualConnectParsers(t *testing.T) {
 		{`link_ssh_host 'vscode://vscode-remote/attached-container+7b7d@ssh-remote+7b22686f73744e616d65223a22646576626f78222c2275736572223a226d65222c22706f7274223a323232327d/workspaces/x'`, "me@devbox:2222"},
 		{`link_ssh_host 'vscode://vscode-remote/attached-container+7b7d@ssh-remote+deadbeef/workspaces/x'`, "deadbeef"},
 		{`link_ssh_host 'https://example.com/'`, ""},
+		// A host the server should never send is dropped, not handed to ssh: {"hostName":"-oProxyCommand=x"}.
+		{`link_ssh_host 'vscode://vscode-remote/attached-container+7b7d@ssh-remote+7b22686f73744e616d65223a222d6f50726f7879436f6d6d616e643d78227d/w'`, ""},
+		{`valid_ssh_host 'me@devbox:2222' && echo yes`, "yes"},
+		{`valid_ssh_host '-oProxyCommand=x' || echo no`, "no"},
+		{`valid_ssh_host 'devbox:0' || echo no`, "no"},
 		{`printf '2026-12-12 10:00:00.001 [info] a\n2026-12-12 10:05:00.000 [info] b\n' | vscode_log_since '2026-12-12 10:01:00'`, "2026-12-12 10:05:00.000 [info] b"},
 		{`printf '%s\n' '2026-12-12 10:00:00.001 [info] drydock.refreshRepositories: refused in a attached-container window (§8 rule 1)' '2026-12-12 10:01:00.001 [info] drydock.refreshRepositories: refused in a dev-container window (§8 rule 1)' | refused_kind`, "dev-container"},
 		{`printf 'x\n' | refused_kind`, ""},
@@ -294,6 +299,7 @@ func TestRitualConnectSettingsEdits(t *testing.T) {
 		{"empty object", "{}\n", "{\n  \"http.proxy\": \"x\" // M\n}\n", "{\n}\n"},
 		{"empty object with space", "{\n}\n", "{\n  \"http.proxy\": \"x\" // M\n}\n", ""},
 		{"comment first", "// mine\n{\n  // \"a\": 2,\n  \"a\": 1,\n}\n", "// mine\n{\n  \"http.proxy\": \"x\", // M\n  // \"a\": 2,\n  \"a\": 1,\n}\n", ""},
+		{"a brace in a leading comment", "// {not this one\n{\n  \"a\": 1\n}\n", "// {not this one\n{\n  \"http.proxy\": \"x\", // M\n  \"a\": 1\n}\n", ""},
 		{"one line", "{\"a\": 1}\n", "{\n  \"http.proxy\": \"x\", // M\n\"a\": 1}\n", "{\n\"a\": 1}\n"},
 		{"missing", "", "{\n  \"http.proxy\": \"x\" // M\n}\n", "{\n}\n"},
 	} {
@@ -543,3 +549,110 @@ func TestRitualConnectDevContainersConfig(t *testing.T) {
 		t.Fatalf("a.json after the clean:\n%s", b)
 	}
 }
+
+// #6 over every combination of what 2.6 observes: the record says BLOCKER
+// exactly when drydock.url moved (the views went elsewhere, or the log
+// names other.test) with the remote settings applied, and never because the
+// proxy control failed to fail or did not run.
+func TestRitualConnectVerdict6Combinations(t *testing.T) {
+	got := libSh(t, `for c in y n x; do for s in y n; do for v in y n; do for o in y n; do for f in y n; do
+  r=$(verdict_6 $c $s $v $o $f); printf '%s %s %s %s %s|%s|%s\n' $c $s $v $o $f "$(classify_6 "$r")" "$r"
+done; done; done; done; done`)
+	lines := strings.Split(strings.TrimSpace(got), "\n")
+	if len(lines) != 48 {
+		t.Fatalf("%d combinations, want 48:\n%s", len(lines), got)
+	}
+	for _, l := range lines {
+		parts := strings.SplitN(l, "|", 3)
+		in := strings.Fields(parts[0])
+		control, spaces, views, other, failed := in[0], in[1], in[2], in[3], in[4]
+		class, verdict := parts[1], parts[2]
+		want := "measured"
+		switch {
+		case spaces != "y":
+			want = "inconclusive"
+		case views != "y" || other == "y":
+			want = "blocker"
+		case failed == "y":
+			want = "tell"
+		}
+		if class != want {
+			t.Errorf("%s: %q classified %s, want %s", parts[0], verdict, class, want)
+		}
+		if want == "measured" {
+			wantV := map[string]string{
+				"y": "holds",
+				"n": "holds (url); inconclusive (proxy: the control did not fail)",
+				"x": "holds (url); not measured (proxy: the control did not run)",
+			}[control]
+			if verdict != wantV {
+				t.Errorf("%s: %q, want %q", parts[0], verdict, wantV)
+			}
+		}
+	}
+	if got := libSh(t, `verdict_6_control x`); got != "not run (user settings already set http.proxy)\n" {
+		t.Errorf("a control that did not run reads %q", got)
+	}
+}
+
+// The redaction canary passes only with its positive control: the log holds
+// this run's sign-in line. An empty or foreign log proves nothing, and a
+// search that could not run is a failure.
+func TestRitualConnectCanary(t *testing.T) {
+	const url = "https://drydock.example.com"
+	signed := `2026-12-12 10:00:00.000 [info] signed in to ` + url + ` (Drydock vX.Y.Z, api 1) as "x", scopes read`
+	for _, c := range []struct{ log, want string }{
+		{signed, "ok"},
+		{signed + "\n2026-12-12 10:00:01.000 [warning] sign in: drydock_AAAAAAAAAAAA", "hit"},
+		{"", "nocontrol"},
+		{"2026-12-12 10:00:00.000 [info] connecting to workspace x", "nocontrol"},
+		{"2026-12-12 10:00:00.000 [info] signed in to https://drydock.example.community (Drydock vX.Y.Z, api 1)", "nocontrol"},
+	} {
+		if got := libSh(t, `printf '%s\n' `+shq0(c.log)+` | canary_judge `+url); got != c.want+"\n" {
+			t.Errorf("canary_judge on %q = %q, want %s", c.log, got, c.want)
+		}
+	}
+	for status, want := range map[string]string{"0": "hit", "1": "ok", "2": "error (grep exit 2)"} {
+		if got := libSh(t, `grep_judge `+status); got != want+"\n" {
+			t.Errorf("grep_judge %s = %q, want %q", status, got, want)
+		}
+	}
+	// End to end, through run.sh's canary: a VS Code data directory that is
+	// not there is a failure, never a pass.
+	state := t.TempDir()
+	runSh(t, `RITUAL_STATE=`+shq(state)+`; URL=`+url+`; VSC_DATA=/nonexistent-ddr; OUT=/nonexistent-ddr-out; TOKEN=drydock_secretsecret; canary 3 ''`, "")
+	b, _ := os.ReadFile(filepath.Join(state, "c.3"))
+	if !strings.Contains(string(b), "fail|could not search for the token") || strings.Contains(string(b), "ok|") {
+		t.Fatalf("with no VS Code data the canary recorded:\n%s", b)
+	}
+	n, _ := os.ReadFile(filepath.Join(state, "n.3"))
+	if !strings.Contains(string(n), "drydock_ not checked") {
+		t.Fatalf("with no log, drydock_ was not noted as unchecked: %q", n)
+	}
+	// And with the log there: a pass, then the token found is a failure.
+	data := t.TempDir()
+	logf := filepath.Join(data, "logs", "1", "window1", "exthost", "krelinga.drydock", "Drydock.log")
+	if err := os.MkdirAll(filepath.Dir(logf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logf, []byte(signed+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ extra, want string }{
+		{"", "ok|no drydock_ in this run's Drydock log\nok|the token is in no VS Code log and no run record\n"},
+		{"leaked TOKENVALUE123\n", "ok|no drydock_ in this run's Drydock log\nfail|the token itself is in a VS Code log file or a run record\n"},
+	} {
+		if c.extra != "" {
+			if err := os.WriteFile(filepath.Join(data, "logs", "other.log"), []byte(c.extra), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		state := t.TempDir()
+		runSh(t, `RITUAL_STATE=`+shq(state)+`; URL=`+url+`; VSC_DATA=`+shq(data)+`; OUT=/nonexistent-ddr-out; TOKEN=TOKENVALUE123; touch -t 200001010000 "$MARK"; canary 1.2 Q1.2e`, "")
+		if b, _ := os.ReadFile(filepath.Join(state, "c.1.2")); string(b) != c.want {
+			t.Errorf("canary with %q recorded:\n%s\nwant:\n%s", c.extra, b, c.want)
+		}
+	}
+}
+
+func shq0(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
