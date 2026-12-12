@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Spike 11 terminal</title>
+<link rel="stylesheet" href="vendor/xterm.css">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header id="bar">
+  <select id="program" aria-label="Program"></select>
+  <button id="start" type="button">Start</button>
+  <span class="tabs" role="tablist">
+    <button type="button" role="tab" id="tab-xterm" data-view="xterm">xterm.js</button>
+    <button type="button" role="tab" id="tab-html" data-view="html">server</button>
+  </span>
+</header>
+<form id="token-form" hidden autocomplete="off">
+  <label for="token-in">Token the harness printed (xxxx-xxxx-xxxx)</label>
+  <input id="token-in" type="text" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <button type="submit">Open</button>
+</form>
+<div id="warning" hidden></div>
+<div id="status" aria-live="polite"></div>
+<details id="settings">
+  <summary>Display</summary>
+  <div class="row">
+    <span>Font</span>
+    <button type="button" data-font="-1">A−</button>
+    <output id="font-size">13</output>
+    <button type="button" data-font="1">A+</button>
+  </div>
+  <div class="row" id="cols-row">
+    <span>Cols</span>
+    <button type="button" data-cols="fit">Fit</button>
+    <button type="button" data-cols="40">40</button>
+    <button type="button" data-cols="60">60</button>
+    <button type="button" data-cols="80">80</button>
+    <button type="button" data-cols="100">100</button>
+    <button type="button" data-cols="120">120</button>
+    <button type="button" data-cols="200">200</button>
+  </div>
+  <div class="row" id="rows-row">
+    <span>Rows</span>
+    <button type="button" data-rows="fit">Fit</button>
+    <button type="button" data-rows="24">24</button>
+    <button type="button" data-rows="40">40</button>
+  </div>
+  <div class="row" id="gl-row">
+    <span>xterm</span>
+    <button type="button" data-gl="dom">DOM renderer</button>
+    <button type="button" data-gl="webgl">WebGL renderer</button>
+  </div>
+  <div class="row">
+    <label><input type="checkbox" id="wrap"> Wrap server view's lines (instead of scrolling sideways)</label>
+  </div>
+</details>
+<main id="views">
+  <div id="xterm-view" class="view"><div id="xterm"></div></div>
+  <div id="html-view" class="view" hidden>
+    <div id="sb"></div>
+    <div id="screen"></div>
+  </div>
+</main>
+<footer id="controls">
+  <div class="keys">
+    <button type="button" data-key="esc">Esc</button>
+    <button type="button" data-key="tab">Tab</button>
+    <button type="button" data-key="backtab">⇧Tab</button>
+    <button type="button" data-key="up">↑</button>
+    <button type="button" data-key="down">↓</button>
+    <button type="button" data-key="left">←</button>
+    <button type="button" data-key="right">→</button>
+    <button type="button" data-key="enter">⏎</button>
+    <button type="button" data-key="ctrl-c">^C</button>
+    <button type="button" data-key="ctrl-d">^D</button>
+    <button type="button" data-key="backspace">⌫</button>
+    <button type="button" data-key="ctrl-o">^O</button>
+    <button type="button" data-key="ctrl-r">^R</button>
+    <button type="button" data-key="pgup">PgUp</button>
+    <button type="button" data-key="pgdn">PgDn</button>
+  </div>
+  <form id="line-form" autocomplete="off">
+    <input id="line" type="text" enterkeyhint="send" autocapitalize="off" autocorrect="off" spellcheck="false"
+           placeholder="Type a line" aria-label="Line to send">
+    <button type="submit" id="send">Send ⏎</button>
+    <button type="button" id="type">Type</button>
+  </form>
+</footer>
+</body>
+</html>
