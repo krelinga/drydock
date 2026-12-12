@@ -57,7 +57,7 @@
 
   // Keep images and build cache across rebuilds of this container. Without it the
   // inner daemon starts empty every time and each spike re-pulls its base images.
-  // One container at a time only -- two dockerds on one volume corrupts it.
+  // Two dockerds on one volume corrupt it, hence the per-container name below.
   //
   // ms-playwright is the same idea for the browser tier: `playwright install`
   // fetches ~114 MB of Chromium, plus Firefox and WebKit (~100 MB each, for
@@ -74,7 +74,7 @@
   // root to host the mount point, which breaks every other user-level cache
   // under it -- the Go build cache first. Chown both back on create.
   //
-  // drydock-gh-config is gh's login, so a fine-grained token survives a
+  // drydock-gh-config-* is gh's login, so a fine-grained token survives a
   // rebuild instead of being pasted in again. Same root-owned-parent problem,
   // for /home/vscode/.config. 0700 because hosts.yml holds the token in plain
   // text: there is no keyring in this container.
