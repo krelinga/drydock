@@ -167,7 +167,7 @@ exec. Drydock holds bytes in flight and nothing else.
 | Scope | **`session` only, never a token.** A shell is more than any token scope grants. The extension gets no terminal; it has VS Code's |
 | Exact `Origin` | The gate checks `Origin` only on `Mutating` routes (`internal/api/gate.go`), and a websocket upgrade is a `GET`. So the terminal uses no websocket:<br>• **Opening** is a `POST`, `Origin`-checked, which returns a relay id.<br>• **Output** is an SSE `GET` that only attaches to a relay this auth session opened. It never starts one, so a cross-site top-level navigation, which carries the `Lax` cookie, starts nothing. It is `Cache-Control: no-store`.<br>• **Input** is `POST`s of raw keystroke batches, flushed every ~20 ms. #217's `POST`-per-line suits a login prompt, not Claude Code's TUI (Esc, arrows, Shift-Tab, Ctrl-C, slash menus) |
 | Only the SSE stream subscribes | The terminal stream is not an event-log subscription. It is a second, transient stream fed by the relay, as #217 said of the login screen. The overall design must say so |
-| CSP (`style-src 'self'`, no `unsafe-inline`) | Whether xterm.js injects `<style>` elements that the CSP blocks is **unchecked**; a canvas or WebGL renderer may avoid them. A server-side emulator needs no client library, but it drops colour and cursor and makes Drydock own a VT parser. The phone prototype decides between them (Spike 11 item 1) |
+| CSP (`style-src 'self'`, no `unsafe-inline`) | Measured headless ([Spike 11](../spikes/11-phone-terminal.md) A1–A3). xterm.js's default DOM renderer is **broken** under `web.CSP`. Its WebGL renderer works, but falls back to the broken DOM renderer if the WebGL context is lost. A server-side renderer works and needs nothing relaxed. The CSP stays as it is either way. Which of the two survivors to use waits on the owner's run on a real phone |
 | No framing | The terminal is a page of the UI. No iframe, and no change to `frame-src` or `frame-ancestors` |
 | Redaction | Everything typed passes through Drydock: the login code, anything pasted.<br>• It travels in `POST` bodies, never in a path, so Caddy's log never holds it.<br>• It is never logged, never an event, never stored; buffers are dropped once written to the PTY, and zeroed where Drydock owns the bytes.<br>• Output is not kept: no ring buffer. xterm's scrollback is cleared on close and on sign-out. tmux's scrollback lives in the container, beside the credential it already holds.<br>• The canary sweep gains a test: type a canary, then grep the tree, the database and `cmdline` |
 | Bounded | A fixed number of relays per workspace (say 4) and per session. Each closes on sign-out, *Sign out everywhere*, stop and delete, as preview websockets do (PF §13.4) |
@@ -311,16 +311,18 @@ or model turns. Agents never touch a real Claude login. As in Spikes 06 and 10, 
 harness mode the owner runs.
 
 1. **How the terminal looks and types on the phone.** This is the owner's first priority and the
-   biggest unknown. A separate agent is building a runnable prototype now, as
-   **`harness-11-phone-terminal`**. It shows real and replayed Claude Code output, through xterm.js
-   and through a server-side view side by side, and the phone reaches it through Drydock's preview
-   front door.
-   - It measures readability at 360 px (Claude Code's TUI at about 40 columns), the virtual keyboard
-     (Esc, arrows, Ctrl-C, Shift-Tab), pasting a 465-character URL and a code, IME, and latency on
-     the LAN.
-   - Previews pass the app's own headers, so **the prototype must send `internal/web`'s `CSP`
-     itself**. Otherwise its result says nothing about `style-src 'self'`.
-   - The result chooses the client.
+   biggest unknown. Its harness and report are merged:
+   [`11-phone-terminal.md`](../spikes/11-phone-terminal.md), with
+   [`harness-11-phone-terminal/`](../spikes/harness-11-phone-terminal/). The harness sends
+   `internal/web`'s CSP itself.
+   - **Measured headless so far:**
+     - xterm.js's DOM renderer is broken under that CSP;
+     - its WebGL renderer and the server-side view both work;
+     - the recorded `2.1.289` login URL is already an OSC 8 link, so it is tappable however it
+       wraps.
+   - **Still owed, the owner's run on a phone:** readability at 360 px, the virtual keyboard (Esc,
+     arrows, Ctrl-C, Shift-Tab), pasting a URL and a code, IME, and latency. That run chooses the
+     client.
 2. **H: several logins on one account.** Sign in to two or three containers' own configs, a few
    minutes apart.
    - Does a new login revoke or degrade the others? Is there a limit?
@@ -370,7 +372,7 @@ harness mode the owner runs.
 
 ## A staged path
 
-0. **Spike 11, phone first** (item 1, under way). Nothing is built before it.
+0. **Spike 11, phone first** (item 1: headless done, the owner's phone run owed). Nothing is built before it.
 1. **The login relay first.** This is #217's relay, built so it can run per workspace: by exec in a
    running container, or as a helper on a stopped one's volume. Under `shared` it is #217's stage 1
    unchanged, one relay for the one volume, and it already removes the login parsing. **The general
