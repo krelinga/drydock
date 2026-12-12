@@ -113,16 +113,16 @@ Two docs ship something runnable; open them before arguing the subject in prose:
   `npx playwright install --with-deps chromium firefox webkit`, cached in the
   `drydock-playwright-cache-${devcontainerId}` volume. A changed `postCreate` needs a rebuild; until
   then run the two commands by hand in `web/` (system libraries: `sudo npx playwright install-deps
-  chromium firefox webkit`). `certutil` (`libnss3-tools`) is how the browser tier's test CA gets into Chromium's trust
-  store — the only route that keeps certificate validation on.
+  chromium firefox webkit`). `certutil` (`libnss3-tools`) is how the browser tier's test CA gets
+  into Chromium's trust store — the only route that keeps certificate validation on.
 - `@playwright/test` is pinned in `web/`; bump it with the §11.6 ritual (a new Chromium is a new set of
   cookie rules), and move CI's `mcr.microsoft.com/playwright:v<version>-noble@sha256:…` tag and digest
   with it — `test/docs` fails while they disagree or the image is not pinned by digest.
 - **Every volume name carries `${devcontainerId}`**: a bare name is one volume per daemon, shared
   with any other container naming it, a Drydock workspace of this repo included.
 - `drydock-gh-config-${devcontainerId}` keeps `gh`'s login across rebuilds. Log in with a
-  **fine-grained token scoped to this repository alone** (`! gh auth login --with-token`), not the default OAuth login; `hosts.yml`
-  holds it in plain text in a `0700` directory.
+  **fine-grained token scoped to this repository alone** (`! gh auth login --with-token`), not the
+  default OAuth login; `hosts.yml` holds it in plain text in a `0700` directory.
 
 ## Releases and CI
 
