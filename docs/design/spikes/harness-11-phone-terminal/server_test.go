@@ -9,10 +9,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	neturl "net/url"
 	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"golang.org/x/net/websocket"
 
 	"github.com/krelinga/drydock/internal/sys"
+	"github.com/krelinga/drydock/internal/web"
 )
 
 const testToken = "0123456789abcdef0123456789abcdef"
@@ -38,9 +41,23 @@ func newTest(t *testing.T, clock sys.Clock, prog string, mod func(*Config)) (*Se
 	return s, hs
 }
 
+// do sends a request as the page would: a POST carries its own origin.
 func do(t *testing.T, method, url, token, body string) int {
 	t.Helper()
+	h := http.Header{}
+	if method == http.MethodPost {
+		u, _ := neturl.Parse(url)
+		h.Set("Origin", u.Scheme+"://"+u.Host)
+	}
+	return doWith(t, method, url, token, body, h)
+}
+
+func doWith(t *testing.T, method, url, token, body string, h http.Header) int {
+	t.Helper()
 	req, _ := http.NewRequest(method, url, strings.NewReader(body))
+	for k, v := range h {
+		req.Header[k] = v
+	}
 	if token != "" {
 		req.Header.Set(tokenHeader, token)
 	}
@@ -292,4 +309,164 @@ func TestGraceKillsUnwatchedChild(t *testing.T) {
 	clock.Advance(time.Minute)
 	// The kill's SIGHUP ends sleep at once; killWait is on the fake clock.
 	eventually(t, "the unwatched child to be killed", exited)
+}
+
+// A browser on another origin is refused even with the token; the page's own
+// origin, direct or through the preview proxy (X-Forwarded-Host), is let in.
+func TestOriginChecked(t *testing.T) {
+	s, hs := newTest(t, sys.RealClock{}, "exec sleep 600", nil)
+	if err := s.Start("test"); err != nil {
+		t.Fatal(err)
+	}
+	self := hs.URL // http://127.0.0.1:<port>
+	hdr := func(kv ...string) http.Header {
+		h := http.Header{}
+		for i := 0; i < len(kv); i += 2 {
+			h.Add(kv[i], kv[i+1])
+		}
+		return h
+	}
+	cases := []struct {
+		name   string
+		method string
+		h      http.Header
+		want   int
+	}{
+		{"POST, own origin (control)", "POST", hdr("Origin", self), http.StatusNoContent},
+		{"POST, no Origin", "POST", hdr(), http.StatusForbidden},
+		{"POST, other origin", "POST", hdr("Origin", "https://evil.example"), http.StatusForbidden},
+		{"POST, Origin twice", "POST", hdr("Origin", self, "Origin", self), http.StatusForbidden},
+		{"POST via proxy, preview host (control)", "POST", hdr("X-Forwarded-Host", "a1.preview.example", "Origin", "https://a1.preview.example"), http.StatusNoContent},
+		{"POST via proxy, sibling preview host", "POST", hdr("X-Forwarded-Host", "a1.preview.example", "Origin", "https://b2.preview.example"), http.StatusForbidden},
+		{"POST via proxy, Host's origin", "POST", hdr("X-Forwarded-Host", "a1.preview.example", "Origin", self), http.StatusForbidden},
+		{"GET, no Origin (control)", "GET", hdr(), http.StatusOK},
+		{"GET, other origin", "GET", hdr("Origin", "https://evil.example"), http.StatusForbidden},
+	}
+	for _, c := range cases {
+		url, body := hs.URL+"/api/input", `{"key":"enter"}`
+		if c.method == "GET" {
+			url, body = hs.URL+"/api/info", ""
+		}
+		if got := doWith(t, c.method, url, testToken, body, c.h); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(hs.URL, "http") + "/ws"
+	if ws, err := websocket.Dial(wsURL, "", "https://evil.example"); err == nil {
+		ws.Close()
+		t.Error("a websocket from another origin was accepted")
+	}
+	ws, err := websocket.Dial(wsURL, "", self)
+	if err != nil {
+		t.Fatalf("a websocket from the page's own origin (control): %v", err)
+	}
+	ws.Close()
+}
+
+func TestRelaxedCSPRelaxes(t *testing.T) {
+	p, err := relaxedCSP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p == web.CSP || !strings.Contains(p, "style-src 'self' 'unsafe-inline';") {
+		t.Fatalf("relaxed is not a relaxation of web.CSP: %q", p)
+	}
+	s := &Server{cfg: Config{CSP: "drydock"}}
+	if s.csp() != web.CSP {
+		t.Fatal("the default is not web.CSP")
+	}
+}
+
+// Two Starts at once must leave one child, and Close must reach it: without
+// startMu, the second Start installed a child while the first was still
+// stopping the old one, and the first then overwrote it, leaving an orphan
+// in its own session.
+func TestOverlappingStartsLeaveNoOrphan(t *testing.T) {
+	var mu sync.Mutex
+	var cmds []*exec.Cmd
+	s, _ := newTest(t, sys.RealClock{}, "", func(c *Config) {
+		c.extra = func() *exec.Cmd {
+			// Ignores SIGHUP, so each stop takes killWait: the window.
+			cmd := exec.Command("sh", "-c", "trap '' HUP; echo READY; exec sleep 600")
+			mu.Lock()
+			cmds = append(cmds, cmd)
+			mu.Unlock()
+			return cmd
+		}
+	})
+	pids := func() []int {
+		mu.Lock()
+		defer mu.Unlock()
+		var out []int
+		for _, c := range cmds {
+			if c.Process != nil {
+				out = append(out, c.Process.Pid)
+			}
+		}
+		return out
+	}
+	t.Cleanup(func() {
+		for _, p := range pids() {
+			syscall.Kill(-p, syscall.SIGKILL)
+		}
+	})
+	if err := s.Start("test"); err != nil {
+		t.Fatal(err)
+	}
+	// Only once the first child ignores SIGHUP is the stop slow enough to
+	// open the window every time.
+	eventually(t, "the first child to ignore SIGHUP", func() bool {
+		s.mu.Lock()
+		scr := s.screen
+		s.mu.Unlock()
+		return strings.Contains(scr.Text(), "READY")
+	})
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); s.Start("test") }()
+	}
+	wg.Wait()
+	if n := len(pids()); n != 3 {
+		t.Fatalf("%d children started, want 3", n)
+	}
+	running := 0
+	for _, p := range pids() {
+		if alive(p) {
+			running++
+		}
+	}
+	if running == 0 {
+		t.Fatal("nothing running after the Starts (the control)")
+	}
+	s.Close("test")
+	for _, p := range pids() {
+		eventually(t, "every child to be gone after Close", func() bool { return !alive(p) })
+	}
+}
+
+// A Close that lands while a Start is spawning leaves nothing running.
+func TestCloseDuringStart(t *testing.T) {
+	var cmd *exec.Cmd
+	var s *Server
+	s, _ = newTest(t, sys.RealClock{}, "", func(c *Config) {
+		c.extra = func() *exec.Cmd {
+			s.Close("test") // after Start's done check, before the install
+			cmd = exec.Command("sh", "-c", "exec sleep 600")
+			return cmd
+		}
+	})
+	t.Cleanup(func() {
+		if cmd != nil && cmd.Process != nil {
+			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+	})
+	if err := s.Start("test"); err == nil {
+		t.Fatal("a Start that Close overtook succeeded")
+	}
+	if cmd == nil || cmd.Process == nil {
+		t.Fatal("the child was never started (the control)")
+	}
+	eventually(t, "the child spawned during Close to be gone", func() bool { return !alive(cmd.Process.Pid) })
 }

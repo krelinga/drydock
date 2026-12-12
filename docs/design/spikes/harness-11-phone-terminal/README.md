@@ -66,12 +66,24 @@ inside of a workspace container, reached through Drydock's preview front door, w
 in. **Do not expose it any other way:** no `docker -p`, no tunnel, no `-host` on a machine anyone else
 can reach.
 
-- **A second guard: the run's token.** It is 12 random characters (60 bits) such as `u75i-y5ag-kmx8`,
-  printed when the harness starts and dead when it exits. It travels in the URL **fragment**
-  (`#t=…`), which a browser never sends, so it reaches no access log. The page sends it in the
-  `X-Spike-Token` header, and as the websocket's first message. Every route that touches the PTY
-  refuses a request without it. If the fragment is lost in the preview handshake, the page asks for
-  the token.
+- **The run's token.** It is 12 random characters (60 bits) such as `u75i-y5ag-kmx8`, printed when
+  the harness starts and dead when it exits. It travels in the URL **fragment** (`#t=…`), which a
+  browser never sends, so it reaches no access log. The page sends it in the `X-Spike-Token` header,
+  and as the websocket's first message. Every route that touches the PTY refuses a request without
+  it. If the fragment is lost in the preview handshake, the page asks for the token.
+- **For most callers the token is the only guard**, not a second one behind the preview gate:
+  - **Other workspace containers and the host.** The harness binds `0.0.0.0` on the Docker bridge.
+    Every other workspace container (inter-container traffic is on by default) and every process on
+    the server can reach `<container-ip>:8080` directly, and never meets the preview gate.
+  - **Sibling preview hosts.** They are same-site with this one, so a page on another previewed port
+    can open a websocket here, and the preview cookie rides along and passes the gate.
+
+  The harness also checks `Origin`, as a belt against that second case. A POST and the websocket
+  must carry the page's own origin: `https://` + `X-Forwarded-Host` through Drydock's preview proxy
+  (which rewrites `Host` to `localhost:8080`), otherwise the `Host`. That stops other origins'
+  browsers only. Anything that is not a browser sets whatever headers it likes. This is acceptable
+  under "workspaces are one trust domain" (CLAUDE.md), and it is why live `claude` and `bash` are
+  what they are below.
 - **Idle exit.** After `-idle` (default 30 min) with no input, start or resize, the harness exits.
   Watching does not count as activity.
 - **Disconnect kill.** If no page has been connected for `-grace` (default 2 min), the child is
@@ -79,14 +91,21 @@ can reach.
 - **Nothing is logged but lifecycle lines** (`started …`, `exited N`). No keystroke or screen
   content is logged. Each input buffer is zeroed after it is written to the PTY, and the emulator's
   cells are wiped on restart and exit.
-- **`bash` is a shell for whoever passes the preview gate**, which is why it is off without
-  `-allow-bash`. `claude` is nearly one.
+- **`bash` is a shell for whoever holds the token**: the preview gate, and anyone on the bridge or
+  the host who has it. That is why it is off without `-allow-bash`. `claude`, which is signed in to
+  the real account, is nearly one.
+- **One program at a time.** Starts are serialised, and a Start that a shutdown overtakes kills what
+  it spawned, so no child escapes the shutdown.
 
 ## The owner's run, on a phone
 
 1. **Open a workspace that has Go**, such as the drydock repo itself, as a Drydock workspace. Start it,
    then get a terminal in it (*Open in VS Code*, then a terminal). The replays need this checkout. Live
-   `claude` runs wherever `-dir` points (default: the current directory).
+   `claude` runs wherever `-dir` points (default: the current directory). The workspace's clone is
+   whatever it was cloned at, so first get this harness into it:
+   ```sh
+   git fetch origin && git checkout docs/spike-11-phone-terminal   # or, once merged: git checkout main && git pull
+   ```
 2. In the workspace terminal, at the checkout's root:
    ```sh
    go run ./docs/design/spikes/harness-11-phone-terminal -port 8080
@@ -95,10 +114,11 @@ can reach.
    preview proxy needs. Run with `-host 127.0.0.1` and Drydock's Ports panel instead shows *listening
    on loopback… start it with `--host 0.0.0.0`*, and the port can't be previewed. (Add `-allow-bash`
    only if you want the shell.)
-3. On the workspace's card in Drydock, under **Ports**, find **8080**: discovery lists it within a few
+3. On the workspace's page in Drydock (open it from its card), under **Ports**, find **8080**: discovery lists it within a few
    seconds, or press *Look again*. Press **Preview this port**.
 4. **On the phone**, open Drydock and tap the port's preview host link. The preview handshake signs
-   you in if needed. Add `#t=<token>` to the URL, or type the token when the page asks.
+   you in if needed. Then either type the token into the box the page shows, or add `#t=<token>` to
+   the URL (the page reloads itself when the fragment changes).
 5. **What to try**, and note each in the table below:
    - **Each renderer.** Switch between the **xterm.js** and **server** tabs, on each program. Under
      *Display*, try xterm.js's **DOM renderer** and **WebGL renderer**. Under Drydock's CSP, expect
@@ -182,8 +202,13 @@ token let in as the control), PTY spawn and both streams, a line reaching the ch
 that kills a grandchild ignoring `SIGHUP` through the process group. They also cover the idle exit
 (and input deferring it) and the grace kill (and a viewer returning in time), both on
 `sys.FakeClock`, and the emulator against the corpus (one status block at 200 columns, a stack at
-48, and the login URL as a single OSC 8 target). Each negative check was mutation-checked: removing
-the token check, the idle reset, the group kill or the grace re-check each fails its test.
+48, and the login URL as a single OSC 8 target). Further tests cover the `Origin` check (other
+origins, a sibling preview host and a doubled `Origin` refused; the page's own origin let in,
+directly and through `X-Forwarded-Host`), two overlapping Starts leaving no child alive after
+`Close`, a `Close` that lands mid-Start, and `-csp relaxed` actually relaxing `web.CSP`. Each
+negative check was mutation-checked. Removing any of the following fails its test: the token check,
+the idle reset, the group kill, the grace re-check, the `Origin` requirement, `startMu`, or the
+shutdown re-check at install.
 
 The harness lives under `docs/`, so `go build ./...`, `go vet ./...` and `go test ./...` include it.
 Nothing imports it. `TestContextRule` scans it like any other code, and it passes with no allowlist

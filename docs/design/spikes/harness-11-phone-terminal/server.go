@@ -64,6 +64,7 @@ type Server struct {
 	cfg  Config
 	fake fakeBuild
 
+	startMu   sync.Mutex // held for the whole of a Start
 	mu        sync.Mutex
 	child     *child
 	screen    *Screen
@@ -177,23 +178,44 @@ func (s *Server) Start(name string) error {
 	if _, ok := s.program(name); !ok {
 		return fmt.Errorf("no program %q in this run", name)
 	}
+	// One Start at a time. Without this, a second Start arriving while the
+	// first waits for the old child to die sees no child, spawns and
+	// installs its own, and the first then overwrites it: an orphan in its
+	// own session that Close, the grace kill and Ctrl-C never reach.
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
 	s.mu.Lock()
 	old := s.child
 	s.child = nil
+	cols, rows := s.cfg.Cols, s.cfg.Rows
 	s.mu.Unlock()
 	s.stop(old)
 
 	select {
 	case <-s.done:
-		return errors.New("shut down")
+		return errShutDown
 	default:
 	}
 	cmd, err := s.command(name)
 	var master *os.File
 	if err == nil {
-		master, err = pty.Start(cmd, s.cfg.Cols, s.cfg.Rows)
+		master, err = pty.Start(cmd, cols, rows)
+	}
+	var c *child
+	if err == nil {
+		c = &child{name: name, cmd: cmd, master: master, in: make(chan []byte, 256), exited: make(chan struct{})}
+		go s.wait(c)
 	}
 	s.mu.Lock()
+	// Close may have run while the child was being spawned: it found no
+	// child to kill, so this one must not be installed.
+	select {
+	case <-s.done:
+		s.mu.Unlock()
+		s.stop(c)
+		return errShutDown
+	default:
+	}
 	defer s.mu.Unlock()
 	s.screen.Wipe()
 	s.ring = s.ring[:0]
@@ -205,7 +227,6 @@ func (s *Server) Start(name string) error {
 		s.notify()
 		return err
 	}
-	c := &child{name: name, cmd: cmd, master: master, in: make(chan []byte, 256), exited: make(chan struct{})}
 	s.startErr = ""
 	s.child = c
 	s.screen = NewScreen(s.cfg.Cols, s.cfg.Rows, func(b []byte) { c.send(b) })
@@ -214,9 +235,10 @@ func (s *Server) Start(name string) error {
 	log.Printf("started %s (pid %d) at %dx%d", name, cmd.Process.Pid, s.cfg.Cols, s.cfg.Rows)
 	go s.read(c, s.screen)
 	go s.write(c)
-	go s.wait(c)
 	return nil
 }
+
+var errShutDown = errors.New("shut down")
 
 func closed() chan struct{} { c := make(chan struct{}); close(c); return c }
 
@@ -408,8 +430,14 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/input", s.auth(http.HandlerFunc(s.input)))
 	mux.Handle("POST /api/resize", s.auth(http.HandlerFunc(s.resize)))
 	mux.Handle("GET /ws", websocket.Server{
-		Handshake: func(*websocket.Config, *http.Request) error { return nil }, // the token is the first message
-		Handler:   s.serveWS,
+		// The token is the first message; the Origin is checked here.
+		Handshake: func(_ *websocket.Config, r *http.Request) error {
+			if !originOK(r, true) {
+				return errors.New("origin refused")
+			}
+			return nil
+		},
+		Handler: s.serveWS,
 	})
 	return mux
 }
@@ -421,11 +449,23 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) csp() string {
 	switch s.cfg.CSP {
 	case "relaxed":
-		return strings.Replace(web.CSP, "style-src 'self'", "style-src 'self' 'unsafe-inline'", 1)
+		p, _ := relaxedCSP() // main refuses to start when it errs
+		return p
 	case "off":
 		return ""
 	}
 	return web.CSP
+}
+
+// relaxedCSP is web.CSP with 'unsafe-inline' added to style-src. It fails if
+// web.CSP no longer has the text it edits, rather than quietly serving the
+// unrelaxed policy as the comparison.
+func relaxedCSP() (string, error) {
+	const from, to = "style-src 'self';", "style-src 'self' 'unsafe-inline';"
+	if strings.Count(web.CSP, from) != 1 {
+		return "", fmt.Errorf("-csp relaxed: web.CSP no longer contains %q once; update relaxedCSP", from)
+	}
+	return strings.Replace(web.CSP, from, to, 1), nil
 }
 
 func (s *Server) headers(h http.Handler) http.Handler {
@@ -446,12 +486,38 @@ func (s *Server) tokenOK(got string) bool {
 
 func (s *Server) auth(h http.Handler) http.Handler {
 	return s.headers(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.tokenOK(r.Header.Get(tokenHeader)) {
+		if !s.tokenOK(r.Header.Get(tokenHeader)) || !originOK(r, r.Method != http.MethodGet) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
 		h.ServeHTTP(w, r)
 	}))
+}
+
+// originOK is a belt behind the token, against a browser on another origin:
+// a sibling preview host is same-site with this one, so its page's websocket
+// to this host carries the preview cookie and passes the preview gate. The
+// page's own origin is the host the browser used: X-Forwarded-Host when
+// Drydock's preview proxy forwarded the request (it rewrites Host to
+// localhost:<port>), else Host. Exact match, no case folding; an Origin sent
+// twice is refused. A POST and the websocket must carry one (browsers always
+// send it there); a same-origin GET may not, and is left to the token.
+//
+// It stops browsers only. Anything that is not a browser (another workspace
+// container on the Docker bridge, a process on the host) sets whatever
+// headers it likes; for those the token is the only guard.
+func originOK(r *http.Request, required bool) bool {
+	vals := r.Header.Values("Origin")
+	if len(vals) == 0 {
+		return !required
+	}
+	if len(vals) > 1 {
+		return false
+	}
+	if fh := r.Header.Values("X-Forwarded-Host"); len(fh) > 0 {
+		return len(fh) == 1 && vals[0] == "https://"+fh[0]
+	}
+	return vals[0] == "http://"+r.Host || vals[0] == "https://"+r.Host
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {

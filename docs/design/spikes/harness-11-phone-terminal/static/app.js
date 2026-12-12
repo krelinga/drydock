@@ -316,7 +316,10 @@ function wire() {
     const p = state.programs.find((x) => x.name === name);
     if (p && p.kind === 'claude' && !confirm('Start the REAL claude on the real account? Quit it with /exit. Never /login or /logout here.')) return;
     if (p && p.kind === 'bash' && !confirm('Start a real shell in the workspace?')) return;
+    const btn = $('#start');
+    btn.disabled = true; // the server serialises Starts too; this just stops a double tap queuing two
     try { await api('/api/start', { mode: name }); } catch (e) { state.error = e.message; renderStatus(); }
+    finally { btn.disabled = false; }
   });
   for (const b of document.querySelectorAll('[data-font]')) {
     b.addEventListener('click', () => {
@@ -377,5 +380,12 @@ async function main() {
   streamScreen();
   applySize();
 }
+
+// Editing only the fragment in the address bar is a same-document
+// navigation: no reload, so the page would stay at "no token". Reload when
+// the token in it changes.
+window.addEventListener('hashchange', () => {
+  if ((new URLSearchParams(location.hash.slice(1)).get('t') || '') !== token) location.reload();
+});
 
 main();

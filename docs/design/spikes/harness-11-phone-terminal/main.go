@@ -55,6 +55,11 @@ func main() {
 	if *csp != "drydock" && *csp != "relaxed" && *csp != "off" {
 		log.Fatalf("-csp must be drydock, relaxed or off")
 	}
+	if *csp == "relaxed" {
+		if _, err := relaxedCSP(); err != nil {
+			log.Fatal(err)
+		}
+	}
 	if *csp != "drydock" {
 		log.Printf("-csp %s: FOR COMPARISON ONLY, not the policy Drydock's UI sends", *csp)
 	}
@@ -115,8 +120,10 @@ func main() {
 }
 
 // newToken is twelve characters from a 32-letter alphabet with no 0/o or
-// 1/l, in three groups: 60 bits, typeable on a phone. It is the second guard,
-// behind the preview front door's sign-in, and dies with the process.
+// 1/l, in three groups: 60 bits, typeable on a phone. It dies with the
+// process. Through the preview front door it is a second guard; to other
+// containers on the bridge, the host and sibling preview hosts it is the only
+// one (README, Security).
 func newToken() (string, error) {
 	const alphabet = "abcdefghijkmnpqrstuvwxyz23456789"
 	b := make([]byte, 12)
