@@ -469,9 +469,11 @@ Design §14 orders the phases so the riskiest unknown resolves first.
    untouched, a new app session in the environment; a copy, so the phone's session stays until
    archived, which frees its capacity place; a server restart rewrites the server's transcript from
    the cloud, erasing an unforked hand-off's part; owner's H1–H5 done, a real-container run owed).
-   Open: `11` Claude Code's terminal on a phone, xterm.js against a server-side renderer (harness
-   built; under `internal/web.CSP` xterm.js's DOM renderer is broken and its WebGL one works, and so
-   does the server renderer; the owner's phone run is owed).
+   `11` Claude Code's terminal on a phone, xterm.js against a server-side renderer (harness built,
+   owner's phone run done: usable; the server-side renderer preferred, xterm.js only with WebGL,
+   since under `internal/web.CSP` its DOM renderer is broken; type in portrait, the keyboard covers
+   the view in landscape; a live `claude` conversation at phone width owed, the harness's live mode
+   having shown signed out even after a sign-in; cause undiagnosed).
 1. **Front door** — done, and deployed for real.
 2. **Walking skeleton** — done, reboot drill included.
 3. **Credentials** — done.
