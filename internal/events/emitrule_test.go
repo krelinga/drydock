@@ -58,6 +58,8 @@ var bare = []bareAllowance{
 		"container.unclaimed: a container left alone, no row"},
 	{bareCall{"internal/secrets/store.go", "Store.noteLocked", "Emit"}, 2,
 		"secret.undeliverable and secret.deliverable: the verdict of the in-memory snapshot, no row"},
+	{bareCall{"internal/terminal/relay.go", "Manager.emit", "Emit"}, 0,
+		"terminal.opened and terminal.ended: a web terminal lives in memory only, no row"},
 	{bareCall{"internal/server/server.go", "Server.Serve", "Emit"}, 0,
 		"system.reconcile: a boot warning, no row"},
 	{bareCall{"internal/workspace/job.go", "Store.EndJob", "Append"}, 0,

@@ -106,6 +106,8 @@ var allowed = []allowance{
 	// Processes whose lifetime is not a context's.
 	{use{"internal/login/login.go", "StartProc", "context.Background"}, 0,
 		"a login process is ended by its session (kill, then the container's removal), never by a context SIGTERMing it; the session runs in the login's life.Group, so shutdown still ends it"},
+	{use{"internal/terminal/relay.go", "StartProc", "context.Background"}, 0,
+		"rule 2: a terminal's program is ended by its relay (kill, then the Launcher's Remove), never by a context SIGTERMing it; the relay runs in the terminal manager's life.Group, so shutdown still ends it"},
 	{use{"internal/supervisor/run.go", "sup.runOnce", "context.Background"}, 0,
 		"the session server's `devcontainer exec`: ended by the run that started it (its deferred cancel, after the process has exited or been let go), never by a context — shutdown must leave the server running, and a stop signals it in the container"},
 

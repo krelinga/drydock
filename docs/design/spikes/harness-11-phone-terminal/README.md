@@ -14,7 +14,9 @@ shows it in the phone's browser through two renderers, switchable with the **xte
   its WebGL renderer (`@xterm/addon-webgl` 0.19.0).
 - **server**: the approach #217 leans to. A terminal emulator in the server renders the screen, and
   the page draws the rendered rows as plain DOM text. The page has no terminal logic. The emulator
-  is a hand-written subset in `vt.go`, not a dependency, so the product's `go.mod` is unchanged. It
+  is a hand-written subset, not a dependency, so the product's `go.mod` is unchanged. Written here
+  as `vt.go`, it now lives in [`internal/terminal`](../../../../internal/terminal/screen.go) as
+  `Screen`, which this harness imports, so its cross-check runs against the emulator Drydock ships. It
   covers cursor movement, erase, SGR colour including truecolor, scroll regions, the alternate
   screen, OSC 8 links, and answers to the cursor-position, device-attribute and colour queries. It
   does not reflow on resize. Rows arrive as Server-Sent Events, read with `fetch` so the token can
@@ -195,19 +197,19 @@ status line, which carries the CSP count. Running a worktree without `web/node_m
 | `main.go` | flags, the token, the listener, and `-demo-child` |
 | `server.go` | the PTY child, both feeds, input, resize, idle and grace, the CSP |
 | `programs.go` | the program list: fakeclaude scripts for the replays, `demo`, `claude`, `bash` |
-| `vt.go`, `width.go` | the server-side emulator subset and the character-width table |
+| (`internal/terminal`'s `screen.go`, `width.go`) | the server-side emulator subset and the character-width table, moved out of this harness for Drydock's web terminal |
 | `demo.go` | the synthetic TUI |
 | `static/` | the page (`index.html`, `app.js`, `style.css`; no inline script or style) and `vendor/` |
 | `vendor.sh` | re-fetches xterm.js and the WebGL addon and checks them: each tarball against npm's pinned sha512, then every vendored file byte for byte. Prints `vendor: ok`. `--write` re-vendors after a bump |
 | `shots.mjs` | the headless phone-size check above |
 | `screenshots/` | its output, as committed with the report |
-| `server_test.go`, `vt_test.go` | `go test ./docs/design/spikes/harness-11-phone-terminal/` |
+| `server_test.go` | `go test ./docs/design/spikes/harness-11-phone-terminal/` (the emulator's own tests, `screen_test.go`, moved with it: `go test ./internal/terminal/`) |
 
 The tests cover the token being refused on every PTY route and on the websocket (with the right
 token let in as the control), PTY spawn and both streams, a line reaching the child, and a shutdown
 that kills a grandchild ignoring `SIGHUP` through the process group. They also cover the idle exit
 (and input deferring it) and the grace kill (and a viewer returning in time), both on
-`sys.FakeClock`, and the emulator against the corpus (one status block at 200 columns, a stack at
+`sys.FakeClock`, and (in `internal/terminal` now) the emulator against the corpus (one status block at 200 columns, a stack at
 48, and the login URL as a single OSC 8 target). Further tests cover the `Origin` check (other
 origins, a sibling preview host and a doubled `Origin` refused; the page's own origin let in,
 directly and through `X-Forwarded-Host`), two overlapping Starts leaving no child alive after

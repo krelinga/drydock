@@ -1,0 +1,66 @@
+// Package terminal is the web terminal's relay (per-workspace-claude design,
+// *The web terminal* and stage 1): a program on a pseudo-terminal Drydock
+// owns, rendered on the server by Screen (a VT subset), shown to the one
+// auth session that opened it as rendered frames, and typed into by that
+// session's POSTs.
+//
+// The rules it keeps, each of which fails silently when broken:
+//
+//   - **A relay belongs to the auth session that opened it.** Watch, Input,
+//     Resize and Close take the owner and answer ErrNotFound for any other —
+//     the same answer as an unknown id, so an id is no oracle. CloseOwner ends
+//     every relay a session opened, which a sign-out calls.
+//   - **Redact by default** (design §13.5). Everything typed — a login code
+//     included — arrives as bytes, is written to the PTY and zeroed; it is
+//     never logged, stored, made an event or put in an error. The rendered
+//     screen exists only in memory, only while the program runs, and is wiped
+//     when it ends; Drydock keeps no output buffer beyond the live screen and
+//     its bounded scrollback. Events carry the View alone: id, kind, state,
+//     reason, exit status and times, never a byte of the stream.
+//   - **The stream is not an event-log subscription.** A watcher reads frames
+//     from the relay itself (Watcher.Next); nothing here subscribes to
+//     internal/events, which keeps TestOnlySSESubscribes true.
+//   - **Nothing runs unwatched for ever.** A relay ends when its program
+//     exits, when its owner closes it or signs out, after Idle with nothing
+//     typed and no resize (watching is not activity: a phone left on the page
+//     must not keep a signed-in `claude` running), and when the manager's
+//     life.Group stops. Every end kills the local process, then removes what
+//     the Launcher made (Remove, under sys.Cleanup on the injected clock), and
+//     only then announces terminal.ended — so a relay reported over has
+//     nothing left running, and the next can open at once.
+//   - **Caps.** One relay per key (a Kind and its workspace: one fleet-wide
+//     sign-in under the shared layout) and MaxPerOwner per auth session. A
+//     second Open of a key its owner already holds returns that relay with
+//     ErrInProgress, which is how *Sign in* pressed again re-attaches.
+//
+// # Rules and details
+//
+// Manager.Open writes terminal.opened before it returns (the route's 202), so
+// a client that reads the stream from its request's position always sees it,
+// then the relay's goroutine — one per relay, in the manager's life.Group
+// (Start), with its launch, reader and writer as helpers in the same group —
+// starts the program through the Kind's Launcher on a PTY of the size asked
+// for. The PTY start is subproc.PTYRunner.StartPTY (StartProc), the one PTY
+// start, with the program resolved by name and no shell.
+//
+// Input is a line (its text, a 60 ms pause, then CR, as Spike 11's line box
+// sends it: Ink reads a CR in the same write as a paste, not as Enter), text
+// with no Enter, or a named key (Keys); arrows follow the program's cursor
+// key mode (DECCKM). Each write's buffer is zeroed once written. A queue that
+// the program has not drained (256 writes) refuses more (ErrBacklog) rather
+// than dropping a keystroke silently. Screen's replies to the program's
+// queries (cursor position, device attributes, colours) go through the same
+// queue.
+//
+// Watcher.Next returns the current frame and a channel closed at the next
+// change; the frame after the end carries the final View and no screen. The
+// scrollback is sent only when its version moved. Rate limiting is the
+// route's.
+//
+// Shared layout (stage 1): the one Kind is KindSignIn, fleet-wide, whose
+// Launcher (in production, internal/login's helper on the shared volume)
+// runs plain interactive `claude`; the server's OnEnd asks the identity watch
+// for a check, since only the credential file can say whether a login
+// happened. The per-workspace `session` kind (`tmux attach -t drydock` in a
+// workspace's container) is stage 2's, on the same relay.
+package terminal

@@ -1,15 +1,13 @@
-//go:build linux
-
-package main
+package terminal
 
 import "unicode"
 
-// runeWidth is a terminal cell width: 0 for marks and joiners, 2 for East
+// RuneWidth is a terminal cell width: 0 for marks and joiners, 2 for East
 // Asian wide and emoji presentation, 1 otherwise. A table of ranges, not
 // golang.org/x/text, to keep the product's go.mod untouched; close enough to
 // wcwidth for the characters Claude Code prints (box drawing and ✻ ⏺ ❯ are
 // narrow, emoji are wide).
-func runeWidth(r rune) int {
+func RuneWidth(r rune) int {
 	switch {
 	case r == 0x200d, r >= 0xfe00 && r <= 0xfe0f, r >= 0xe0100 && r <= 0xe01ef:
 		return 0

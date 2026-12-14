@@ -41,8 +41,8 @@ the server-side renderer.**
 | A4 | xterm.js DOM with `'unsafe-inline'` added to `style-src` (**comparison only**) | works, 0 violations (`demo-xterm-chromium-dom-csp-relaxed.png`) | `-csp relaxed` |
 | A5 | The two renderers agree | at 48 columns, `replay:serve` and `demo` render line for line the same in xterm.js (WebGL) and in the server renderer. That is the cross-check on the hand-written emulator | screenshots |
 | A6 | Keyboard input into xterm.js, and a line from the form | both reached the program, in both engines (a headless key event, not a phone keyboard) | `shots.mjs` prints it |
-| A7 | The login URL | **already an OSC 8 hyperlink on 2.1.289.** It is in the recorded `login-url-80col`, which #217 called unmeasured. The server renderer makes the whole URL one link, so it is tappable however it wraps | `vt_test.go` (`TestScreenCorpusLoginLink`) |
-| A8 | `replay:serve` at phone width | the recorded repaint (`ESC[6A ESC[J`) assumes the 200 columns it was recorded at. At 48 columns the block wraps to more rows, and a stale `Connected` line is left after each repaint. **This is an artefact of replaying, not a finding about Claude Code**: the real CLI knows its width. `vt_test.go` checks for one block at 200 columns and a stack at 48 | `TestScreenCorpusStatusBlock` |
+| A7 | The login URL | **already an OSC 8 hyperlink on 2.1.289.** It is in the recorded `login-url-80col`, which #217 called unmeasured. The server renderer makes the whole URL one link, so it is tappable however it wraps | `internal/terminal/screen_test.go`, formerly the harness's `vt_test.go` (`TestScreenCorpusLoginLink`) |
+| A8 | `replay:serve` at phone width | the recorded repaint (`ESC[6A ESC[J`) assumes the 200 columns it was recorded at. At 48 columns the block wraps to more rows, and a stale `Connected` line is left after each repaint. **This is an artefact of replaying, not a finding about Claude Code**: the real CLI knows its width. `internal/terminal/screen_test.go` checks for one block at 200 columns and a stack at 48 | `TestScreenCorpusStatusBlock` |
 
 What A1–A3 mean for #217 and #221: xterm.js survives Drydock's CSP only with the WebGL addon (one
 more vendored file, about 125 KB), and only where WebGL is available. A lost context falls back to
@@ -132,7 +132,7 @@ measured" means the owner did not report it.
   the Feature's `CLAUDE_CONFIG_DIR`; the harness process predates the sign-in (restart it after
   one); something else.
 - Not reported in the owner's run: R2, R3, R7, R9, R11, R12 and latency (R13).
-- If the server renderer is chosen, whether the subset in `vt.go` is enough for live `claude`'s
+- If the server renderer is chosen, whether the subset in `vt.go` (now `internal/terminal`'s `Screen`) is enough for live `claude`'s
   conversation screen, or whether a maintained emulator should replace it (#217's "chosen at build
   time"). The slight spacing mismatch the owner saw in the server view is possibly the subset's
   wide-character handling (the Limits above), not established.
