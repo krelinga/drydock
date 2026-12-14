@@ -1,0 +1,31 @@
+DRY RUN (offline): the plan. Nothing is touched; every prompt is shown.
+
+== 0  Before anything
+   auto: tools here: docker (a daemon that answers), jq, od; and this checkout's commit
+   auto: another run's containers (labelled dd-spike-11=1) running: refuse, naming the run (this run removes only its own; ./run.sh sweep --run <id> removes another's)
+   auto: build the stand-in image dd-spike-11: Debian 12, tmux, and the Feature's own install.sh (feature/src/drydock, as root, _REMOTE_USER=vscode), so claude is installed as the Feature installs it; plus this harness's drydock-session, standin-claude and broker-standin
+   auto: volumes, all labelled dd-spike-11=1: ddspike11-<run>-broker (the broker stand-in's socket directory) and one config and one workspace volume per container
+   auto: the broker stand-in ddspike11-<run>-broker: socat on /run/drydock/broker.sock answering GET-SECRETS with DDSPIKE11_CANARY (random for the run) and DDSPIKE11_QUOTED ("it's a value")
+   auto: workspace container ddspike11-<run>-o: config volume ddspike11-<run>-o-cfg at /home/vscode/.claude, workspace volume ddspike11-<run>-o-ws at /workspaces (/workspaces/ddspike11 a git repo with one commit, origin a local bare repo), the broker volume at /run/drydock; DISABLE_AUTOUPDATER and CLAUDE_ENV_FILE unset
+
+== 5.1  tmux new-session -- <argv> (design: New session step 2)
+   auto: in ddspike11-<run>-o: tmux new-session -- printf '%s|' 'a b' '$HOME' ';echo INJECTED' (remain-on-exit), and -- sleep 300 (the pane process's argv)
+   auto: the control: the same as one string, which tmux hands to sh -c
+
+== 4.1  auth status --json on synthetic credentials (fake tokens; the gate is loggedIn and orgId)
+   auto: in a throwaway config each: no file; blanked (Spike 00's tombstone); valid; access token expired; refreshTokenExpiresAt passed (access token valid); valid with no oauthAccount; valid with an oauthAccount lacking organizationUuid (Spike 02)
+
+== 6.17  The wrapper (stand-in) around a stand-in claude: choice, secrets, End
+   auto: in ddspike11-<run>-o: New session with standin-claude (DDS11_STANDIN_TRANSCRIPT=1: its first run writes <uuid>.jsonl as a first turn would; plan: crash after 3 s, then run 60 s)
+   auto: read: run 1's argv (--session-id), run 2's (--resume after the 2 s backoff), run 2's environment (the two secrets, CLAUDE_ENV_FILE unset); then End session: SIGTERM reaches the stand-in
+
+== 6.15  The crash budget at the design's scale: a claude that crashes after 80 s
+   auto: New session with standin-claude crashing after 80 s with status 1 (the design's case: a window of crashes never fits, consecutive ones do); the design's numbers: backoff 2 s doubling to 60 s, reset after 10 min, park on the fifth
+
+== 8.3  Broker outage at a start
+   auto: stop ddspike11-<run>-broker, then New session with standin-claude: the fetch fails, the wrapper ends with 69, claude never starts; then start ddspike11-<run>-broker again
+   auto: workspace container ddspike11-<run>-u: config volume ddspike11-<run>-u-cfg at /home/vscode/.claude, workspace volume ddspike11-<run>-u-ws at /workspaces (/workspaces/ddspike11 a git repo with one commit, origin a local bare repo), the broker volume at /run/drydock; DISABLE_AUTOUPDATER and CLAUDE_ENV_FILE unset
+
+== 7.4  The updater with the Feature's install (no login): first-run screen, then claude update, then a rebuild
+   auto: in a fresh container ddspike11-<run>-u: snapshot where claude is; interactive claude at its first-run screen for 120 s (signed out), snapshot again
+   auto: then claude update (timeout 10 min) as the remote user; snapshot; claude --version on PATH; then a rebuild (same volumes) and the same

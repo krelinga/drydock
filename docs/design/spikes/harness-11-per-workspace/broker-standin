@@ -1,0 +1,25 @@
+#!/bin/sh
+# broker-standin — NOT Drydock's broker. One connection of a stand-in for the
+# per-workspace socket's GET-SECRETS (design §9, §10.3), run by socat for each
+# connection:
+#
+#   socat UNIX-LISTEN:/run/drydock/broker.sock,fork,mode=0666 EXEC:broker-standin
+#
+# It answers GET-SECRETS with two fake secrets, the harness's own canaries,
+# in the wire format drydock-secrets parses (OK count=N, NAME value lines,
+# END); anything else with ERR reason=unknown_request. The values come from
+# its environment: DDSPIKE11_CANARY (a random marker the harness made for the
+# run) and DDSPIKE11_QUOTED (a value holding a space and a single quote, so
+# the client's quoting is exercised). An outage is this process's container
+# stopped: drydock-broker then finds no socket, or no answer, and exits 69.
+set -u
+IFS= read -r line || exit 0
+case $line in
+GET-SECRETS)
+	printf 'OK count=2\nDDSPIKE11_CANARY %s\nDDSPIKE11_QUOTED %s\nEND\n' \
+		"${DDSPIKE11_CANARY:?}" "${DDSPIKE11_QUOTED:?}"
+	;;
+*)
+	printf 'ERR reason=unknown_request\n'
+	;;
+esac
