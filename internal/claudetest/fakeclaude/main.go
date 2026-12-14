@@ -291,14 +291,16 @@ func (f *fake) login(argv []string) int {
 	if err := rawTerminal(); err != nil {
 		return fail("raw mode: %v", err)
 	}
-	rc, _ := f.loginPrompt(l)
+	rc, _ := f.loginPrompt(l, false)
 	return rc
 }
 
 // loginPrompt replays the recorded prompt and answers what is typed until a
 // code is accepted (0) or the terminal ends (1); what arrived after the
-// accepted code is returned.
-func (f *fake) loginPrompt(l *claudetest.Login) (int, []byte) {
+// accepted code is returned. interactive is plain claude's, where the
+// operator may type the next line before the success has been read; `auth
+// login` exits on its verdict, so anything after its code is a violation.
+func (f *fake) loginPrompt(l *claudetest.Login, interactive bool) (int, []byte) {
 	// Two recordings, at 80 and 1000 columns; the nearer one is replayed.
 	// They differ only in the per-run PKCE values, because 2.1.289 writes
 	// the URL unbroken at every width.
@@ -356,7 +358,7 @@ func (f *fake) loginPrompt(l *claudetest.Login) (int, []byte) {
 			time.Sleep(l.VerdictDelay.D())
 			if l.AcceptSHA256 != "" && h == l.AcceptSHA256 {
 				f.log(claudetest.Event{Kind: claudetest.EventSubmission, SHA256: h, Len: len(sub), Verdict: "accepted"})
-				if len(pending) > 0 && !f.s.Interactive {
+				if len(pending) > 0 && !interactive {
 					f.violation("%d bytes arrived after the accepted code", len(pending))
 				}
 				f.replay(os.Stdout, success)
@@ -380,8 +382,18 @@ func (f *fake) loginPrompt(l *claudetest.Login) (int, []byte) {
 
 // The interactive first run's own screens are not in the corpus, so these
 // are fakeclaude's, marked as such on the screen: a style choice answered by
-// Enter, then the recorded login, then a prompt that `/exit` ends with 0.
+// Enter; a login-method choice — Enter for the Claude account, which is the
+// recorded login, or ↓ then Enter (or 2) for an Anthropic Console account,
+// which writes no claude.ai login and goes straight to the prompt; then a
+// prompt that `/exit` ends with 0.
+//
+// What it leaves out, unmeasured (per-workspace-claude design, Spike 11
+// item 4): the real first run's exact screens and their order, its other
+// onboarding screens, and the folder-trust prompt, which a real run may ask
+// for its working folder. A test that needs one of those is testing a belief
+// no recording backs.
 const (
+	synthMethod = "\r\n\x1b[1m[fakeclaude: synthetic first run]\x1b[0m\r\nSelect login method:\r\n\x1b[36m❯ 1. Claude account with subscription\x1b[0m\r\n  2. Anthropic Console account\r\n"
 	synthStyle  = "\x1b[1m[fakeclaude: synthetic first run]\x1b[0m\r\nChoose the text style that looks best with your terminal\r\n\x1b[36m❯ 1. Dark mode\x1b[0m\r\n  2. Light mode\r\nPress Enter to continue\r\n"
 	synthPrompt = "\r\n\x1b[1m[fakeclaude: synthetic prompt]\x1b[0m Type /exit to leave.\r\n> "
 )
@@ -405,10 +417,26 @@ func (f *fake) interactive() int {
 	} else if len(rest) > 0 {
 		f.violation("%d bytes arrived after the style's Enter", len(rest))
 	}
-	f.log(claudetest.Event{Kind: claudetest.EventInteractive, What: "login"})
-	rc, pending := f.loginPrompt(f.s.Login)
-	if rc != 0 {
-		return rc
+	f.log(claudetest.Event{Kind: claudetest.EventInteractive, What: "method"})
+	os.Stdout.WriteString(synthMethod)
+	choice, pending, ok := readLine(nil)
+	if !ok {
+		return 1
+	}
+	if bytes.Contains(choice, []byte("\x1b[B")) || bytes.Contains(choice, []byte("\x1bOB")) || string(choice) == "2" {
+		// The Console: no claude.ai login is written (S6).
+		f.log(claudetest.Event{Kind: claudetest.EventInteractive, What: "console"})
+		os.Stdout.WriteString("\r\n[fakeclaude: synthetic] Signed in with an API key; no Claude account login was written.")
+	} else {
+		if len(pending) > 0 {
+			f.violation("%d bytes arrived after the method's Enter", len(pending))
+		}
+		f.log(claudetest.Event{Kind: claudetest.EventInteractive, What: "login"})
+		var rc int
+		rc, pending = f.loginPrompt(f.s.Login, true)
+		if rc != 0 {
+			return rc
+		}
 	}
 	f.log(claudetest.Event{Kind: claudetest.EventInteractive, What: "prompt"})
 	for {

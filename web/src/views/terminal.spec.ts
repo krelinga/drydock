@@ -4,7 +4,9 @@
 // the sign-in ends — against the mock backend's synthetic terminal.
 
 import { describe, expect, it } from 'vitest'
-import { identityView, openMockTerminal } from '../mocks/backend'
+import {
+  dropMockTerminalStreams, failMockTerminal, finishIdentityCheck, identityView, openMockTerminal,
+} from '../mocks/backend'
 import { fit, KEY_ROW, safeHref, SseReader } from '../lib/terminal'
 import { freshBackend, mountApp, settle, useMockApi } from '../test/setup'
 import { FakeEventSource } from '../test/fakeEventSource'
@@ -111,6 +113,82 @@ describe('Sign in, end to end against the mock', () => {
     await until('the refusal', () => wrapper.find('[data-test="terminal-gone"]').text().includes('another device'))
     expect(wrapper.find('[data-test="terminal-row"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="terminal-line"]').exists()).toBe(false)
+  })
+})
+
+describe('how a sign-in ends', () => {
+  const S6 = '[data-test="signin-not-claude"]'
+  const CHECKING = '[data-test="signin-checking"]'
+
+  it("a failed start says Drydock's own sentence, and no verdict on a sign-in that never ran", async () => {
+    const b = freshBackend({ signedIn: true, identity: identityView('absent') })
+    const t = openMockTerminal(b)
+    const { wrapper } = await mountApp(`/terminal/${t.id}`)
+    FakeEventSource.latest().open().pipe(b)
+    await until('the first frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
+    failMockTerminal(b, 'The login could not start: the shared Claude volume holds files that belong to uid 1001.')
+    await until('the end', () => wrapper.find('[data-test="terminal-ended"]').exists())
+    for (let i = 0; i < 5; i++) await settle()
+    expect(wrapper.find('[data-test="terminal-ended"]').text()).toContain('belong to uid 1001')
+    expect(wrapper.find(S6).exists()).toBe(false)
+    expect(wrapper.find(CHECKING).exists()).toBe(false)
+    expect(wrapper.find('[data-test="signin-ok"]').exists()).toBe(false)
+  })
+
+  it('End says it was closed, and no verdict', async () => {
+    const b = freshBackend({ signedIn: true, identity: identityView('absent') })
+    const t = openMockTerminal(b)
+    const { wrapper } = await mountApp(`/terminal/${t.id}`)
+    FakeEventSource.latest().open().pipe(b)
+    await until('the first frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
+    await wrapper.findAll('button').find((x) => x.text() === 'End')!.trigger('click')
+    await until('the end', () => wrapper.find('[data-test="terminal-ended"]').exists())
+    for (let i = 0; i < 5; i++) await settle()
+    expect(wrapper.find('[data-test="terminal-ended"]').text()).toContain('closed')
+    expect(wrapper.find(S6).exists()).toBe(false)
+    expect(wrapper.find(CHECKING).exists()).toBe(false)
+  })
+
+  it("a check that fails after an /exit says the check failed, never a stale verdict", async () => {
+    const b = freshBackend({ signedIn: true, identity: identityView('absent'), identityCheckMode: 'manual' })
+    const t = openMockTerminal(b)
+    const { wrapper } = await mountApp(`/terminal/${t.id}`)
+    FakeEventSource.latest().open().pipe(b)
+    await until('the first frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
+    await wrapper.find('[data-test="key-enter"]').trigger('click')
+    await until('the link', () => wrapper.find('[data-test="terminal-link"]').exists())
+    const field = wrapper.find('[data-test="terminal-line"]')
+    await field.setValue('console')
+    await wrapper.find('[data-test="terminal-send"]').trigger('click')
+    await until('the prompt', () => wrapper.find('[data-test="terminal-screen"]').text().includes('Type /exit'))
+    await field.setValue('/exit')
+    await wrapper.find('[data-test="terminal-send"]').trigger('click')
+    await until('checking', () => wrapper.find(CHECKING).exists())
+    finishIdentityCheck(b, 'fail')
+    await until('the failure', () => wrapper.find('[data-test="signin-check-failed"]').exists())
+    expect(wrapper.find(S6).exists()).toBe(false)
+    expect(wrapper.find('[data-test="signin-ok"]').exists()).toBe(false)
+  })
+})
+
+describe('the stream drops', () => {
+  it('a stream that ends with no last frame is opened again, saying so meanwhile', async () => {
+    const b = freshBackend({ signedIn: true })
+    const t = openMockTerminal(b)
+    const { wrapper } = await mountApp(`/terminal/${t.id}`)
+    FakeEventSource.latest().open().pipe(b)
+    await until('the first frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
+    const screens = () => b.log.filter((r) => r.method === 'GET' && r.url.endsWith(`/api/terminals/${t.id}/screen`)).length
+    expect(screens()).toBe(1)
+    dropMockTerminalStreams(b)
+    await until('reconnecting', () => wrapper.find('[data-test="terminal-reconnecting"]').exists())
+    // The first retry is a second away.
+    await new Promise((r) => setTimeout(r, 1200))
+    await until('the second stream', () => screens() === 2)
+    await until('reconnected', () => !wrapper.find('[data-test="terminal-reconnecting"]').exists())
+    // The new stream is live: a key changes the screen.
+    await wrapper.find('[data-test="key-enter"]').trigger('click')
+    await until('the link', () => wrapper.find('[data-test="terminal-link"]').exists())
   })
 })
 

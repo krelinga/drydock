@@ -46,19 +46,31 @@ const ended = computed(() => view.value?.state === 'ended')
 const running = computed(() => view.value?.state === 'running')
 const otherDevices = computed(() => terminals.open.find((t) => t.terminal_id === id.value && !t.mine) ?? null)
 
-// After a sign-in ends, the identity watch checks the volume (S6). The
-// verdict is the reducer's identity, once it was checked after the end.
+// After a sign-in whose Claude Code exited by itself (an `/exit`), the
+// identity watch checks the volume (S6), and the verdict is the reducer's
+// identity once a check after the end has answered. Any other end — a
+// failed start, End, an idle close — says its own sentence and nothing
+// more: a verdict there would bury the real cause.
 const identity = computed(() => stream.entities.identity)
-const checkedAfterEnd = computed(() => {
+const exited = computed(() => view.value?.state === 'ended' && view.value.reason === 'exited')
+const after = (at: string | null | undefined) => {
   const end = view.value?.ended_at
-  const at = identity.value?.lastCheckedAt
   return end != null && at != null && Date.parse(at) >= Date.parse(end)
-})
+}
+// A check that failed is no verdict on the sign-in: its own sentence.
+const checkFailed = computed(() => (identity.value?.checkError && after(identity.value.checkError.at) ? identity.value.checkError : null))
+const checkedAfterEnd = computed(() => checkFailed.value === null && after(identity.value?.lastCheckedAt))
 const signedIn = computed(() => ['ok', 'expiring', 'expired'].includes(identity.value?.state ?? ''))
 
 let abort: AbortController | null = null
 let retry: ReturnType<typeof setTimeout> | null = null
 let stopped = false
+// Re-attach backoff: 1 s, doubling to 15 s, reset by a frame.
+const RETRY_MIN = 1000
+const RETRY_MAX = 15000
+let backoff = RETRY_MIN
+// Shown while the stream is down and being opened again.
+const reconnecting = ref(false)
 
 async function attach(): Promise<void> {
   abort?.abort()
@@ -96,10 +108,15 @@ async function attach(): Promise<void> {
 
 function scheduleRetry(): void {
   if (retry !== null) clearTimeout(retry)
-  retry = setTimeout(() => { retry = null; void attach() }, 1000)
+  reconnecting.value = true
+  const wait = backoff
+  backoff = Math.min(backoff * 2, RETRY_MAX)
+  retry = setTimeout(() => { retry = null; void attach() }, wait)
 }
 
 function apply(f: TerminalFrame): void {
+  reconnecting.value = false
+  backoff = RETRY_MIN
   const first = frame.value === null || frame.value.screen === null
   frame.value = f
   if (f.screen?.sb !== undefined) scrollback.value = f.screen.sb
@@ -202,8 +219,12 @@ function isCursor(i: number): boolean {
         Starting Claude Code… The first time, Drydock builds the image it runs in, which can take a few minutes.
       </p>
       <p v-else-if="running" class="note">
-        Choose a text style, sign in with your <b>Claude account</b>, then type <span class="mono">/exit</span>.
-        Type in portrait: in landscape the keyboard covers the screen.
+        Choose a text style, choose your <b>Claude account</b> to sign in with (not an Anthropic Console
+        API key), and answer anything else Claude Code asks, such as whether to trust its folder. Then
+        type <span class="mono">/exit</span>. Type in portrait: in landscape the keyboard covers the screen.
+      </p>
+      <p v-if="reconnecting && !ended" class="state" role="status" data-test="terminal-reconnecting">
+        <span class="spinner" aria-hidden="true" /> Reconnecting… The terminal is still running.
       </p>
 
       <div ref="screenEl" class="screen" role="log" aria-live="off" aria-label="Terminal" data-test="terminal-screen">
@@ -226,8 +247,12 @@ function isCursor(i: number): boolean {
         <div class="msg" role="status" data-test="terminal-ended">
           <span>{{ view.message }}</span>
         </div>
-        <template v-if="view.kind === 'signin'">
-          <p v-if="!checkedAfterEnd" class="state" role="status" data-test="signin-checking">
+        <template v-if="view.kind === 'signin' && exited">
+          <div v-if="checkFailed" class="msg warn" role="status" data-test="signin-check-failed">
+            <span class="glyph" aria-hidden="true">!</span>
+            <span>Drydock could not check the sign-in: {{ checkFailed.message }} Press Check now in Settings.</span>
+          </div>
+          <p v-else-if="!checkedAfterEnd" class="state" role="status" data-test="signin-checking">
             <span class="spinner" aria-hidden="true" /> Checking the sign-in…
           </p>
           <p v-else-if="signedIn" class="msg ok" role="status" data-test="signin-ok">

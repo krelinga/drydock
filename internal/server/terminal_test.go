@@ -262,6 +262,10 @@ func TestSignInTerminalEndToEnd(t *testing.T) {
 	if code, _ := g.call(t, req{method: "POST", path: "/api/terminals/" + id + "/input?key=enter"}); code != http.StatusNoContent {
 		t.Fatalf("Enter = %d", code)
 	}
+	s.until(t, "the login-method choice", func(f terminal.Frame) bool { return strings.Contains(frameText(f), "Select login method") })
+	if code, _ := g.call(t, req{method: "POST", path: "/api/terminals/" + id + "/input?key=enter"}); code != http.StatusNoContent {
+		t.Fatalf("Enter = %d", code)
+	}
 	f := s.until(t, "the authorize link", func(f terminal.Frame) bool {
 		for _, h := range hrefs(f) {
 			if strings.HasPrefix(h, "https://claude.com/cai/oauth/authorize?") {

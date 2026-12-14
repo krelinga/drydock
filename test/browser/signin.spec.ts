@@ -19,6 +19,26 @@ import path from 'node:path'
 import { filesUnder, UI } from './harness'
 import { expect, test } from './fixtures'
 
+// First in the file, so no login has been made yet: the Console choice
+// leaves none, and the page says so in S6's sentence (the stand-in docker
+// serves a credential only after fakeclaude accepted a code).
+test('a Console login leaves no Claude account login, and the page says so', async ({ signedIn: page }) => {
+  await page.goto(`${UI}/settings#claude`)
+  await page.locator('[data-test="claude-identity"]').getByRole('button', { name: 'Sign in to Claude' }).click()
+  const screen = page.locator('[data-test="terminal-screen"]')
+  await expect(screen).toContainText('Choose the text style', { timeout: 30_000 })
+  await page.locator('[data-test="key-enter"]').click()
+  await expect(screen).toContainText('Select login method')
+  await page.locator('[data-test="key-down"]').click()
+  await page.locator('[data-test="key-enter"]').click()
+  await expect(screen).toContainText('synthetic prompt', { timeout: 30_000 })
+  const line = page.locator('[data-test="terminal-line"]')
+  await line.fill('/exit')
+  await line.press('Enter')
+  await expect(page.locator('[data-test="signin-not-claude"]')).toContainText('Anthropic Console API key', { timeout: 30_000 })
+  await expect(page.locator('[data-test="signin-ok"]')).toHaveCount(0)
+})
+
 test('Sign in runs Claude Code in the web terminal, survives a reload, and the code reaches the PTY and nothing else', async ({ signedIn: page, stack }) => {
   // Every CSP violation the page raises, across navigations.
   await page.addInitScript(() => {
@@ -37,6 +57,8 @@ test('Sign in runs Claude Code in the web terminal, survives a reload, and the c
   await expect(page).toHaveURL(/\/terminal\/[0-9a-f]{24}$/, { timeout: 30_000 })
   const screen = page.locator('[data-test="terminal-screen"]')
   await expect(screen).toContainText('Choose the text style', { timeout: 30_000 })
+  await page.locator('[data-test="key-enter"]').click()
+  await expect(screen).toContainText('Select login method')
   await page.locator('[data-test="key-enter"]').click()
 
   const link = page.locator('[data-test="terminal-link"]').first()
@@ -92,6 +114,8 @@ test('Sign in runs Claude Code in the web terminal, survives a reload, and the c
   const [code, state] = stack.loginCode.split('#') as [string, string]
   const written = filesUnder(stack.root)
   expect(written.some((f) => f.endsWith('drydock.db'))).toBe(true) // control: the sweep sees the store
+  // Control: the storage read sees what is there (vue-router keeps history.state).
+  expect(await page.evaluate(() => JSON.stringify(history.state))).toContain('current')
   for (const part of [stack.loginCode, code, state]) {
     for (const f of written) {
       expect(readFileSync(f).includes(part), `${f} holds the code`).toBe(false)
@@ -101,5 +125,10 @@ test('Sign in runs Claude Code in the web terminal, survives a reload, and the c
     expect(await page.content()).not.toContain(part)
     const values = await page.locator('input, textarea').evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value))
     expect(values.join('\n')).not.toContain(part)
+    // Nothing the page keeps across loads holds it either.
+    const kept = await page.evaluate(() => JSON.stringify([
+      Object.entries(localStorage), Object.entries(sessionStorage), history.state,
+    ]))
+    expect(kept).not.toContain(part)
   }
 })

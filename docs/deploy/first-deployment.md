@@ -1104,15 +1104,16 @@ account.
   network and can take a few minutes. Hold the phone upright: in landscape the keyboard covers the
   screen.
 - [ ] Answer Claude Code's first-run screens as a terminal would: the text style (the key row's
-  arrows and **⏎**), then the sign-in. Choose your **Claude account** (the subscription), not an
-  Anthropic Console API key: Remote Control cannot use a key. Tap the sign-in link the screen shows,
+  arrows and **⏎**), then the login method. Choose your **Claude account** (the subscription), not
+  an Anthropic Console API key: Remote Control cannot use a key. If it asks anything else, such as
+  whether to trust its folder, answer yes. Tap the sign-in link the screen shows,
   sign in, and paste the code Claude shows into the line box, then **Send ⏎**. You can leave the page
   meanwhile: Settings offers **View** to come back to the same terminal, and another device sees
   only **End**.
 - [ ] When Claude Code is at its prompt, type `/exit` and **Send ⏎**. The page says *Checking the
   sign-in…*, then *Signed in. Every workspace uses this login.*, and Settings names the account. If
   it says *The sign-in ended without a Claude account login…*, the sign-in chose something
-  Remote Control cannot use: **Sign in again**. A terminal left with nothing typed for 15 minutes
+  Remote Control cannot use: **Back to Settings**, then **Sign in to Claude** again. A terminal left with nothing typed for 15 minutes
   closes by itself.
 - [ ] **Nothing warns about the login.** No banner, no dot on any card, and Settings says
   *Signed in as …* with **Login expires** about a month out — the login's own end, as Claude Code

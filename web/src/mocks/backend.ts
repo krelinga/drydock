@@ -199,6 +199,8 @@ export interface MockBackend {
   terminalInputs: Array<{ query: string; body: string }>
   /** What each open screen stream is sent, as frames change. */
   terminalStreams: Set<(frame: unknown) => void>
+  /** Ends every open screen stream with no last frame: a phone that slept. */
+  terminalDrops: Set<() => void>
 
   /** The login handshake internal/login.Manager holds (design §7.2); null when none. */
   login: LoginView | null
@@ -584,6 +586,7 @@ function newBackendBare(now: number, overrides: Partial<MockBackend>): MockBacke
     terminal: null,
     terminalInputs: [],
     terminalStreams: new Set(),
+    terminalDrops: new Set(),
     login: null,
     loginAccepts: 'mockcode123#mockstate',
     loginBodies: [],
@@ -886,6 +889,22 @@ export function endMockTerminal(b: MockBackend, reason: string, exit: number | n
   const running = b.identityCheck !== null
   startIdentityCheck(b, true)
   if (!running && b.identityCheckMode === 'auto') scheduleIdentityCheck(b)
+}
+
+/** Every open screen stream ends with no last frame, as a sleeping phone's does. */
+export function dropMockTerminalStreams(b: MockBackend): void {
+  for (const d of [...b.terminalDrops]) d()
+}
+
+/** The sign-in's program could not start: it ends failed, with Drydock's sentence. */
+export function failMockTerminal(b: MockBackend, message: string): void {
+  const t = b.terminal
+  if (t === null) return
+  b.terminal = null
+  const view = terminalView(t, { reason: 'failed', exit: null, message })
+  for (const f of b.terminalStreams) f({ terminal: view, screen: null })
+  b.terminalStreams.clear()
+  emit(b, 'terminal.ended', { level: 'warn', message, data: { terminal: view } })
 }
 
 function pushTerminal(b: MockBackend): void {
@@ -2296,6 +2315,12 @@ export function handlersFor(b: MockBackend): HttpHandler[] {
             }
           }
           b.terminalStreams.add(send)
+          const drop = () => {
+            b.terminalStreams.delete(send!)
+            b.terminalDrops.delete(drop)
+            ctl.close()
+          }
+          b.terminalDrops.add(drop)
           send(terminalFrame(t))
         },
         cancel() { if (send !== null) b.terminalStreams.delete(send) },

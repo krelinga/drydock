@@ -118,8 +118,11 @@ type Script struct {
 	// Interactive scripts plain `claude` with no arguments, the web
 	// terminal's *Sign in* (per-workspace-claude design, S1). Its first-run
 	// screens are SYNTHETIC — the corpus records no interactive first run —
-	// and say so on the screen; only its login is the recording, answered
-	// by Login. See EventInteractive.
+	// and say so on the screen: a style choice, a login-method choice (the
+	// Claude account goes to the recorded login, answered by Login; the
+	// Console writes nothing), then a prompt `/exit` ends. It leaves out
+	// the folder-trust prompt and any other onboarding screen, unmeasured
+	// (Spike 11 item 4). See EventInteractive.
 	Interactive   bool        `json:"interactive,omitempty"`
 	AuthStatus    *AuthStatus `json:"auth_status,omitempty"`
 	RemoteControl []Step      `json:"remote_control,omitempty"`
@@ -276,6 +279,6 @@ const (
 	EventViolation  = "violation"
 	EventExit       = "exit"
 	// EventInteractive marks plain claude's synthetic first run reaching a
-	// screen: What is style, login, prompt or exit.
+	// screen: What is style, method, login, console, prompt or exit.
 	EventInteractive = "interactive"
 )

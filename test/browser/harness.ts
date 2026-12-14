@@ -294,11 +294,12 @@ case " $* " in
 	[ "$rc" = 0 ] && : >"$S/loggedin"
 	exit "$rc" ;;
 *" --tty "*)
-	# Sign in, the web terminal's: plain claude, the same way. Its /exit
-	# after an accepted code is 0.
+	# Sign in, the web terminal's: plain claude, the same way. It exits 0 on
+	# /exit whichever login was chosen, so the login is marked only once
+	# fakeclaude has accepted a code — the Console choice writes none (S6).
 	'${claude}'
 	rc=$?
-	[ "$rc" = 0 ] && : >"$S/loggedin"
+	grep -q '"verdict":"accepted"' '${this.root}/fakeclaude-state/events.jsonl' 2>/dev/null && : >"$S/loggedin"
 	exit "$rc" ;;
 *" DRYDOCK_UID="*) exit 0 ;;
 *".credentials.json"*) [ -e "$S/loggedin" ] && exec cat '${fx}/credentials/ok.json'; exit 3 ;;
