@@ -222,6 +222,22 @@ func (d DockerLauncher) helper(id string) ephemeral.Helper {
 // create. The relay calls Remove under a bound of its own as well.
 const removeTimeout = 15 * time.Second
 
+// removeAfterSettle is what Remove still owes after its settle: one more
+// docker ps and a docker rm.
+const removeAfterSettle = 5 * time.Second
+
+// These do not compile when the longest settle Remove allows would leave a
+// removal no time for what follows it — under its own bound, or under the
+// relay's bound on every Launcher's Remove — so a configured settle could
+// make every killed-CLI removal give up before its rm; nor when the default
+// is over the cap. A negative constant does not convert to uint64, as
+// internal/server's jobFits.
+const (
+	settleFitsTheRemoval = uint64(removeTimeout - (MaxRemoveSettle + removeAfterSettle))
+	settleFitsTheRelay   = uint64(terminal.RemoveTimeout - (MaxRemoveSettle + removeAfterSettle))
+	defaultSettleFits    = uint64(MaxRemoveSettle - DefaultRemoveSettle)
+)
+
 // DefaultRemoveSettle is how long Remove keeps looking for the container of
 // a killed `docker run` that is not listed yet. A `docker run` killed during
 // its create leaves the create to finish without it, and the container is

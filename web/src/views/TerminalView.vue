@@ -164,9 +164,13 @@ onMounted(() => {
   window.addEventListener('resize', onResize)
   unregister = stream.addRefetcher({
     refetch: () => terminals.load(),
+    // `when` is the stream store's question "is this refetch owed?", asked of
+    // every event; it is used here also to keep one thing off the event
+    // stream — a side effect a predicate does not usually have, deliberately
+    // and alone: the terminal.ended for this terminal, for the one case the
+    // screen stream cannot tell, that it ended while the stream was down (no
+    // last frame reached the page). The answer it returns is unchanged.
     when: (ev) => {
-      // Kept for the one case the screen stream cannot tell: this terminal
-      // ended while the stream was down (no last frame reached the page).
       if (ev.kind === 'terminal.ended') {
         const t = (ev.data ?? {}).terminal as TerminalView | undefined
         if (t !== undefined && t !== null && t.terminal_id === id.value) heardEnd.value = t

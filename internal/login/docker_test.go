@@ -323,3 +323,28 @@ func TestRemoveSettleIsCapped(t *testing.T) {
 		t.Fatal("Remove waited past MaxRemoveSettle")
 	}
 }
+
+// TestSentence: a LaunchError says the operator's sentence — Message when
+// set, else its problem's — and never its Detail, which is the log's.
+func TestSentence(t *testing.T) {
+	const detail = "docker: exit 125: some subprocess output"
+	for _, c := range []struct {
+		e    login.LaunchError
+		want string
+	}{
+		{login.LaunchError{Problem: login.ProblemDocker, Detail: detail}, "The sign-in could not start: Docker did not answer."},
+		{login.LaunchError{Problem: login.ProblemVolume, Detail: detail}, "The sign-in could not start: Drydock could not create or check the shared Claude volume."},
+		{login.LaunchError{Problem: login.ProblemImage, Detail: detail}, "The sign-in could not start: the image Claude Code runs in could not be built. Its first build needs the network."},
+		{login.LaunchError{Problem: login.ProblemStart, Detail: detail}, "The sign-in container did not start."},
+		{login.LaunchError{Problem: login.ProblemVolumeOwner, Detail: detail, Message: "names both uids"}, "names both uids"},
+		{login.LaunchError{Problem: "unknown", Detail: detail}, "The sign-in could not start."},
+	} {
+		if got := c.e.Sentence(); got != c.want || strings.Contains(got, detail) {
+			t.Errorf("%s: %q; want %q", c.e.Problem, got, c.want)
+		}
+		// Control: the log's string carries the detail the sentence leaves out.
+		if !strings.Contains(c.e.Error(), detail) {
+			t.Errorf("%s: Error() lost the detail", c.e.Problem)
+		}
+	}
+}

@@ -34,7 +34,14 @@
 // names both uids, so the terminal page shows the operator what to fix.
 package login
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/krelinga/drydock/internal/terminal"
+)
+
+// A LaunchError says the operator's sentence to the relay.
+var _ terminal.Sentencer = (*LaunchError)(nil)
 
 // Problem names why a sign-in could not start, for the sentence the operator
 // reads.

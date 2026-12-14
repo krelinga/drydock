@@ -143,9 +143,9 @@ event id. Unknown is *"—"*, never 0; stale says so; memory only for `running`.
   banner drops its link, so its button is the one *Sign in to Claude*. `views/TerminalView.vue`
   (`/terminal/:id`, lazy) draws the server's frames (`lib/terminal.ts`: the SSE reader, the
   http(s)-only link rule, the fit), sends a line or text as a raw body and a key by name, and
-  re-attaches when its stream drops. Frames are never entities. The code-paste handshake's
-  reducer field, store actions and `lib/login.ts` remain until the server's routes go (S7); the
-  mock still plays them.
+  re-attaches when its stream drops (a new id starts clean; one that ended while the stream was
+  down shows its `terminal.ended`, kept off the event stream, or says it ended unseen). Frames
+  are never entities. The code-paste handshake it replaced is gone, reducer field and all (S7).
 
 ## Ports: `src/components/PortsPanel.vue`, `src/stores/ports.ts`
 
