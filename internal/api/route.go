@@ -451,7 +451,7 @@ var Table = []Route{
 		Name: "secrets.grants.put", Doc: "PUT /api/secrets/:name/grants",
 	},
 
-	// ---- Claude identity and the login handshake (design §7.2, §7.3) ----
+	// ---- Claude identity (design §7.3); signing in is the web terminal's --
 	{
 		Method: "GET", Pattern: "/api/auth/claude", Mux: MuxAPI,
 		Auth: AuthRequired, Scope: auth.ScopeRead,
@@ -464,26 +464,6 @@ var Table = []Route{
 		// made in a workspace's terminal. Joins a check already running.
 		Auth: AuthRequired, Mutating: true, Scope: auth.ScopeLifecycle,
 		Name: "claude.identity.check", Doc: "POST /api/auth/claude/check",
-	},
-	{
-		Method: "POST", Pattern: "/api/auth/claude/login", Mux: MuxAPI,
-		Auth: AuthRequired, Mutating: true, Scope: auth.ScopeLifecycle,
-		Name: "claude.login.begin", Doc: "POST /api/auth/claude/login",
-	},
-	{
-		Method: "POST", Pattern: "/api/auth/claude/login/{lid}/code", Mux: MuxAPI,
-		// Carries the one-time login code. Redact-by-default applies to
-		// this request's body everywhere it could be written down: the
-		// event log, an error string, a panic dump (Spike 01, §13.5).
-		Auth: AuthRequired, Mutating: true, Scope: auth.ScopeLifecycle,
-		Name: "claude.login.code", Doc: "POST /api/auth/claude/login/:lid/code",
-	},
-	{
-		Method: "DELETE", Pattern: "/api/auth/claude/login/{lid}", Mux: MuxAPI,
-		// §7.2's cancel: a wedged or abandoned login must never need a
-		// restart of Drydock. Kills the process and removes the container.
-		Auth: AuthRequired, Mutating: true, Scope: auth.ScopeLifecycle,
-		Name: "claude.login.cancel", Doc: "DELETE /api/auth/claude/login/:lid",
 	},
 
 	// ---- the web terminal (per-workspace-claude design, stage 1) -------

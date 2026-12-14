@@ -519,7 +519,7 @@ It is the largest single addition to E1 after the test stack, and it is what mak
 
 ### 10.3  E3: the Claude login and ports
 
-The login handshake (frontend §6.2): `POST /api/auth/claude/login`, show the authorize URL (`env.openExternal` to open it), and take the code in `showInputBox({ password: true })`. A login code is a credential, so it is never shown back and never logged, and it is a canary in the sweep. Ports: list, enable, disable, open. Opening a preview goes through the browser's own preview handshake (`/preview/authorize`), which needs the *browser's* session. The extension's cookie never reaches a browser.
+~~The login handshake (frontend §6.2)~~ — retired: *Sign in* is the web UI's terminal now (per-workspace-claude design, stage 1), and its routes are session-scoped, which no token reaches; the extension's sign-in is to open that page (`env.openExternal`), to be designed when E3 is. Ports: list, enable, disable, open. Opening a preview goes through the browser's own preview handshake (`/preview/authorize`), which needs the *browser's* session. The extension's cookie never reaches a browser.
 
 No new credential: the operator's token needs `lifecycle` (the login and ports are in it).
 

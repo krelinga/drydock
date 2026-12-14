@@ -138,9 +138,6 @@ const (
 	// internal/identity: a check someone asked for found nothing to
 	// announce. data: {identity}. read.
 	KindAuthIdentityChecked Kind = "auth.identity_checked"
-	// internal/login: the login handshake's every phase change. data:
-	// {login}, which holds no code. read.
-	KindAuthLogin Kind = "auth.login"
 
 	// internal/terminal: a web terminal was opened, the audit record the
 	// per-workspace-claude design asks for. data: {terminal}: its id, kind,
@@ -205,7 +202,6 @@ var Scopes = map[Kind]Scope{
 	KindAuthIdentity:            ScopeRead,
 	KindAuthIdentityCheckFailed: ScopeRead,
 	KindAuthIdentityChecked:     ScopeRead,
-	KindAuthLogin:               ScopeRead,
 
 	KindTerminalOpened: ScopeSession,
 	KindTerminalEnded:  ScopeSession,

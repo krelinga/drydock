@@ -46,6 +46,15 @@ func (f *fakeSignIn) Launch(_ context.Context, id, ws string, cols, rows int) (*
 
 func (f *fakeSignIn) Remove(context.Context, string, bool) error { f.removed.Add(1); return nil }
 
+// okSource is a volume with a live login on it, for the check a sign-in's
+// end asks for.
+type okSource struct{ creds []byte }
+
+func (o okSource) Credentials(context.Context) ([]byte, error) { return o.creds, nil }
+func (o okSource) AuthStatus(context.Context) ([]byte, error) {
+	return []byte(`{"loggedIn":true,"authMethod":"claude.ai","email":"op@example.invalid","orgId":"org"}`), nil
+}
+
 type termRig struct {
 	r       *running
 	dir     string

@@ -19,12 +19,17 @@ import path from 'node:path'
 import { filesUnder, UI } from './harness'
 import { expect, test } from './fixtures'
 
-// First in the file, so no login has been made yet: the Console choice
-// leaves none, and the page says so in S6's sentence (the stand-in docker
-// serves a credential only after fakeclaude accepted a code).
-test('a Console login leaves no Claude account login, and the page says so', async ({ signedIn: page }) => {
+// The Console choice leaves no login, and the page says so in S6's sentence.
+// The stand-in docker serves a credential only once a sign-in has had a code
+// accepted, so the login a test before this one made is taken off first: the
+// test holds whatever order it runs in.
+test('a Console login leaves no Claude account login, and the page says so', async ({ signedIn: page, stack }) => {
+  stack.forgetLogin()
   await page.goto(`${UI}/settings#claude`)
-  await page.locator('[data-test="claude-identity"]').getByRole('button', { name: 'Sign in to Claude' }).click()
+  const section = page.locator('[data-test="claude-identity"]')
+  // Whatever a test before left stored, the button is there: Sign in to
+  // Claude when no login is stored, Sign in again beside one.
+  await section.getByRole('button', { name: /^Sign in (to Claude|again)$/ }).click()
   const screen = page.locator('[data-test="terminal-screen"]')
   await expect(screen).toContainText('Choose the text style', { timeout: 30_000 })
   await page.locator('[data-test="key-enter"]').click()

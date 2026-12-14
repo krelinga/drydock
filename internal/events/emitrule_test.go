@@ -46,8 +46,6 @@ var bare = []bareAllowance{
 		"auth.identity_checked answers a Trigger with the stored view and describes no change; the verdict's own row change, when there is one, is auth.identity, in store's Commit"},
 	{bareCall{"internal/identity/watch.go", "Watch.failed", "Append"}, 0,
 		"the fallback when last_checked_at cannot be written in failed's Commit: the event alone, describing no row change, because a Trigger is owed an answer"},
-	{bareCall{"internal/login/login.go", "Manager.emit", "Emit"}, 0,
-		"auth.login: the handshake's phases are held in memory, never a row"},
 	{bareCall{"internal/provision/lifecycle.go", "Provisioner.SweepHelpers", "Emit"}, 0,
 		"container.helpers_swept: Docker containers removed, no row"},
 	{bareCall{"internal/provision/lifecycle.go", "Provisioner.emit", "Emit"}, 0,

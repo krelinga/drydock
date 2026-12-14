@@ -123,6 +123,9 @@ func StartProc(r subproc.PTYRunner, c subproc.Cmd, cols, rows int) (*Proc, error
 	return p, nil
 }
 
+// Pid is the local process's id.
+func (p *Proc) Pid() int { return p.proc.Pid() }
+
 // Exited is closed when the local process has exited.
 func (p *Proc) Exited() <-chan struct{} { return p.exited }
 

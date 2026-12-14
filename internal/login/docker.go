@@ -19,8 +19,8 @@ import (
 	"github.com/krelinga/drydock/internal/terminal"
 )
 
-// LabelLogin is the label a login container carries, valued with its login
-// id: `<prefix>.login=<id>`, ephemeral.Login's. Never `<prefix>.workspace`,
+// LabelLogin is the label the sign-in container carries, valued with its
+// terminal's id: `<prefix>.login=<id>`, ephemeral.Login's. Never `<prefix>.workspace`,
 // so reconciliation never lists one (internal/ephemeral refuses it).
 const LabelLogin = string(ephemeral.Login)
 
@@ -95,29 +95,12 @@ type DockerLauncher struct {
 	Clock sys.Clock
 }
 
-// Launch implements Launcher.
-func (d DockerLauncher) Launch(ctx context.Context, id string, cols, rows int) (*Proc, error) {
-	args, r, lease, err := d.prepare(ctx, id, false)
-	if err != nil {
-		return nil, err
-	}
-	// Env nil: docker inherits Drydock's own, as every other docker call
-	// does; the container gets only the --env RunArgs gives it.
-	p, err := StartProc(r, subproc.Cmd{Name: "docker", Args: args}, cols, rows)
-	if err != nil {
-		lease.End(ctx, false)
-		return nil, &LaunchError{Problem: ProblemDocker, Detail: err.Error()}
-	}
-	leases.Store(id, lease)
-	return p, nil
-}
-
-// prepare readies the volume and the image, builds the argv (the login's, or
-// with signIn the sign-in terminal's), and takes the label's lease, which
-// the caller hands to leases once the process has started or ends at once.
-func (d DockerLauncher) prepare(ctx context.Context, id string, signIn bool) ([]string, subproc.PTYRunner, *ephemeral.Lease, error) {
-	if !ValidID(id) {
-		return nil, nil, nil, &LaunchError{Problem: ProblemStart, Detail: "invalid login id"}
+// prepare readies the volume and the image, builds the sign-in's argv, and
+// takes the label's lease, which the caller hands to leases once the process
+// has started or ends at once.
+func (d DockerLauncher) prepare(ctx context.Context, id string) ([]string, subproc.PTYRunner, *ephemeral.Lease, error) {
+	if !terminal.ValidID(id) {
+		return nil, nil, nil, &LaunchError{Problem: ProblemStart, Detail: "invalid terminal id"}
 	}
 	if err := d.check(); err != nil {
 		return nil, nil, nil, &LaunchError{Problem: ProblemStart, Detail: err.Error()}
@@ -126,7 +109,7 @@ func (d DockerLauncher) prepare(ctx context.Context, id string, signIn bool) ([]
 		var oe *container.VolumeOwnerError
 		if errors.As(err, &oe) {
 			return nil, nil, nil, &LaunchError{Problem: ProblemVolumeOwner, Detail: err.Error(),
-				Message: fmt.Sprintf("The login could not start: the shared Claude volume holds files that belong to %s, and Drydock runs as uid %d. Every workspace runs as Drydock's uid and must be able to read the login.", oe.OwnerName(), d.UID)}
+				Message: volumeOwnerMessage(oe.OwnerName(), d.UID)}
 		}
 		return nil, nil, nil, &LaunchError{Problem: ProblemVolume, Detail: err.Error()}
 	}
@@ -134,7 +117,7 @@ func (d DockerLauncher) prepare(ctx context.Context, id string, signIn bool) ([]
 	if err != nil {
 		return nil, nil, nil, &LaunchError{Problem: ProblemImage, Detail: err.Error()}
 	}
-	args, err := d.runArgs(img, id, signIn)
+	args, err := d.SignInArgs(img, id)
 	if err != nil {
 		return nil, nil, nil, &LaunchError{Problem: ProblemStart, Detail: err.Error()}
 	}
@@ -169,33 +152,23 @@ func (d DockerLauncher) check() error {
 	return nil
 }
 
-// RunArgs is the login container's argv, exported so it can be asserted on
-// directly: it mounts the login every workspace runs on, read-write. The code
-// is never in it — it is typed into the terminal.
-func (d DockerLauncher) RunArgs(image, id string) ([]string, error) {
-	return d.runArgs(image, id, false)
-}
-
 // SignInDir is where the sign-in terminal's `claude` runs: an empty tmpfs of
 // its own, mounted there, so its first run's trust prompt records this
 // folder alone — never `/`, an ancestor of every workspace path, in the
 // shared .claude.json (per-workspace-claude design, S1).
 const SignInDir = "/signin"
 
-// SignInArgs is the sign-in terminal's argv: the login container's, running
-// plain interactive `claude` in SignInDir rather than `claude auth login
-// --claudeai`, so its first run asks the theme and the login, read by a
-// human (per-workspace-claude design, S1).
+// SignInArgs is the sign-in container's argv, exported so it can be asserted
+// on directly: it mounts the login every workspace runs on, read-write, and
+// runs plain interactive `claude` in SignInDir, so its first run asks the
+// theme and the login, read by a human (per-workspace-claude design, S1).
+// Nothing typed is ever in it — it goes to the terminal.
 func (d DockerLauncher) SignInArgs(image, id string) ([]string, error) {
-	return d.runArgs(image, id, true)
-}
-
-func (d DockerLauncher) runArgs(image, id string, signIn bool) ([]string, error) {
 	if err := d.check(); err != nil {
 		return nil, err
 	}
-	if !ValidID(id) {
-		return nil, fmt.Errorf("%q is not a login id", id)
+	if !terminal.ValidID(id) {
+		return nil, fmt.Errorf("%q is not a terminal id", id)
 	}
 	if !imageIDPattern.MatchString(image) && !pinnedPattern.MatchString(image) {
 		return nil, fmt.Errorf("%q is neither an image id nor a reference pinned by digest", image)
@@ -222,16 +195,12 @@ func (d DockerLauncher) runArgs(image, id string, signIn bool) ([]string, error)
 		"--env", "HOME=/tmp",
 		"--env", "DISABLE_AUTOUPDATER=1",
 	}
-	if signIn {
+	{
 		// Drydock's uid owns it: a tmpfs is root's otherwise (measured).
 		args = append(args, "--tmpfs", SignInDir+":rw,nosuid,nodev,size=1m,mode=0700,uid="+strconv.Itoa(d.UID)+",gid="+strconv.Itoa(d.GID), "--workdir", SignInDir)
 	}
 	args = append(args, d.Extra...)
-	args = append(args, "--entrypoint", entry, image)
-	if signIn {
-		return args, nil
-	}
-	return append(args, "auth", "login", "--claudeai"), nil
+	return append(args, "--entrypoint", entry, image), nil
 }
 
 // helper is the login container as an ephemeral helper: its label, and how
@@ -247,6 +216,11 @@ func (d DockerLauncher) helper(id string) ephemeral.Helper {
 	return ephemeral.Helper{Docker: d.Run, Prefix: d.LabelPrefix, Kind: ephemeral.Login, Value: id,
 		Clock: d.Clock, Settle: settle, RemoveTimeout: removeTimeout}
 }
+
+// removeTimeout bounds removing a sign-in's container (ephemeral's End): a
+// docker ps, a docker rm, and up to RemoveSettle's relisting for a killed
+// create. The relay calls Remove under a bound of its own as well.
+const removeTimeout = 15 * time.Second
 
 // DefaultRemoveSettle is how long Remove keeps looking for the container of
 // a killed `docker run` that is not listed yet. A `docker run` killed during
@@ -272,8 +246,8 @@ const MaxRemoveSettle = 10 * time.Second
 // listed it is removed, and that is the one container the CLI's one create
 // could make.
 func (d DockerLauncher) Remove(ctx context.Context, id string, killed bool) error {
-	if !ValidID(id) {
-		return fmt.Errorf("%q is not a login id", id)
+	if !terminal.ValidID(id) {
+		return fmt.Errorf("%q is not a terminal id", id)
 	}
 	if l, ok := leases.LoadAndDelete(id); ok {
 		_, err := l.(*ephemeral.Lease).End(ctx, killed)
@@ -289,23 +263,12 @@ func (d DockerLauncher) Remove(ctx context.Context, id string, killed bool) erro
 // ended by its Remove. A login id is never reused.
 var leases sync.Map
 
-// Sweep implements Launcher: every login container but keep's and any this
-// process is running (ephemeral's Sweep of the login kind).
-func (d DockerLauncher) Sweep(ctx context.Context, keep string) (int, error) {
-	if d.LabelPrefix == "" {
-		return 0, errors.New("login: no label prefix")
-	}
-	gone, err := ephemeral.Default.Sweep(ctx, d.Run, d.LabelPrefix, []ephemeral.Kind{ephemeral.Login},
-		func(f ephemeral.Found) bool { return keep != "" && f.Value == keep })
-	return len(gone), err
-}
-
 // SignInLauncher is the sign-in terminal's terminal.Launcher (per-workspace-
 // claude design, S1): the login container, labelled `<prefix>.login=<id>`
-// with the terminal's id, running plain `claude` on the terminal's PTY. It
-// sweeps nothing at launch — a login handshake may be running beside it
-// during the move — and leaves what an earlier process left to boot's sweep
-// of every helper kind, which spares the labels this process holds.
+// with the terminal's id, running plain `claude` on the terminal's PTY. One
+// sign-in runs at a time (the relay's key), and what an earlier process left
+// is boot's sweep of every helper kind's, which spares the labels this
+// process holds.
 type SignInLauncher struct {
 	Docker DockerLauncher
 }
@@ -316,7 +279,7 @@ func (s SignInLauncher) Launch(ctx context.Context, id, workspaceID string, cols
 	if workspaceID != "" {
 		return nil, errors.New("login: the sign-in terminal is fleet-wide")
 	}
-	args, r, lease, err := s.Docker.prepare(ctx, id, true)
+	args, r, lease, err := s.Docker.prepare(ctx, id)
 	if err != nil {
 		return nil, err
 	}

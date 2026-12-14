@@ -4,8 +4,9 @@
 // the sign-in ends — against the mock backend's synthetic terminal.
 
 import { describe, expect, it } from 'vitest'
+import { nextTick } from 'vue'
 import {
-  dropMockTerminalStreams, failMockTerminal, finishIdentityCheck, identityView, openMockTerminal,
+  dropMockTerminalStreams, endMockTerminal, failMockTerminal, finishIdentityCheck, identityView, openMockTerminal,
 } from '../mocks/backend'
 import { fit, KEY_ROW, safeHref, SseReader } from '../lib/terminal'
 import { freshBackend, mountApp, settle, useMockApi } from '../test/setup'
@@ -189,6 +190,57 @@ describe('the stream drops', () => {
     // The new stream is live: a key changes the screen.
     await wrapper.find('[data-test="key-enter"]').trigger('click')
     await until('the link', () => wrapper.find('[data-test="terminal-link"]').exists())
+  })
+})
+
+describe('it ended while the stream was down', () => {
+  it('its own end, when the event stream carried it', async () => {
+    const b = freshBackend({ signedIn: true })
+    const t = openMockTerminal(b)
+    const { wrapper } = await mountApp(`/terminal/${t.id}`)
+    FakeEventSource.latest().open().pipe(b)
+    await until('the first frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
+    dropMockTerminalStreams(b)
+    endMockTerminal(b, 'closed')
+    await new Promise((r) => setTimeout(r, 1200))
+    await until('the end', () => wrapper.find('[data-test="terminal-ended"]').exists())
+    expect(wrapper.find('[data-test="terminal-ended"]').text()).toContain('was closed')
+    expect(wrapper.find('[data-test="terminal-ended-unseen"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="terminal-line"]').exists()).toBe(false)
+  })
+
+  it('a sentence saying so, when nothing carried it', async () => {
+    const b = freshBackend({ signedIn: true })
+    const t = openMockTerminal(b)
+    const { wrapper } = await mountApp(`/terminal/${t.id}`)
+    const es = FakeEventSource.latest().open().pipe(b)
+    await until('the first frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
+    es.unpipe?.()
+    dropMockTerminalStreams(b)
+    endMockTerminal(b, 'closed')
+    await new Promise((r) => setTimeout(r, 1200))
+    await until('the sentence', () => wrapper.find('[data-test="terminal-ended-unseen"]').exists())
+    expect(wrapper.find('[data-test="terminal-line"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="terminal-reconnecting"]').exists()).toBe(false)
+  })
+})
+
+describe('another terminal', () => {
+  it('a new id starts clean: no Reconnecting, no backoff carried over', async () => {
+    const b = freshBackend({ signedIn: true })
+    const t = openMockTerminal(b)
+    const { wrapper, router } = await mountApp(`/terminal/${t.id}`)
+    FakeEventSource.latest().open().pipe(b)
+    await until('the first frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
+    dropMockTerminalStreams(b)
+    await until('reconnecting', () => wrapper.find('[data-test="terminal-reconnecting"]').exists())
+    const t2 = openMockTerminal(b) // the first is gone; a new one stands
+    await router.push(`/terminal/${t2.id}`)
+    // Before the new stream has answered (the mock answers on a macrotask).
+    await nextTick()
+    expect(wrapper.find('[data-test="terminal-reconnecting"]').exists()).toBe(false)
+    // At once, not after the first's pending retry.
+    await until('the new frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
   })
 })
 

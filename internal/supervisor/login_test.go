@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,10 +18,25 @@ import (
 	"github.com/krelinga/drydock/internal/events"
 	"github.com/krelinga/drydock/internal/identity"
 	"github.com/krelinga/drydock/internal/life"
-	"github.com/krelinga/drydock/internal/login"
-	"github.com/krelinga/drydock/internal/login/logintest"
+	"github.com/krelinga/drydock/internal/subproc"
 	"github.com/krelinga/drydock/internal/sys"
+	"github.com/krelinga/drydock/internal/terminal"
 )
+
+// signInFake is *Sign in*'s launcher here: fakeclaude's plain interactive
+// `claude` on the relay's PTY, in place of the login container.
+type signInFake struct {
+	fake   *claudetest.Fake
+	cfgDir string
+}
+
+func (s signInFake) Launch(_ context.Context, _, _ string, cols, rows int) (*terminal.Proc, error) {
+	r := subproc.Exec{Resolver: subproc.FixedResolver{"claude": s.fake.Path}}
+	return terminal.StartProc(r, subproc.Cmd{Name: "claude",
+		Env: []string{"CLAUDE_CONFIG_DIR=" + s.cfgDir, "HOME=" + s.cfgDir}}, cols, rows)
+}
+
+func (signInFake) Remove(context.Context, string, bool) error { return nil }
 
 // volumeOfLogin is the shared volume as the watch would read it after a
 // login fakeclaude ran: it holds a login exactly when fakeclaude has accepted
@@ -55,20 +71,20 @@ func (v volumeOfLogin) AuthStatus(context.Context) ([]byte, error) {
 	return []byte(`{"loggedIn":true,"authMethod":"claude.ai","email":"op@example.invalid","orgId":"org"}`), nil
 }
 
-// TestASuccessfulHandshakeResumesAWaitingSupervisor is the two Phase 5
-// halves end to end, with fakeclaude on both sides: a running workspace's
-// supervisor parks in awaiting_login while no one has signed in, the login
-// handshake (internal/login, fakeclaude on its PTY) succeeds, the handshake
-// tells the expiry watch, the watch stores a live login, emits auth.identity
-// and calls its OnChange — and the supervisor resumes from that call to
-// serving. Nothing the handshake does reaches the supervisor directly, and
-// nothing follows the event log.
+// TestASuccessfulSignInResumesAWaitingSupervisor is the two halves end to
+// end, with fakeclaude on both sides: a running workspace's supervisor parks
+// in awaiting_login while no one has signed in; *Sign in* (internal/terminal,
+// fakeclaude's plain interactive `claude` on its PTY) takes a code and the
+// operator's `/exit`; its end asks the expiry watch for a check, as the
+// server wires it; the watch stores a live login, emits auth.identity and
+// calls its OnChange — and the supervisor resumes from that call to serving.
+// Nothing the terminal does reaches the supervisor directly, and nothing
+// follows the event log.
 //
-// The positive control is a handshake that does not succeed: a wrong code
-// leaves the login at the prompt, the watch is not told, no auth.identity is
-// written, OnChange resumes nothing, and the supervisor stays parked with
-// remote-control never run.
-func TestASuccessfulHandshakeResumesAWaitingSupervisor(t *testing.T) {
+// The positive control is a code that is refused: the login stays at the
+// prompt, no auth.identity is written, OnChange resumes nothing, and the
+// supervisor stays parked with remote-control never run.
+func TestASuccessfulSignInResumesAWaitingSupervisor(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	r := newRig(t)
@@ -77,7 +93,8 @@ func TestASuccessfulHandshakeResumesAWaitingSupervisor(t *testing.T) {
 	b := make([]byte, 12)
 	rand.Read(b)
 	good := "cnryGOOD" + hex.EncodeToString(b) + "#state"
-	lf := claudetest.Install(t, claudetest.Script{Login: &claudetest.Login{Mode: claudetest.LoginAnswer, AcceptSHA256: claudetest.CodeSHA256(good)}})
+	lf := claudetest.Install(t, claudetest.Script{Interactive: true,
+		Login: &claudetest.Login{Mode: claudetest.LoginAnswer, AcceptSHA256: claudetest.CodeSHA256(good)}})
 	creds, err := os.ReadFile(filepath.Join("..", "..", "test", "fixtures", "credentials", "ok.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -120,28 +137,55 @@ func TestASuccessfulHandshakeResumesAWaitingSupervisor(t *testing.T) {
 
 	cfgDir := filepath.Join(t.TempDir(), "claude-config")
 	os.MkdirAll(cfgDir, 0o700)
-	lm := &login.Manager{Launcher: &logintest.Launcher{Fake: lf, ConfigDir: cfgDir}, Events: r.log,
-		Clock: sys.RealClock{}, Identity: w, Settle: 2 * time.Second}
-	lg := life.NewGroup(ctx)
-	if err := lm.Start(lg); err != nil {
+	// As the server wires it: a sign-in's end asks the watch for a check.
+	tm := &terminal.Manager{Clock: sys.RealClock{},
+		Launchers: map[terminal.Kind]terminal.Launcher{terminal.KindSignIn: signInFake{fake: lf, cfgDir: cfgDir}},
+		OnEnd:     func(_ context.Context, v terminal.View) { w.Trigger() }}
+	tg := life.NewGroup(ctx)
+	if err := tm.Start(tg); err != nil {
 		t.Fatal(err)
 	}
-	defer lg.Wait(time.After(10 * time.Second))
-	sub := r.log.Subscribe()
-	defer r.log.Cancel(sub)
-	phase := func(want login.Phase) {
+	defer tg.Wait(time.After(10 * time.Second))
+	const owner = "session"
+	tv, err := tm.Open(ctx, terminal.OpenRequest{Owner: owner, Kind: terminal.KindSignIn, Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := tm.Watch(tv.ID, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	screen := func(want string) {
 		t.Helper()
 		deadline := time.After(10 * time.Second)
 		for {
-			select {
-			case ev := <-sub.C:
-				var d struct{ Login login.View }
-				if ev.Kind == events.KindAuthLogin && json.Unmarshal(ev.Data, &d) == nil && d.Login.Phase == want {
-					return
+			f, changed := wt.Next(-1)
+			text := ""
+			if f.Screen != nil {
+				for _, l := range f.Screen.Lines {
+					for _, r := range l {
+						text += r[0].(string)
+					}
+					text += "\n"
 				}
-			case <-deadline:
-				t.Fatalf("no %s; current %+v", want, lm.Current())
 			}
+			if strings.Contains(text, want) {
+				return
+			}
+			if changed == nil {
+				t.Fatalf("the terminal ended before %q", want)
+			}
+			select {
+			case <-changed:
+			case <-deadline:
+				t.Fatalf("never %q:\n%s", want, text)
+			}
+		}
+	}
+	input := func(in terminal.Input) {
+		t.Helper()
+		if err := tm.Input(tv.ID, owner, in); err != nil {
+			t.Fatal(err)
 		}
 	}
 	identityEvents := func() int {
@@ -160,27 +204,24 @@ func TestASuccessfulHandshakeResumesAWaitingSupervisor(t *testing.T) {
 	before := identityEvents()
 
 	// Control: a wrong code. The login stays at the prompt; nothing is told.
-	v, err := lm.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	phase(login.AwaitingCode)
-	if err := lm.Submit(ctx, v.ID, []byte("wrongcode#state")); err != nil {
-		t.Fatal(err)
-	}
-	phase(login.InvalidCode)
+	screen("Choose the text style")
+	input(terminal.Input{Key: "enter"})
+	screen("Select login method")
+	input(terminal.Input{Key: "enter"})
+	screen("Paste code here")
+	input(terminal.Input{Line: []byte("wrongcode#state")})
+	screen("Invalid code")
 	time.Sleep(300 * time.Millisecond)
 	if st, _ := r.row(); st != AwaitingLogin || r.invocations() != 0 || identityEvents() != before || resumes.Load() != 0 {
 		t.Fatalf("control: after a wrong code the supervisor is %s with %d remote-control runs, %d new auth.identity and %d resumes",
 			st, r.invocations(), identityEvents()-before, resumes.Load())
 	}
 
-	// The right code: the handshake succeeds, the watch stores a live
+	// The right code, then /exit: the sign-in ends, the watch stores a live
 	// login, auth.identity is written, and the supervisor resumes on it.
-	if err := lm.Submit(ctx, v.ID, []byte(good)); err != nil {
-		t.Fatal(err)
-	}
-	phase(login.Succeeded)
+	input(terminal.Input{Line: []byte(good)})
+	screen("synthetic prompt")
+	input(terminal.Input{Line: []byte("/exit")})
 	r.waitFor(10*time.Second, "an auth.identity after the login", func() bool { return identityEvents() > before })
 	r.waitState(Serving, "")
 	if got, _ := w.Read(ctx); got.State == nil || *got.State != identity.OK || got.LoggedInAt == nil {

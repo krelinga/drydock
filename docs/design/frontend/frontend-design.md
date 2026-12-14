@@ -396,7 +396,7 @@ The card also carries, when known: disk usage, the §7.3 expiry warning dot, and
 ### 6.2  The login handshake view
 
 > [!NOTE]
-> **Retired from the UI** by *Sign in*'s web terminal (§6.2a; the per-workspace-claude design's stage 1, S7). The server's handshake routes go in the next change; this section records what the code-paste flow was.
+> **Retired** by *Sign in*'s web terminal (§6.2a; the per-workspace-claude design's stage 1, S7): the screen, the reducer's `login` field, the store's actions and the server's routes are all gone. This section records what the code-paste flow was.
 
 The most intricate screen, for the reason §2.4 gives. It is a linear flow with a visible deadline, and its state lives on the server.
 

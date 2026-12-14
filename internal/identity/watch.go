@@ -70,7 +70,9 @@
 // gives the one it makes) is a failed check, foreign_volume, and never read. A
 // canary sweep covers the DB, events, the log, the HTTP body and every error.
 //
-// LoggedIn(at) is the login handshake's: a request carrying at (withLogin),
+// LoggedIn(at) was the login handshake's, and has no production caller since
+// *Sign in* moved to the web terminal, which asks for a check (Trigger) instead,
+// since a human-read screen cannot date a login: a request carrying at (withLogin),
 // so it waits out a running check and is answered by a fresh one, on the
 // worker — the handshake's context bounds only its wait, and can cut no check
 // off. The first live verdict records at as logged_in_at; the moment is

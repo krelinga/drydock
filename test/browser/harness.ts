@@ -214,6 +214,15 @@ export class Stack implements CaddySite {
     writeFileSync(path.join(state, 'preview-ws'), ws)
     writeFileSync(path.join(state, 'preview-ip'), ip)
   }
+  /**
+   * Takes the login off the stand-in volume, as a blanked or never-made one:
+   * the next check reads no credential. A spec that needs no login first,
+   * whatever ran before it, calls this.
+   */
+  forgetLogin(): void {
+    rmSync(path.join(this.root, 'fakedocker', 'loggedin'), { force: true })
+  }
+
   /** The one login code fakeclaude accepts: a high-entropy canary, `<code>#<state>`. */
   readonly loginCode = `cnryCODE${randomBytes(10).toString('hex')}#cnrySTATE${randomBytes(10).toString('hex')}`
   /** The tier's own shared-volume name; the stand-in docker never creates a real one. */
@@ -297,9 +306,12 @@ case " $* " in
 	# Sign in, the web terminal's: plain claude, the same way. It exits 0 on
 	# /exit whichever login was chosen, so the login is marked only once
 	# fakeclaude has accepted a code — the Console choice writes none (S6).
+	ev='${this.root}/fakeclaude-state/events.jsonl'
+	before=$(grep -c '"verdict":"accepted"' "$ev" 2>/dev/null || true)
 	'${claude}'
 	rc=$?
-	grep -q '"verdict":"accepted"' '${this.root}/fakeclaude-state/events.jsonl' 2>/dev/null && : >"$S/loggedin"
+	after=$(grep -c '"verdict":"accepted"' "$ev" 2>/dev/null || true)
+	[ "\${after:-0}" -gt "\${before:-0}" ] && : >"$S/loggedin"
 	exit "$rc" ;;
 *" DRYDOCK_UID="*) exit 0 ;;
 *".credentials.json"*) [ -e "$S/loggedin" ] && exec cat '${fx}/credentials/ok.json'; exit 3 ;;
