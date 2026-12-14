@@ -12,8 +12,8 @@ condition: whichever is chosen must work under the Drydock UI's own Content-Secu
 CSP and looked as good as xterm.js. Use **xterm.js only with its WebGL renderer**: its default DOM
 renderer is broken under `internal/web.CSP`, on a real phone as in the headless check (A1–A3).
 **Type in portrait**: in landscape the on-screen keyboard covers the terminal view. Still owed: a
-live `claude` conversation at phone width (R6), and the cause of the sign-in prompt the live run
-kept showing.
+live `claude` conversation at phone width (R6), and the harness's live mode, which showed as signed out even after
+the owner signed in (a limitation of the spike, not diagnosed).
 
 The headless check settled one thing first. **xterm.js's
 default DOM renderer does not work under `internal/web.CSP`. Its WebGL renderer does, and so does
@@ -77,9 +77,13 @@ else is the table's reading of them, and a dash or "not measured" means the owne
   xterm.js DOM"*, which is the broken renderer.
 - **"LIVE claude (real account)"** (R5): *"kept asking me to sign in so I couldn't ask a question. I
   was able to tap through a few other prompts though, so I think we can consider this working."*
-  Recorded as observed. **The cause is open**: the shared login may be signed out on the server, or
-  something about the live mode (the harness inherits the terminal's environment) may be at fault.
-  No conversation was held, so R6 was not measured.
+  Recorded as observed. Drydock was itself showing its sign-in banner (the shared login was signed
+  out), and the owner signed in through Drydock. Afterwards *"even after doing that sign-in the
+  version of claude that is running in spike 11 is still showing as signed out, so I think that's
+  just a limitation of the spike."* So this is **a limitation of the harness's live mode, not a
+  finding about the phone terminal**. Not diagnosed: the harness likely does not see the shared login
+  (the terminal it was started from may lack the Feature's `CLAUDE_CONFIG_DIR`, or the process
+  started before the sign-in). No conversation was held, so R6 was not measured.
 - **Verdict**: *"I'm satisfied with the results myself."*
 
 | # | What | xterm.js (DOM) | xterm.js (WebGL) | server | Notes |
@@ -88,7 +92,7 @@ else is the table's reading of them, and a dash or "not measured" means the owne
 | R2 | `replay:login` (Replay: claude auth login) readable at Fit; URL tappable and complete | not measured | not measured | not measured | the tappable OSC 8 link was reported on `demo` only |
 | R3 | `replay:serve` (Replay: remote-control status block) readable at Fit | not measured | not measured | not measured | |
 | R4 | `demo` (Synthetic TUI) at Fit: box, colours, wide chars, menu | broken | usable | usable, looked better | link tappable; "perfectly usable"; slight spacing mismatch in the server view |
-| R5 | live `claude` (LIVE claude) welcome / first-run screens at Fit | not measured | not measured | not measured | kept asking to sign in; some other prompts tapped through; "working"; which tab or renderer was not reported; cause open |
+| R5 | live `claude` (LIVE claude) welcome / first-run screens at Fit | not measured | not measured | not measured | kept asking to sign in, even after the owner signed in through Drydock: a harness live-mode limitation, not diagnosed; some other prompts tapped through; "working"; renderer not reported |
 | R6 | live `claude` conversation (answer, permission menu) at Fit | not measured | not measured | not measured | no question could be asked |
 | R7 | best column count and font size for reading | — | — | — | not reported; the owner's use was Fit and 80 |
 | R8 | 80/100/120 columns with sideways scroll: usable? | broken renderer | yes | yes | 80 worked; scroll worked in every mode but xterm.js DOM; 100 and 120 not reported separately |
@@ -118,9 +122,10 @@ else is the table's reading of them, and a dash or "not measured" means the owne
 ## Owed
 
 - **A live `claude` conversation at phone width** (R6), and the layout of Claude Code's own screens
-  there (R5 was only partly seen). The next run needs a signed-in login.
-- **The cause of the sign-in prompt** in the live run: the shared login signed out on the server, or
-  something about the live mode. Check `claude auth status` in the workspace terminal first.
+  there (R5 was only partly seen). The next run needs live mode that sees the shared login.
+- **Why the harness's live `claude` shows as signed out** after a sign-in through Drydock: a
+  limitation of the spike, not diagnosed. Check that the terminal it runs from has the Feature's
+  `CLAUDE_CONFIG_DIR`, and restart the harness after a sign-in.
 - Not reported in the owner's run: R2, R3, R7, R9, R11, R12 and latency (R13).
 - If the server renderer is chosen, whether the subset in `vt.go` is enough for live `claude`'s
   conversation screen, or whether a maintained emulator should replace it (#217's "chosen at build

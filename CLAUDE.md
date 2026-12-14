@@ -472,7 +472,7 @@ Design §14 orders the phases so the riskiest unknown resolves first.
    `11` Claude Code's terminal on a phone, xterm.js against a server-side renderer (harness built,
    owner's phone run done: usable; the server-side renderer is preferred, xterm.js only with WebGL,
    since under `internal/web.CSP` its DOM renderer is broken; type in portrait, the keyboard covers
-   the view in landscape; a live `claude` conversation at phone width is owed).
+   the view in landscape; a live `claude` conversation at phone width is owed, the harness's live mode not seeing the shared login).
 1. **Front door** — done, and deployed for real.
 2. **Walking skeleton** — done, reboot drill included.
 3. **Credentials** — done.
