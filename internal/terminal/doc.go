@@ -6,10 +6,13 @@
 //
 // The rules it keeps, each of which fails silently when broken:
 //
-//   - **A relay belongs to the auth session that opened it.** Watch, Input,
-//     Resize and Close take the owner and answer ErrNotFound for any other —
-//     the same answer as an unknown id, so an id is no oracle. CloseOwner ends
-//     every relay a session opened, which a sign-out calls.
+//   - **A relay belongs to the auth session that opened it.** Watch, Input
+//     and Resize take the owner and answer ErrNotFound for any other, the
+//     same answer as an unknown id. An id is not a secret (terminal.opened
+//     carries it to every session's stream); the owner check is the guard.
+//     Any session may Close (End) one, since Drydock has one operator and a
+//     sign-in left open on one device must not lock out the rest. CloseOwner
+//     ends every relay a session opened, which a sign-out calls.
 //   - **Redact by default** (design §13.5). Everything typed — a login code
 //     included — arrives as bytes, is written to the PTY and zeroed; it is
 //     never logged, stored, made an event or put in an error. The rendered
@@ -30,8 +33,9 @@
 //     nothing left running, and the next can open at once.
 //   - **Caps.** One relay per key (a Kind and its workspace: one fleet-wide
 //     sign-in under the shared layout) and MaxPerOwner per auth session. A
-//     second Open of a key its owner already holds returns that relay with
-//     ErrInProgress, which is how *Sign in* pressed again re-attaches.
+//     second Open of a key already held returns that relay's View with
+//     ErrInProgress: its owner re-attaches (*Sign in* pressed again), and
+//     another device is offered *End*.
 //
 // # Rules and details
 //

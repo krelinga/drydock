@@ -315,8 +315,9 @@ func TestRelayRunsAndEnds(t *testing.T) {
 	}
 }
 
-// Another auth session cannot reach a relay at all, and gets the answer an
-// unknown id gets. The control: the owner can, in the same test.
+// Another auth session cannot watch, type into or resize a relay, and gets
+// the answer an unknown id gets; it may End one. The control: the owner can
+// do all of it, in the same test.
 func TestRelayBelongsToItsOwner(t *testing.T) {
 	e := newEnv(t, sys.RealClock{}, &launcher{})
 	v := e.open(t, alice)
@@ -329,9 +330,6 @@ func TestRelayBelongsToItsOwner(t *testing.T) {
 		}
 		if err := e.m.Resize(v.ID, who, 50, 10); !errors.Is(err, terminal.ErrNotFound) {
 			t.Errorf("%q resize: %v", who, err)
-		}
-		if err := e.m.Close(v.ID, who); !errors.Is(err, terminal.ErrNotFound) {
-			t.Errorf("%q close: %v", who, err)
 		}
 		if got := e.m.Current(who); len(got) != 0 {
 			t.Errorf("%q sees %+v", who, got)
@@ -349,7 +347,11 @@ func TestRelayBelongsToItsOwner(t *testing.T) {
 	if got := e.m.Current(alice); len(got) != 1 || got[0].ID != v.ID {
 		t.Errorf("alice's current: %+v", got)
 	}
-	if err := e.m.Close(v.ID, alice); err != nil {
+	if err := e.m.Close(v.ID, ""); !errors.Is(err, terminal.ErrNotFound) {
+		t.Errorf("close with no session: %v", err)
+	}
+	// Any session may End it, though none but alice may see or type.
+	if err := e.m.Close(v.ID, bob); err != nil {
 		t.Fatal(err)
 	}
 	if end := waitEnd(t, e); *end.Reason != terminal.ReasonClosed {
@@ -360,8 +362,8 @@ func TestRelayBelongsToItsOwner(t *testing.T) {
 	}
 }
 
-// One relay per key: the owner's second Open returns the first (Sign in
-// pressed again re-attaches), another session's is refused. MaxPerOwner
+// One relay per key: a second Open returns the first's View (its owner
+// re-attaches; another session may End it, and is refused anything else). MaxPerOwner
 // bounds one session's relays; another session is not counted against it.
 func TestRelayCaps(t *testing.T) {
 	e := newEnv(t, sys.RealClock{}, &launcher{})
@@ -372,8 +374,8 @@ func TestRelayCaps(t *testing.T) {
 		t.Errorf("alice again: %v %+v", err, again)
 	}
 	other, err := e.m.Open(context.Background(), terminal.OpenRequest{Owner: bob, Kind: terminal.KindSignIn})
-	if !errors.Is(err, terminal.ErrInProgress) || other.ID != "" {
-		t.Errorf("bob on alice's key: %v %+v", err, other)
+	if !errors.Is(err, terminal.ErrInProgress) || other.ID != v.ID {
+		t.Errorf("bob on alice's key: %v %+v; want in progress with its id, to End", err, other)
 	}
 	if _, err := e.m.Open(context.Background(), terminal.OpenRequest{Owner: alice, Kind: "other"}); !errors.Is(err, terminal.ErrTooMany) {
 		t.Errorf("alice's second key over the cap: %v", err)
@@ -489,6 +491,35 @@ func TestRelayShutdown(t *testing.T) {
 	}
 	if _, err := e.m.Open(context.Background(), terminal.OpenRequest{Owner: alice, Kind: terminal.KindSignIn}); !errors.Is(err, terminal.ErrShutdown) {
 		t.Errorf("open after shutdown: %v", err)
+	}
+}
+
+// A shutdown that lands after the program started and before the relay's
+// reader and writer are running still ends it: the program killed, Remove
+// run, terminal.ended written, and nothing left in the group. Before the
+// fix, drive's select saw the shutdown and a reader that never started at
+// once and picked either, so this repeats: about half the runs hung waiting
+// for a program nobody had killed.
+func TestRelayShutdownBeforeDrive(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		l := &launcher{}
+		e := newEnv(t, sys.RealClock{}, l)
+		terminal.SetAfterLaunch(e.m, e.g.Stop)
+		v := e.open(t, alice)
+		end := waitEnd(t, e)
+		if end.ID != v.ID || *end.Reason != terminal.ReasonShutdown {
+			t.Fatalf("run %d ended: %+v", i, end)
+		}
+		if late := e.g.Wait(time.After(10 * time.Second)); late != nil {
+			t.Fatalf("run %d: stragglers %v", i, late)
+		}
+		ids, killed := l.removes()
+		if len(ids) != 1 || !killed[0] {
+			t.Fatalf("run %d: removes %v %v; want one, killed", i, ids, killed)
+		}
+		if evs := kinds(t, e.log); len(evs) != 2 || evs[1].Kind != events.KindTerminalEnded {
+			t.Fatalf("run %d: events %+v", i, evs)
+		}
 	}
 }
 

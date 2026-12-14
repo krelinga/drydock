@@ -220,6 +220,10 @@ type Manager struct {
 	mu    sync.Mutex
 	g     *life.Group
 	terms map[string]*relay
+
+	// afterLaunch is a test's seam: run between a launch that started the
+	// program and drive (export_test.go).
+	afterLaunch func()
 }
 
 // Start runs the manager's relays under g until g stops; each relay and its
@@ -310,8 +314,8 @@ type OpenRequest struct {
 func key(k Kind, ws string) string { return string(k) + "/" + ws }
 
 // Open starts a relay and returns its first View, already announced as
-// terminal.opened. A key already held is ErrInProgress, with the relay's View
-// when req.Owner holds it.
+// terminal.opened. A key already held is ErrInProgress with that relay's
+// View: its owner re-attaches, and another session may End it (Close).
 func (m *Manager) Open(ctx context.Context, req OpenRequest) (View, error) {
 	if req.Owner == "" {
 		return View{}, ErrNotFound
@@ -342,10 +346,7 @@ func (m *Manager) Open(ctx context.Context, req OpenRequest) (View, error) {
 		if t.key == k {
 			v := t.view
 			m.mu.Unlock()
-			if t.owner == req.Owner {
-				return v, ErrInProgress
-			}
-			return View{}, ErrInProgress
+			return v, ErrInProgress
 		}
 		if t.owner == req.Owner {
 			held++
@@ -415,11 +416,16 @@ func (m *Manager) Current(owner string) []View {
 	return out
 }
 
-// Close ends owner's relay id.
-func (m *Manager) Close(id, owner string) error {
-	t, err := m.find(id, owner)
-	if err != nil {
-		return err
+// Close ends relay id. Any auth session may End a relay, never watch or
+// type into another's: Drydock has one operator, and a sign-in left open on
+// a phone in a pocket must not hold every other device's *Sign in* until it
+// idles out.
+func (m *Manager) Close(id, by string) error {
+	m.mu.Lock()
+	t, ok := m.terms[id]
+	m.mu.Unlock()
+	if !ok || by == "" {
+		return ErrNotFound
 	}
 	t.end(ReasonClosed)
 	return nil
@@ -681,6 +687,9 @@ func (t *relay) run(ctx context.Context) {
 	m := t.m
 	<-t.begun
 	proc, why, killed := t.launch(ctx)
+	if proc != nil && m.afterLaunch != nil {
+		m.afterLaunch()
+	}
 	if proc != nil {
 		why = t.drive(ctx, proc)
 		killed = proc.kill(m.Clock, killWait)
@@ -759,18 +768,33 @@ func (t *relay) drive(ctx context.Context, p *Proc) Reason {
 
 	readDone := make(chan struct{})
 	writeStop := make(chan struct{})
-	if err := m.g.TryGo("terminal read "+t.view.ID, func(context.Context) { t.read(p, readDone) }); err != nil {
-		close(readDone)
-	}
 	writeDone := make(chan struct{})
+	// Either helper refused means the group is stopping: shut down, and
+	// let run kill the program. Never wait on a reader that never started.
+	if err := m.g.TryGo("terminal read "+t.view.ID, func(context.Context) { t.read(p, readDone) }); err != nil {
+		return ReasonShutdown
+	}
 	if err := m.g.TryGo("terminal write "+t.view.ID, func(context.Context) { t.write(p, in, writeStop, writeDone) }); err != nil {
-		close(writeDone)
+		return ReasonShutdown
 	}
 	defer func() {
 		close(writeStop)
 		<-writeDone
 	}()
 
+	// wait is for the other half of an end (the stream's last bytes after
+	// an exit, or the exit after the stream ends); a close or shutdown
+	// still wins, so run can always kill.
+	wait := func(c <-chan struct{}, why Reason) Reason {
+		select {
+		case <-c:
+			return why
+		case r := <-t.closeReq:
+			return r
+		case <-ctx.Done():
+			return ReasonShutdown
+		}
+	}
 	for {
 		t.mu.Lock()
 		left := m.idle() - m.Clock.Since(t.last)
@@ -785,12 +809,10 @@ func (t *relay) drive(ctx context.Context, p *Proc) Reason {
 		case <-p.Exited():
 			stop()
 			// The stream's last bytes are the program's last words.
-			<-readDone
-			return ReasonExited
+			return wait(readDone, ReasonExited)
 		case <-readDone:
 			stop()
-			<-p.Exited()
-			return ReasonExited
+			return wait(p.Exited(), ReasonExited)
 		case why := <-t.closeReq:
 			stop()
 			return why
@@ -891,7 +913,7 @@ func (t *relay) finish(ctx context.Context, p *Proc, why Reason, killed bool) {
 	t.view.EndedAt = &now
 	r := why
 	t.view.Reason = &r
-	if why == ReasonExited && p != nil {
+	if why == ReasonExited && p != nil && !killed {
 		code := p.code
 		t.view.ExitCode = &code
 	}
