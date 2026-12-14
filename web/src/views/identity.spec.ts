@@ -271,7 +271,7 @@ describe('the Claude section in Settings', () => {
     expect(identityBanners(wrapper).length).toBe(1)
     expect(identityBanners(wrapper)[0]!.find('[data-test="fleet-action"]').exists()).toBe(false)
     expect(signInButtons(wrapper).length).toBe(1)
-    expect(section.find('[data-test="claude-login"]').exists()).toBe(true)
+    expect(section.find('[data-test="claude-signin"]').exists()).toBe(true)
   })
 
   it('shows the account and expiry beside a login, and no sign-in note', async () => {

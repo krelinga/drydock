@@ -236,6 +236,15 @@ type LaunchError struct {
 
 func (e *LaunchError) Error() string { return "login: " + string(e.Problem) + ": " + e.Detail }
 
+// Sentence is the operator's sentence for the failure (terminal.Sentencer):
+// Message when set, else the problem's standard one. Never Detail.
+func (e *LaunchError) Sentence() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return message(Failed, e.Problem)
+}
+
 // Launcher starts `claude auth login` on a PTY and removes what it started.
 type Launcher interface {
 	// Launch readies what the process needs and starts it on a fresh PTY

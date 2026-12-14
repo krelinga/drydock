@@ -1098,15 +1098,23 @@ account.
 
 - [ ] **Settings → Claude.** Before anyone signs in it says *No one has signed in yet.*, and so
   does the banner on every page. A running card says *Waiting on Claude sign-in.*, with no button.
-- [ ] **Sign in to Claude.** It says *Starting a login container…* The first time, Drydock builds
+- [ ] **Sign in to Claude.** It opens a terminal page running Claude Code in a short-lived login
+  container. Until the screen appears it says *Starting Claude Code…* The first time, Drydock builds
   the image Claude Code runs in (`drydock-claude:<version>-<hash>`) with npm, which needs the
-  network and can take a few minutes.
-- [ ] **Open the Claude sign-in page**, or **Copy link** and open it in another browser. Sign in,
-  and Claude shows a code. You have five minutes from when the link appears; the page counts down.
-  You can leave the page meanwhile: it picks the login up again when you come back.
-- [ ] Paste the code into *Code from Claude* and **Submit code**. It says *Signed in.*, and the
-  section names the account. A wrong code says so and lets you paste again; half a code is refused
-  in the field before anything is sent.
+  network and can take a few minutes. Hold the phone upright: in landscape the keyboard covers the
+  screen.
+- [ ] Answer Claude Code's first-run screens as a terminal would: the text style (the key row's
+  arrows and **⏎**), then the login method. Choose your **Claude account** (the subscription), not
+  an Anthropic Console API key: Remote Control cannot use a key. If it asks anything else, such as
+  whether to trust its folder, answer yes. Tap the sign-in link the screen shows,
+  sign in, and paste the code Claude shows into the line box, then **Send ⏎**. You can leave the page
+  meanwhile: Settings offers **View** to come back to the same terminal, and another device sees
+  only **End**.
+- [ ] When Claude Code is at its prompt, type `/exit` and **Send ⏎**. The page says *Checking the
+  sign-in…*, then *Signed in. Every workspace uses this login.*, and Settings names the account. If
+  it says *The sign-in ended without a Claude account login…*, the sign-in chose something
+  Remote Control cannot use: **Back to Settings**, then **Sign in to Claude** again. A terminal left with nothing typed for 15 minutes
+  closes by itself.
 - [ ] **Nothing warns about the login.** No banner, no dot on any card, and Settings says
   *Signed in as …* with **Login expires** about a month out — the login's own end, as Claude Code
   records it. The access token behind it lives about eight hours and renews by itself, so it is
@@ -1122,10 +1130,10 @@ account.
   it, and leaves a `.drydock-volume` directory in it so no image can change that later. If the
   volume holds files that belong to another user, the sign-in stops before anything is written and
   says which two users (see [11](#11-troubleshooting)).
-- [ ] **If the code was right and it does not say *Signed in.*:** the success match is the one
-  part of the handshake measured from Claude Code's binary rather than from a real login (Spike 01).
-  Note what the page said, run `journalctl -u drydock -b -o cat | grep login`, and report it. The
-  journal never holds the code.
+- [ ] **If Claude Code said it signed in and the page does not say *Signed in.*:** Drydock reads
+  the result from the volume, not the screen. Press **Check now**, then run
+  `journalctl -u drydock -b -o cat | grep -e terminal -e identity` and report what it says. The
+  journal never holds anything typed.
 - [ ] Each workspace that was waiting on the login starts its session server by itself: a
   successful sign-in triggers the login check at once, and the supervisors resume on its result.
   The card goes *Starting session…* → **Capacity 1 / 4**, with **Open in Claude**. The link is

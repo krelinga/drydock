@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"sync"
 	"time"
 
@@ -143,6 +144,15 @@ func (p *Proc) kill(c sys.Clock, wait time.Duration) bool {
 	return true
 }
 
+// Sentencer is a launch error that carries the sentence the operator reads
+// — one written by Drydock, never a subprocess's output — such as which two
+// users own a volume. A failed relay's View says it instead of the generic
+// "could not start".
+type Sentencer interface {
+	error
+	Sentence() string
+}
+
 // Launcher starts a Kind's program and removes what it started.
 type Launcher interface {
 	// Launch readies what the program needs and starts it on a fresh PTY
@@ -173,6 +183,10 @@ const (
 	DefaultRows = 24
 )
 
+// MaxInput is the most one Input may carry: a line or text longer is
+// ErrBacklog.
+const MaxInput = 16 << 10
+
 // Size bounds, for Open and Resize.
 const (
 	MinCols, MaxCols = 10, 500
@@ -184,14 +198,17 @@ const (
 	enterPause = 60 * time.Millisecond
 	// inQueue bounds input not yet written.
 	inQueue = 256
-	// maxInput bounds one write.
-	maxInput = 16 << 10
+	// maxInput bounds one write (MaxInput).
+	maxInput = MaxInput
 	// killWait is how long a killed process is given to be reaped.
 	killWait = 5 * time.Second
 	// removeTimeout bounds the Launcher's Remove, owed after a shutdown.
 	removeTimeout = 15 * time.Second
 	// emitTimeout bounds writing one event, owed after a shutdown.
 	emitTimeout = 5 * time.Second
+	// ownerAliveTimeout bounds one OwnerAlive; one that runs out is no
+	// verdict, and the relay runs on to the next recheck.
+	ownerAliveTimeout = 5 * time.Second
 )
 
 // EndBound is the longest one relay's end can take once shutdown has cut it
@@ -312,14 +329,19 @@ type relay struct {
 	closeOnce sync.Once
 	done      chan struct{}
 
-	mu      sync.Mutex // guards what follows
-	proc    *Proc
-	screen  *Screen
-	in      chan []byte // a nil entry is a line's pause
-	changed chan struct{}
-	last    time.Time // the last input or resize
-	cols    int
-	rows    int
+	mu     sync.Mutex // guards what follows
+	proc   *Proc
+	screen *Screen
+	in     chan []byte // a nil entry is a line's pause
+	// failSentence is a failed launch's own sentence (Sentencer), if any.
+	failSentence string
+	// writeDone is closed when the writer has stopped; finish waits for it
+	// after closing the master.
+	writeDone chan struct{}
+	changed   chan struct{}
+	last      time.Time // the last input or resize
+	cols      int
+	rows      int
 }
 
 // OpenRequest is what Open needs.
@@ -435,6 +457,26 @@ func (m *Manager) Current(owner string) []View {
 			out = append(out, t.view)
 		}
 	}
+	return out
+}
+
+// Listed is a relay as the list route shows it: its View, and whether the
+// asking session opened it (Mine), which only that session can watch.
+type Listed struct {
+	View
+	Mine bool `json:"mine"`
+}
+
+// List is every open relay, each marked for whether asker opened it. Any
+// session may End any of them; only its owner may watch one.
+func (m *Manager) List(asker string) []Listed {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []Listed{}
+	for _, t := range m.terms {
+		out = append(out, Listed{View: t.view, Mine: asker != "" && t.owner == asker})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.Before(out[j].StartedAt) })
 	return out
 }
 
@@ -748,6 +790,12 @@ func (t *relay) launch(ctx context.Context) (*Proc, Reason, bool) {
 	case l := <-lc:
 		if l.err != nil {
 			m.logf("drydock: terminal %s: the program did not start: %v", t.view.ID, l.err)
+			var s Sentencer
+			if errors.As(l.err, &s) {
+				t.mu.Lock()
+				t.failSentence = s.Sentence()
+				t.mu.Unlock()
+			}
 			return nil, ReasonFailed, false
 		}
 		return l.p, "", false
@@ -799,10 +847,14 @@ func (t *relay) drive(ctx context.Context, p *Proc) Reason {
 	if err := m.g.TryGo("terminal write "+t.view.ID, func(context.Context) { t.write(p, in, writeStop, writeDone) }); err != nil {
 		return ReasonShutdown
 	}
-	defer func() {
-		close(writeStop)
-		<-writeDone
-	}()
+	// The writer is told to stop here and waited for in finish, after the
+	// master is closed: a write to a program that reads nothing blocks once
+	// the PTY's buffer is full, and only the close releases it (the master
+	// is registered with Go's poller).
+	t.mu.Lock()
+	t.writeDone = writeDone
+	t.mu.Unlock()
+	defer close(writeStop)
 
 	// wait is for the other half of an end (the stream's last bytes after
 	// an exit, or the exit after the stream ends); a close or shutdown
@@ -841,7 +893,10 @@ func (t *relay) drive(ctx context.Context, p *Proc) Reason {
 			continue
 		case <-recheck:
 			stopIdle()
-			if alive, err := m.OwnerAlive(ctx, t.owner); err == nil && !alive {
+			actx, cancel := sys.WithTimeout(ctx, m.Clock, ownerAliveTimeout)
+			alive, err := m.OwnerAlive(actx, t.owner)
+			cancel()
+			if err == nil && !alive {
 				return ReasonSignedOut
 			}
 			continue
@@ -936,9 +991,13 @@ func (t *relay) finish(ctx context.Context, p *Proc, why Reason, killed bool) {
 	for t.in != nil && len(t.in) > 0 {
 		wipe(<-t.in)
 	}
+	wd := t.writeDone
 	t.mu.Unlock()
 	if p != nil {
 		p.Master.Close()
+	}
+	if wd != nil {
+		<-wd
 	}
 	rctx, cancel := sys.Cleanup(ctx, m.Clock, removeTimeout)
 	if err := t.launcher.Remove(rctx, t.view.ID, killed); err != nil {
@@ -957,6 +1016,11 @@ func (t *relay) finish(ctx context.Context, p *Proc, why Reason, killed bool) {
 		t.view.ExitCode = &code
 	}
 	t.view.Message = message(t.view.Kind, Ended, why)
+	t.mu.Lock()
+	if why == ReasonFailed && t.failSentence != "" {
+		t.view.Message = t.failSentence
+	}
+	t.mu.Unlock()
 	v := t.view
 	delete(m.terms, t.view.ID)
 	m.mu.Unlock()

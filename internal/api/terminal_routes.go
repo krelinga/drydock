@@ -22,6 +22,7 @@ type TerminalManager interface {
 	Input(id, owner string, in terminal.Input) error
 	Resize(id, owner string, cols, rows int) error
 	Close(id, by string) error
+	List(asker string) []terminal.Listed
 }
 
 // TerminalRoutes serves the web terminal (per-workspace-claude design,
@@ -48,6 +49,7 @@ type TerminalRoutes struct {
 // Handlers returns the map Build consumes, keyed by route Name.
 func (tr TerminalRoutes) Handlers() map[string]http.HandlerFunc {
 	return map[string]http.HandlerFunc{
+		"terminals.list":   tr.list,
 		"terminals.open":   tr.open,
 		"terminals.screen": tr.screen,
 		"terminals.input":  tr.input,
@@ -71,7 +73,8 @@ const (
 // frameGap bounds the stream to about fifteen frames a second.
 const frameGap = 66 * time.Millisecond
 
-// maxInputBody bounds one input's body; the manager refuses more than 16 KiB.
+// maxInputBody bounds one input's body: past it the route refuses (400);
+// between terminal.MaxInput and it, the manager does (503 terminal_backlog).
 const maxInputBody = 17 << 10
 
 func owner(r *http.Request) (string, bool) {
@@ -80,6 +83,18 @@ func owner(r *http.Request) (string, bool) {
 		return "", false
 	}
 	return c.ID, true
+}
+
+// list is every open terminal, mine marked: {terminals: [...]}.
+func (tr TerminalRoutes) list(w http.ResponseWriter, r *http.Request) {
+	who, ok := owner(r)
+	if !ok {
+		WriteError(w, http.StatusForbidden, CodeForbiddenScope, "This credential may not do that.", "")
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Terminals []terminal.Listed `json:"terminals"`
+	}{tr.Terminals.List(who)})
 }
 
 func (tr TerminalRoutes) open(w http.ResponseWriter, r *http.Request) {
