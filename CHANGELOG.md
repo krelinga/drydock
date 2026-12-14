@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.0](https://github.com/krelinga/drydock/compare/v0.20.0...v0.21.0) (2026-12-14)
+
+
+### Features
+
+* serve the web terminal's Sign in ([#230](https://github.com/krelinga/drydock/issues/230)) ([10fbaf5](https://github.com/krelinga/drydock/commit/10fbaf500f9efcbffe0ca7cadcee59a5f17a2732))
+
 ## [0.20.0](https://github.com/krelinga/drydock/compare/v0.19.4...v0.20.0) (2026-12-14)
 
 
