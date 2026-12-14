@@ -129,9 +129,11 @@ can reach.
        `demo-code`, and tap the long URL;
      - `replay:serve`, "Replay: remote-control status block": the status block;
      - `replay:hang-trust`, "Replay: Trust <dir>? [y/N] (hangs)": a `y/N` prompt;
-     - `demo`, "Synthetic TUI (not Claude Code): boxes, colour, wide chars, a spinner, a menu": send a line, wait for the menu, move with ↑/↓, choose with ⏎, and press ^C twice to
+     - `demo`, "Synthetic TUI (not Claude Code): boxes, colour, wide chars, a spinner, a menu":
+       send a line, wait for the menu, move with ↑/↓, choose with ⏎, and press ^C twice to
        quit;
-     - `claude`, **"LIVE claude (real account)"**: the welcome screen and the first-run prompts if any, one short question,
+     - `claude`, **"LIVE claude (real account)"**: the welcome screen and the first-run prompts
+       if any, one short question,
        a permission menu if one comes, then `/exit`.
    - **Rotate** the phone. Fit-to-width resizes the PTY, and the program redraws.
    - **Columns.** Under *Display*, compare **Fit** with 80, 100 and 120 columns (which scroll
