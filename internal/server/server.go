@@ -448,15 +448,22 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 				UID: os.Getuid(), GID: os.Getgid(), Clock: env.Clock}},
 		},
 		Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) },
-		OnEnd: func(_ context.Context, v terminal.View) {
-			if v.Kind != terminal.KindSignIn {
+		// A session ended some way the sign-out route never sees —
+		// `drydock passwd`, an expiry — ends its terminals at the next
+		// recheck, whether or not a screen is open.
+		OwnerAlive: func(ctx context.Context, owner string) (bool, error) {
+			return svc.Sessions.Alive(ctx, owner)
+		},
+		OnEnd: func(ctx context.Context, v terminal.View) {
+			// At shutdown the watch is stopping too: nothing to ask.
+			if v.Kind != terminal.KindSignIn || ctx.Err() != nil {
 				return
 			}
 			if err := s.Identity.Trigger(); err != nil {
 				fmt.Fprintf(os.Stderr, "drydock: the check after a sign-in: %v\n", err)
 			}
 		}}
-	for name, h := range (api.TerminalRoutes{Terminals: s.Terminals, Clock: env.Clock, Alive: svc.Alive}).Handlers() {
+	for name, h := range (api.TerminalRoutes{Terminals: s.Terminals, Clock: env.Clock}).Handlers() {
 		handlers[name] = h
 	}
 	routes := api.WorkspaceRoutes{Provisioner: s.Provisioner, Workspaces: s.Workspaces, Events: s.Events,
@@ -697,6 +704,12 @@ const jobFits = uint64(workShutdownWait - max(
 	subproc.DefaultWaitDelay+provision.RepauseTimeout+subproc.DefaultWaitDelay,
 	subproc.DefaultWaitDelay+container.UpSettle+subproc.DefaultWaitDelay))
 
+// terminalFits does not compile when one web terminal's end, cut off by
+// shutdown, could outlast workShutdownWait (terminal.EndBound: a kill or a
+// launch's wind-down, the container's removal with its own wind-down, and
+// the announcement), as jobFits above does for a job.
+const terminalFits = uint64(workShutdownWait - terminal.EndBound)
+
 // secretValues are the values of the secrets a workspace's repository is
 // granted, for its session server's log to mask. Asked on every terminal
 // read, so it touches the database at most once per workspace: the
@@ -885,8 +898,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 	// The web terminal: each relay and its helpers in work, so shutdown
 	// ends every one (kill, remove, terminal.ended) before the database
-	// closes. An end owes at most killWait (5 s) + removeTimeout (15 s) +
-	// emitTimeout (5 s), inside workShutdownWait.
+	// closes, within terminal.EndBound (terminalFits).
 	terminalWork := work.Child("terminal")
 	s.terminalWork.Store(terminalWork)
 	if err := s.Terminals.Start(terminalWork); err != nil {

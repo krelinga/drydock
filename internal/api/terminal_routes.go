@@ -22,7 +22,6 @@ type TerminalManager interface {
 	Input(id, owner string, in terminal.Input) error
 	Resize(id, owner string, cols, rows int) error
 	Close(id, by string) error
-	CloseOwner(owner string)
 }
 
 // TerminalRoutes serves the web terminal (per-workspace-claude design,
@@ -39,11 +38,10 @@ type TerminalManager interface {
 type TerminalRoutes struct {
 	Terminals TerminalManager
 	Clock     sys.Clock
-	// Alive re-checks the stream's session on every heartbeat, as the event
-	// stream does: a stream outlives the request that opened it, and a
-	// session ended some way the sign-out route never saw (`drydock
-	// passwd`, an expiry) ends its relays here.
-	Alive     func(ctx context.Context, c auth.Credential) (bool, error)
+	// Heartbeat is the gap between `: ping` comments. A session that ends
+	// some way the sign-out route never sees is the relay's to notice
+	// (terminal.Manager.OwnerAlive), stream or no stream; the stream ends
+	// with the relay's last frame.
 	Heartbeat time.Duration
 }
 
@@ -61,7 +59,8 @@ func (tr TerminalRoutes) Handlers() map[string]http.HandlerFunc {
 // Stable codes for the terminal's refusals.
 const (
 	// CodeTooManyTerminals: this device already holds as many terminals as
-	// one may.
+	// one may. Unreachable under the shared layout, whose one kind is one
+	// key (in_progress comes first); stage 2's per-workspace kind reaches it.
 	CodeTooManyTerminals = "too_many_terminals"
 	// CodeTerminalNotRunning: the program has not started yet; try again.
 	CodeTerminalNotRunning = "terminal_not_running"
@@ -160,8 +159,8 @@ func (tr TerminalRoutes) input(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxInputBody))
-	defer wipe(body)
+	body, buf, err := readBounded(http.MaxBytesReader(w, r.Body, maxInputBody))
+	defer wipe(buf)
 	if err != nil {
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, "The text was too long, or could not be read.", "")
 		return
@@ -187,6 +186,28 @@ func (tr TerminalRoutes) input(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// readBounded reads r into one buffer allocated once at its bound, so no
+// copy of what is typed is left behind by a growing slice; the caller wipes
+// buf (all of it), and body is buf's filled part. r is a MaxBytesReader at
+// maxInputBody, which refuses more.
+func readBounded(r io.Reader) (body, buf []byte, err error) {
+	buf = make([]byte, maxInputBody+1)
+	n := 0
+	for {
+		k, err := r.Read(buf[n:])
+		n += k
+		if err == io.EOF {
+			return buf[:n], buf, nil
+		}
+		if err != nil {
+			return nil, buf, err
+		}
+		if n == len(buf) {
+			return nil, buf, errors.New("input too long")
+		}
+	}
 }
 
 func (tr TerminalRoutes) resize(w http.ResponseWriter, r *http.Request) {
@@ -240,7 +261,6 @@ func (tr TerminalRoutes) screen(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusNotFound, CodeNotFound, "No such terminal.", "")
 		return
 	}
-	cred, _ := CredentialFrom(r.Context())
 	wt, err := tr.Terminals.Watch(id, who)
 	if err != nil {
 		refuse(w, err)
@@ -280,14 +300,6 @@ func (tr TerminalRoutes) screen(w http.ResponseWriter, r *http.Request) {
 				break wait
 			case <-tick:
 				tick, stopTick = sys.NewTimer(tr.Clock, beat)
-				if tr.Alive != nil {
-					if alive, err := tr.Alive(r.Context(), cred); err == nil && !alive {
-						tr.Terminals.CloseOwner(who)
-						return
-					} else if err != nil {
-						return
-					}
-				}
 				if _, err := io.WriteString(w, ": ping\n\n"); err != nil || rc.Flush() != nil {
 					return
 				}

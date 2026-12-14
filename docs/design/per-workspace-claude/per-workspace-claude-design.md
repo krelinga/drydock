@@ -415,6 +415,6 @@ meta-test covers them):
 | `POST /api/terminals/{tid}/resize` | `{"cols", "rows"}` |
 | `DELETE /api/terminals/{tid}` | *End*: kills the program. Any session's |
 
-A sign-out ends that session's relays, and *Sign out everywhere* ends every relay. The screen stream's heartbeat re-checks the session, so a session ended some way the sign-out route never sees (`drydock passwd`, an expiry) ends its relays within a beat.
+A sign-out ends that session's relays, and *Sign out everywhere* ends every relay. A running relay re-checks its owner's session every 30 s, whether or not a screen is open, so a session ended some way the sign-out route never sees (`drydock passwd`, an expiry) ends its relays within half a minute, and the sign-in it held is free again.
 
 Built so far: the relay (`internal/terminal`), and the routes and server wiring (`api.TerminalRoutes`, `login.SignInLauncher`, the sign-out hook and the check after a sign-in). The UI's terminal page is next, then the code-paste handshake's retirement (S7).

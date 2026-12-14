@@ -24,7 +24,9 @@
 //     from the relay itself (Watcher.Next); nothing here subscribes to
 //     internal/events, which keeps TestOnlySSESubscribes true.
 //   - **Nothing runs unwatched for ever.** A relay ends when its program
-//     exits, when its owner closes it or signs out, after Idle with nothing
+//     exits, when it is closed, when its owner signs out — or its session
+//     is found ended at the relay's own recheck (OwnerAlive), stream or no
+//     stream — after Idle with nothing
 //     typed and no resize (watching is not activity: a phone left on the page
 //     must not keep a signed-in `claude` running), and when the manager's
 //     life.Group stops. Every end kills the local process, then removes what

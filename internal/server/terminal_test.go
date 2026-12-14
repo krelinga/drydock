@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -76,7 +77,7 @@ func newTermRig(t *testing.T, good string) *termRig {
 	cfgDir := filepath.Join(dir, "claude-config")
 	os.MkdirAll(cfgDir, 0o700)
 	l := &fakeSignIn{fake: fake, cfgDir: cfgDir}
-	srv.Terminals.Launchers = map[terminal.Kind]terminal.Launcher{terminal.KindSignIn: l}
+	srv.Terminals.Launchers = map[terminal.Kind]terminal.Launcher{terminal.KindSignIn: l, "second": l}
 	var logMu sync.Mutex
 	var logged bytes.Buffer
 	srv.Terminals.Logf = func(f string, a ...any) { logMu.Lock(); fmt.Fprintf(&logged, f+"\n", a...); logMu.Unlock() }
@@ -286,6 +287,29 @@ func TestSignInTerminalEndToEnd(t *testing.T) {
 		t.Fatalf("a wrong code = %d", code)
 	}
 	s.until(t, "the wrong code refused", func(f terminal.Frame) bool { return strings.Contains(frameText(f), "Invalid code") })
+	// argv while the program still runs: the code went in through the PTY,
+	// never a process's arguments. The control: fakeclaude's own argv is
+	// found by the same walk.
+	var running bool
+	procs, _ := os.ReadDir("/proc")
+	for _, d := range procs {
+		b, err := os.ReadFile(filepath.Join("/proc", d.Name(), "cmdline"))
+		if err != nil {
+			continue
+		}
+		if bytes.Contains(b, []byte("auth\x00login\x00--claudeai")) {
+			running = true
+		}
+		x, y, _ := strings.Cut(bad, "#")
+		for _, part := range []string{bad, x, y} {
+			if bytes.Contains(b, []byte(part)) {
+				t.Errorf("a typed code is in /proc/%s/cmdline", d.Name())
+			}
+		}
+	}
+	if !running {
+		t.Error("control: fakeclaude's argv is in no /proc/*/cmdline while it runs")
+	}
 	if code, _ := g.call(t, req{method: "POST", path: inputPath + "?type=line", body: good}); code != http.StatusNoContent {
 		t.Fatalf("the right code = %d", code)
 	}
@@ -369,20 +393,55 @@ func TestSignInTerminalEndToEnd(t *testing.T) {
 		}
 	}
 	where := strings.Join(sinks(id), "\n")
-	if !strings.Contains(where, "what the server sent") || !strings.Contains(where, "drydock.db") {
+	if !strings.Contains(where, "what the server sent") || !strings.Contains(where, "drydock.db") || !strings.Contains(where, "the service log") {
 		t.Errorf("control: the sweep found the terminal id only in %q", where)
 	}
 }
 
-// A sign-out ends the terminals its session opened; another device may End
-// one it cannot see.
+// ownerOf is the terminal owner a cookie is: its auth session's id, the
+// SHA-256 of the cookie (internal/auth).
+func ownerOf(cookie string) string {
+	sum := sha256.Sum256([]byte(cookie))
+	return hex.EncodeToString(sum[:])
+}
+
+// openAs opens a terminal of the rig's second kind for cookie's session,
+// past the routes (which offer only the one fleet-wide sign-in): two
+// sessions each holding one is what a sign-out's reach is measured on.
+func (g *termRig) openAs(t *testing.T, cookie string) string {
+	t.Helper()
+	v, err := g.r.srv.Terminals.Open(context.Background(), terminal.OpenRequest{Owner: ownerOf(cookie), Kind: "second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.ID
+}
+
+func (g *termRig) holds(cookie string) int { return len(g.r.srv.Terminals.Current(ownerOf(cookie))) }
+
+// waitEnded waits for terminal.ended of id with reason on the stream.
+func waitEnded(t *testing.T, evs *streamRecorder, id string, reason terminal.Reason) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		for _, line := range strings.Split(evs.text(), "\n") {
+			if strings.Contains(line, string(events.KindTerminalEnded)) && strings.Contains(line, id) &&
+				strings.Contains(line, `"reason":"`+string(reason)+`"`) {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("terminal %s never ended %s:\n%s", id, reason, evs.text())
+		}
+	}
+}
+
+// Another device may End a terminal it cannot see, and only with the UI's
+// Origin. A sign-out ends the terminals its own session opened and no
+// other's (the control: the other session's, still open); Sign out
+// everywhere ends every one.
 func TestSignInTerminalEnds(t *testing.T) {
 	g := newTermRig(t, "unused#unused")
 	evs := g.r.record(t, req{cookie: g.cookie})
-	ended := func(reason terminal.Reason) {
-		t.Helper()
-		evs.waitFor(t, `"reason":"`+string(reason)+`"`)
-	}
 	other := g.r.signInAgain(t)
 	id := g.open(t, other)
 	if code, _ := g.call(t, req{method: "DELETE", path: "/api/terminals/" + id, origin: "https://evil.example"}); code != http.StatusForbidden {
@@ -391,14 +450,46 @@ func TestSignInTerminalEnds(t *testing.T) {
 	if code, _ := g.call(t, req{method: "DELETE", path: "/api/terminals/" + id}); code != http.StatusAccepted {
 		t.Errorf("End from another device = %d", code)
 	}
-	ended(terminal.ReasonClosed)
+	waitEnded(t, evs, id, terminal.ReasonClosed)
 
-	id = g.open(t, other)
+	third := g.r.signInAgain(t)
+	a := g.open(t, other)
+	b := g.openAs(t, third)
 	if code, _ := g.call(t, req{method: "DELETE", path: "/api/auth/session", cookie: other}); code != http.StatusNoContent {
 		t.Fatalf("sign out = %d", code)
 	}
-	ended(terminal.ReasonSignedOut)
-	if code, _ := g.call(t, req{method: "DELETE", path: "/api/terminals/" + id}); code != http.StatusNotFound {
+	waitEnded(t, evs, a, terminal.ReasonSignedOut)
+	if code, _ := g.call(t, req{method: "DELETE", path: "/api/terminals/" + a}); code != http.StatusNotFound {
 		t.Errorf("End after the sign-out ended it = %d", code)
+	}
+	if g.holds(third) != 1 {
+		t.Fatalf("control: another session's terminal after one device signed out: %d", g.holds(third))
+	}
+	c := g.open(t, g.cookie)
+	if code, _ := g.call(t, req{method: "DELETE", path: "/api/auth/sessions"}); code != http.StatusNoContent {
+		t.Fatalf("sign out everywhere = %d", code)
+	}
+	waitEnded(t, evs, b, terminal.ReasonSignedOut)
+	waitEnded(t, evs, c, terminal.ReasonSignedOut)
+}
+
+// A session ended some way the sign-out route never sees — here its row
+// revoked in the store, as `drydock passwd` does from another process —
+// ends its terminal at the next recheck, with no screen open; the control is
+// another session's terminal, which runs on.
+func TestSignInTerminalEndsWithItsSession(t *testing.T) {
+	g := newTermRig(t, "unused#unused")
+	g.r.srv.Terminals.Recheck = 100 * time.Millisecond
+	evs := g.r.record(t, req{cookie: g.cookie})
+	other := g.r.signInAgain(t)
+	a := g.open(t, other)
+	g.openAs(t, g.cookie)
+	if err := g.r.srv.Auth.Sessions.Revoke(context.Background(), ownerOf(other)); err != nil {
+		t.Fatal(err)
+	}
+	waitEnded(t, evs, a, terminal.ReasonSignedOut)
+	time.Sleep(300 * time.Millisecond) // three rechecks
+	if g.holds(g.cookie) != 1 {
+		t.Errorf("control: a live session's terminal ended too")
 	}
 }

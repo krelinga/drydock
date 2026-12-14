@@ -460,6 +460,62 @@ func TestRelayIdle(t *testing.T) {
 	}
 }
 
+// A relay whose owner's session has ended some way no route saw (an
+// expiry, `drydock passwd`) ends at the next recheck, stream or no stream.
+// The control: another session's relay, alive, runs on past the same
+// recheck.
+func TestRelayOwnerRecheck(t *testing.T) {
+	clock := sys.NewFakeClock(time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC))
+	e := newEnv(t, clock, &launcher{})
+	var mu sync.Mutex
+	dead := map[string]bool{}
+	e.m.OwnerAlive = func(_ context.Context, owner string) (bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return !dead[owner], nil
+	}
+	e.m.Recheck = time.Minute
+	a := e.open(t, alice)
+	b, err := e.m.Open(context.Background(), terminal.OpenRequest{Owner: bob, Kind: "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []struct{ id, owner string }{{a.ID, alice}, {b.ID, bob}} {
+		w, _ := e.m.Watch(v.id, v.owner)
+		screenUntil(t, w, "the banner", func(_ terminal.Frame, s string) bool { return strings.Contains(s, "child ready") })
+	}
+	waitTimers(t, clock, time.Minute, 2)
+	clock.Advance(time.Minute) // both alive: both run on
+	waitTimers(t, clock, time.Minute, 2)
+	select {
+	case v := <-e.ended:
+		t.Fatalf("ended while its session held: %+v", v)
+	default:
+	}
+	mu.Lock()
+	dead[alice] = true
+	mu.Unlock()
+	clock.Advance(time.Minute)
+	end := waitEnd(t, e)
+	if end.ID != a.ID || *end.Reason != terminal.ReasonSignedOut {
+		t.Fatalf("ended: %+v", end)
+	}
+	if got := e.m.Current(bob); len(got) != 1 {
+		t.Errorf("control: bob's relay after alice's session ended: %+v", got)
+	}
+	e.m.Close(b.ID, bob)
+	waitEnd(t, e)
+}
+
+func waitTimers(t *testing.T, c *sys.FakeClock, d time.Duration, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); c.WaitingFor(d) < n; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d timers for %s, want %d", c.WaitingFor(d), d, n)
+		}
+	}
+}
+
 func waitTimer(t *testing.T, c *sys.FakeClock, d time.Duration) {
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); c.WaitingFor(d) == 0; time.Sleep(time.Millisecond) {
