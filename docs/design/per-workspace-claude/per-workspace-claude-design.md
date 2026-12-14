@@ -54,6 +54,8 @@ A **per-instance mode** (one switch) in which:
 | 6 | `DISABLE_AUTOUPDATER` | **Off: Claude Code auto-updates.** Drydock drops the assumptions an update could silently break (below). The owner confirmed four of the specifics:<br>• secrets reach the session through the wrapper's environment, not `CLAUDE_ENV_FILE`;<br>• Drydock chooses the `--session-id <uuid>`, and a restart uses `--resume <uuid>`;<br>• the variables that disable Remote Control stay refused as reserved secret names, as today;<br>• an update may land during a live session | Updates matter more than the pin |
 | 7 | Per workspace or per instance? | **Per instance**, one switch | Less code |
 | 8 | Pre-seeding and migration | **No pre-seeding** by the Feature, and **no migration**. The mode starts from a clean slate: Drydock refuses to switch while any workspace exists. Containers, rows and the shared volume are not carried over; the shared volume is left for the operator to remove by hand | Keeps the code small |
+| 9 | *Restart session* | **A fifth button**: *End*, then resume by the stored UUID | "Sounds good". It is what decision 6's condition asks for: restart a session's environment and pick up the conversation |
+| 10 | Does a workspace Start or rebuild resume the session? | **No.** The operator presses *Restart session* or *New session* | "Ok for now, I might revisit once I get a chance to use it a few times." It fits *never auto-start* |
 
 ## What the operator does
 
@@ -112,11 +114,10 @@ A **per-instance mode** (one switch) in which:
 - **Restart session** is what the owner's condition for decision 6 asked for: "restart a session's
   environment and pick up the conversation". It is *End*, then the wrapper started again with the
   **stored** UUID, so it resumes. A resume after a stop reattached the same app session in Spike 10 #5
-  (`--resume <id> --rc`) and Spike 06 #7 (`--continue`). It is a fifth button, for the owner to
-  confirm.
+  (`--resume <id> --rc`) and Spike 06 #7 (`--continue`). It is a fifth button (decision 9).
 - **A workspace Start or rebuild does not resume the session.** The container comes up without one,
   and the operator presses *Restart session* (to resume) or *New session*. That fits *never
-  auto-start*. It is for the owner to confirm, alongside the fifth button.
+  auto-start* (decision 10).
 - **The laptop** runs `tmux attach -t drydock` from VS Code's attached terminal. The card shows the
   command to copy.
 - **The card** shows:
