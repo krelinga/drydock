@@ -486,6 +486,50 @@ var Table = []Route{
 		Name: "claude.login.cancel", Doc: "DELETE /api/auth/claude/login/:lid",
 	},
 
+	// ---- the web terminal (per-workspace-claude design, stage 1) -------
+	//
+	// Every route is session-scoped: no token reaches a terminal, since
+	// *Sign in* is a shell by another name (the design's *Security*). A
+	// terminal belongs to the auth session that opened it; any other gets
+	// 404, as an unknown id does, but may End one (one operator).
+	{
+		Method: "POST", Pattern: "/api/terminals", Mux: MuxAPI,
+		// Open: {kind: "signin", cols, rows}. 202 {terminal_id}, after
+		// terminal.opened is written. An open one of that kind is 409
+		// in_progress with its id in detail: re-attach, or End it.
+		Auth: AuthRequired, Mutating: true, Scope: auth.ScopeSession,
+		Name: "terminals.open", Doc: "POST /api/terminals",
+	},
+	{
+		Method: "GET", Pattern: "/api/terminals/{tid}/screen", Mux: MuxAPI,
+		// The rendered frames, as SSE, read from the relay — never the
+		// event log. no-store. Not Mutating: it attaches to a relay this
+		// session already opened with an Origin-checked POST, and changes
+		// nothing (the design's *Security*: a websocket upgrade would be an
+		// unchecked GET, so none is used).
+		Auth: AuthRequired, Scope: auth.ScopeSession,
+		Name: "terminals.screen", Doc: "GET /api/terminals/:tid/screen",
+	},
+	{
+		Method: "POST", Pattern: "/api/terminals/{tid}/input", Mux: MuxAPI,
+		// ?type=line|text with the raw text as the body, or ?key=<name>.
+		// What is typed — a login code included — is never logged, stored
+		// or made an event, and never enters a URL or a JSON string.
+		Auth: AuthRequired, Mutating: true, Scope: auth.ScopeSession,
+		Name: "terminals.input", Doc: "POST /api/terminals/:tid/input",
+	},
+	{
+		Method: "POST", Pattern: "/api/terminals/{tid}/resize", Mux: MuxAPI,
+		Auth: AuthRequired, Mutating: true, Scope: auth.ScopeSession,
+		Name: "terminals.resize", Doc: "POST /api/terminals/:tid/resize",
+	},
+	{
+		Method: "DELETE", Pattern: "/api/terminals/{tid}", Mux: MuxAPI,
+		// End: kills the program. Settled by terminal.ended.
+		Auth: AuthRequired, Mutating: true, Scope: auth.ScopeSession,
+		Name: "terminals.close", Doc: "DELETE /api/terminals/:tid",
+	},
+
 	// ---- the event stream ------------------------------------------------
 	{
 		Method: "GET", Pattern: "/api/events", Mux: MuxAPI,

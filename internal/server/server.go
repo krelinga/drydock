@@ -75,6 +75,7 @@ import (
 	"github.com/krelinga/drydock/internal/subproc"
 	"github.com/krelinga/drydock/internal/supervisor"
 	"github.com/krelinga/drydock/internal/sys"
+	"github.com/krelinga/drydock/internal/terminal"
 	"github.com/krelinga/drydock/internal/usage"
 	"github.com/krelinga/drydock/internal/vscode"
 	"github.com/krelinga/drydock/internal/web"
@@ -114,6 +115,11 @@ type Server struct {
 	// Login is the handshake (§7.2). Its Launcher is a test's seam, set
 	// between New and Serve.
 	Login *login.Manager
+	// Terminals is the web terminal's relay (per-workspace-claude design,
+	// stage 1): *Sign in* runs plain `claude` in the login container on
+	// the shared volume. Its Launchers are a test's seam, set between New
+	// and Serve.
+	Terminals *terminal.Manager
 	// Usage measures each workspace's memory and disk and the workspace
 	// filesystem (§6 *Resources*, §12 *Disk full*). Nil when env has no
 	// Disk, which only a test's env lacks; its fields are a test's seam.
@@ -144,6 +150,9 @@ type Server struct {
 	// loginWork is the login handshake's group in Serve's work, stored
 	// likewise: a test stops it to see the begin route refuse.
 	loginWork atomic.Pointer[life.Group]
+	// terminalWork is the web terminal's group in Serve's work, stored for
+	// a test's look at it.
+	terminalWork atomic.Pointer[life.Group]
 	// supervisorWork is the session supervisors' group in Serve's work,
 	// stored for tests that wait for it.
 	supervisorWork atomic.Pointer[life.Group]
@@ -345,8 +354,16 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 	// A sign-out closes the preview websockets its sessions authorized at
 	// once; anything else that ends a preview session — `drydock passwd`, a
 	// disabled port, an expiry — closes them at the proxy's next recheck.
+	// A sign-out also ends the web terminals its session opened, and Sign
+	// out everywhere every one (s.Terminals is made below; a sign-out is
+	// served only once Serve runs).
 	handlers := api.SessionRoutes{Auth: svc, Revoked: func(all bool, id string) {
 		s.Proxy.CloseWhere(func(t preview.Target) bool { return all || t.AuthSessionID == id })
+		if all {
+			s.Terminals.CloseAllOwners()
+		} else {
+			s.Terminals.CloseOwner(id)
+		}
 	}}.Handlers()
 	for name, h := range (api.SupervisorRoutes{Provisioner: s.Provisioner, Workspaces: s.Workspaces, Logs: s.supervisorLogs}).Handlers() {
 		handlers[name] = h
@@ -416,6 +433,37 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 			UID: os.Getuid(), GID: os.Getgid(), Clock: env.Clock},
 		Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
 	for name, h := range (api.ClaudeRoutes{Watch: s.Identity, Login: s.Login}).Handlers() {
+		handlers[name] = h
+	}
+	// The web terminal (per-workspace-claude design, *Stage 1, as decided*):
+	// *Sign in* is the login container running plain `claude` (S1), and
+	// when it ends the watch checks the volume (S6) — a check, not the
+	// handshake's LoggedIn, since a human-read screen tells Drydock nothing
+	// about whether a login happened. A check that finds one announces
+	// auth.identity, which resumes every workspace waiting on a sign-in.
+	s.Terminals = &terminal.Manager{Events: s.Events, Clock: env.Clock,
+		Launchers: map[terminal.Kind]terminal.Launcher{
+			terminal.KindSignIn: login.SignInLauncher{Docker: login.DockerLauncher{Run: subproc.Exec{}, Volumes: containers,
+				Image: claudeImage, Volume: cfg.ClaudeVolume, LabelPrefix: cfg.LabelPrefix,
+				UID: os.Getuid(), GID: os.Getgid(), Clock: env.Clock}},
+		},
+		Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) },
+		// A session ended some way the sign-out route never sees —
+		// `drydock passwd`, an expiry — ends its terminals at the next
+		// recheck, whether or not a screen is open.
+		OwnerAlive: func(ctx context.Context, owner string) (bool, error) {
+			return svc.Sessions.Alive(ctx, owner)
+		},
+		OnEnd: func(ctx context.Context, v terminal.View) {
+			// At shutdown the watch is stopping too: nothing to ask.
+			if v.Kind != terminal.KindSignIn || ctx.Err() != nil {
+				return
+			}
+			if err := s.Identity.Trigger(); err != nil {
+				fmt.Fprintf(os.Stderr, "drydock: the check after a sign-in: %v\n", err)
+			}
+		}}
+	for name, h := range (api.TerminalRoutes{Terminals: s.Terminals, Clock: env.Clock}).Handlers() {
 		handlers[name] = h
 	}
 	routes := api.WorkspaceRoutes{Provisioner: s.Provisioner, Workspaces: s.Workspaces, Events: s.Events,
@@ -656,6 +704,12 @@ const jobFits = uint64(workShutdownWait - max(
 	subproc.DefaultWaitDelay+provision.RepauseTimeout+subproc.DefaultWaitDelay,
 	subproc.DefaultWaitDelay+container.UpSettle+subproc.DefaultWaitDelay))
 
+// terminalFits does not compile when one web terminal's end, cut off by
+// shutdown, could outlast workShutdownWait (terminal.EndBound: a kill or a
+// launch's wind-down, the container's removal with its own wind-down, and
+// the announcement), as jobFits above does for a job.
+const terminalFits = uint64(workShutdownWait - terminal.EndBound)
+
 // secretValues are the values of the secrets a workspace's repository is
 // granted, for its session server's log to mask. Asked on every terminal
 // read, so it touches the database at most once per workspace: the
@@ -841,6 +895,14 @@ func (s *Server) Serve(ctx context.Context) error {
 	s.loginWork.Store(loginWork)
 	if err := s.Login.Start(loginWork); err != nil {
 		fmt.Fprintf(os.Stderr, "drydock: login: %v\n", err)
+	}
+	// The web terminal: each relay and its helpers in work, so shutdown
+	// ends every one (kill, remove, terminal.ended) before the database
+	// closes, within terminal.EndBound (terminalFits).
+	terminalWork := work.Child("terminal")
+	s.terminalWork.Store(terminalWork)
+	if err := s.Terminals.Start(terminalWork); err != nil {
+		fmt.Fprintf(os.Stderr, "drydock: terminal: %v\n", err)
 	}
 	// Memory and disk, on their own cadence (§6 *Resources*): measurements
 	// for the card, published live and never written to the event log.

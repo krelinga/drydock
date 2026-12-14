@@ -82,6 +82,11 @@
 // the PTY has ended by itself) and then keeps listing for up to RemoveSettle
 // (3 s), and every launch first sweeps all other login containers.
 //
+// SignInLauncher is the web terminal's *Sign in* (per-workspace-claude
+// design, S1): the same container, labelled with the terminal's id, running
+// plain interactive `claude` in SignInDir, a tmpfs of its own, on the
+// terminal relay's PTY (internal/terminal). It sweeps nothing at launch.
+//
 // logintest.Launcher runs fakeclaude on a PTY directly (through the same
 // StartPTY) for the component tier. A success reaches the supervisors only
 // through the watch: the check it asks for stores the live login and calls

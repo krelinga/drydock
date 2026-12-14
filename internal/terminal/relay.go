@@ -161,8 +161,13 @@ const (
 	// DefaultIdle ends a relay nobody has typed into or resized for this
 	// long. Long enough to sign in at claude.ai in another tab and come back.
 	DefaultIdle = 15 * time.Minute
-	// DefaultMaxPerOwner bounds the relays one auth session holds.
+	// DefaultMaxPerOwner bounds the relays one auth session holds. Under
+	// the shared layout there is one key, so it is never reached until
+	// stage 2's per-workspace kind.
 	DefaultMaxPerOwner = 2
+	// DefaultRecheck is how often a running relay asks whether its owner's
+	// auth session still holds (OwnerAlive), stream or no stream.
+	DefaultRecheck = 30 * time.Second
 	// DefaultCols × DefaultRows is the PTY until the page says its size.
 	DefaultCols = 80
 	DefaultRows = 24
@@ -188,6 +193,15 @@ const (
 	// emitTimeout bounds writing one event, owed after a shutdown.
 	emitTimeout = 5 * time.Second
 )
+
+// EndBound is the longest one relay's end can take once shutdown has cut it
+// off, which the server's shutdown wait must hold (internal/server's
+// terminalFits). One of: the kill's wait for a running program, or — for a
+// launch abandoned before it had one — its cancelled docker commands winding
+// down (subproc's WaitDelay); then the Launcher's Remove, plus a WaitDelay
+// for a docker command still running when its bound fires; then the
+// announcement. OnEnd's own work is the callee's to bound.
+const EndBound = max(killWait, subproc.DefaultWaitDelay) + removeTimeout + subproc.DefaultWaitDelay + emitTimeout
 
 // Keys are the named keys Input accepts: the key row of Spike 11's page.
 // The four arrows are their final byte; Input prefixes ESC [ or, in the
@@ -216,6 +230,14 @@ type Manager struct {
 	// announced, under the relay's context (which may have ended: the
 	// callee bounds its own work).
 	OnEnd func(ctx context.Context, v View)
+	// OwnerAlive, when set, is asked every Recheck while a relay runs
+	// whether its owner's auth session still holds; one that does not ends
+	// the relay (signed_out). It covers every way a session ends that the
+	// sign-out route never sees — `drydock passwd`, an expiry — whether or
+	// not a screen stream is open. An error is no verdict: the relay runs on.
+	OwnerAlive func(ctx context.Context, owner string) (bool, error)
+	// Recheck is OwnerAlive's interval; zero is DefaultRecheck.
+	Recheck time.Duration
 
 	mu    sync.Mutex
 	g     *life.Group
@@ -802,9 +824,26 @@ func (t *relay) drive(ctx context.Context, p *Proc) Reason {
 		if left <= 0 {
 			return ReasonIdle
 		}
-		idle, stop := sys.NewTimer(m.Clock, left)
+		idle, stopIdle := sys.NewTimer(m.Clock, left)
+		var recheck <-chan time.Time
+		stopRecheck := func() {}
+		if m.OwnerAlive != nil {
+			every := m.Recheck
+			if every <= 0 {
+				every = DefaultRecheck
+			}
+			recheck, stopRecheck = sys.NewTimer(m.Clock, every)
+		}
+		stop := func() { stopIdle(); stopRecheck() }
 		select {
 		case <-idle:
+			stopRecheck()
+			continue
+		case <-recheck:
+			stopIdle()
+			if alive, err := m.OwnerAlive(ctx, t.owner); err == nil && !alive {
+				return ReasonSignedOut
+			}
 			continue
 		case <-p.Exited():
 			stop()
