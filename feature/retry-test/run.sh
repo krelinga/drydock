@@ -27,10 +27,13 @@ trap 'rm -rf "$work"' EXIT
 # be exactly `command -v curl`, the probe `curl --help`, or fetch's own
 # `curl -fsSL $CURL_RETRY`; anything else (tabs, `$(curl`, `| curl`) is bare.
 bare=$(sed -e 's/^[[:space:]]*#.*//' "$src/install.sh" | awk '
-	{ line = $0; gsub(/[();|&{}`]/, " ", line); n = split(line, w, /[ \t]+/)
-	  for (i = 1; i <= n; i++) if (w[i] == "curl") {
+	{ line = $0; gsub(/[();|&{}`"\047\\]/, " ", line); n = split(line, w, /[ \t]+/)
+	  for (j = 1; j <= n; j++) sub(/.*\//, "", w[j])
+	  for (i = 1; i <= n; i++) if (w[i] == "wget") print NR ": " $0
+	  else if (w[i] == "curl") {
 	    if (w[i-1] == "-v" && w[i-2] == "command") continue
 	    if (w[i-3] == "dnf" && w[i-2] == "install" && w[i-1] == "-y") continue
+	    if (w[i-1] == "$need") continue
 	    if (w[i+1] == "--help") continue
 	    if (w[i+1] == "-fsSL" && w[i+2] == "$CURL_RETRY") continue
 	    print NR ": " $0 } }')

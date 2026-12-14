@@ -77,8 +77,9 @@ if command -v apk >/dev/null 2>&1; then need="$need libgcc libstdc++"; fi
 # needs curl 7.71; an older curl keeps --retry alone (transient errors only).
 # No --retry-delay: giving one turns off curl's exponential backoff (1s, 2s,
 # 4s ...), which is what rides out a longer blip. --connect-timeout and
-# --max-time make a stall an error, which is then retried; --max-time is per
-# attempt and sized for the ~200 MB Claude binary on a slow link. A download
+# --speed-limit/--speed-time make a stall (under 1 KB/s for 60 s) an error,
+# which is then retried; there is no --max-time, since a slow but moving link
+# must be able to finish the ~200 MB Claude binary. A download
 # is always written with -o (never captured with $(...)): curl truncates the
 # file on a retry, but a retry appends to bytes already written to stdout.
 # The checksum checks after each download are unchanged.
@@ -87,7 +88,7 @@ if curl --help all 2>/dev/null | grep -q -e --retry-all-errors; then
 else
 	CURL_RETRY="--retry 5"
 fi
-CURL_RETRY="$CURL_RETRY --connect-timeout 15 --max-time 1800"
+CURL_RETRY="$CURL_RETRY --connect-timeout 15 --speed-limit 1024 --speed-time 60"
 fetch() {
 	# shellcheck disable=SC2086 # word splitting is the point
 	curl -fsSL $CURL_RETRY "$@"
@@ -195,7 +196,11 @@ install_claude() {
 		echo "drydock feature: could not fetch Claude Code $v's release manifest; is $v a released version?" >&2
 		exit 1
 	}
-	sha=$(jq -r --arg p "$platform" '.platforms[$p].checksum // empty' <"$manifest")
+	sha=$(jq -r --arg p "$platform" '.platforms[$p].checksum // empty' <"$manifest") || {
+		rm -f "$manifest"
+		echo "drydock feature: could not read Claude Code $v's release manifest (it is not valid JSON)" >&2
+		exit 1
+	}
 	rm -f "$manifest"
 	echo "$sha" | grep -Eqx '[0-9a-f]{64}' || {
 		echo "drydock feature: Claude Code $v's manifest has no checksum for $platform" >&2
@@ -213,6 +218,7 @@ install_claude() {
 
 	dest=$PREFIX/claude/$v
 	mkdir -p "$dest"
+	say "downloading Claude Code $v…"
 	fetch -o "$dest/claude.download" "$CLAUDE_DOWNLOADS/$v/$platform/claude"
 	got=$(sha256sum "$dest/claude.download" | cut -d' ' -f1)
 	[ "$got" = "$sha" ] || {
