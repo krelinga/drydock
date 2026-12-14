@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.0](https://github.com/krelinga/drydock/compare/v0.19.4...v0.20.0) (2026-12-14)
+
+
+### Features
+
+* the web terminal's relay, with the server-side renderer ([#227](https://github.com/krelinga/drydock/issues/227)) ([035c520](https://github.com/krelinga/drydock/commit/035c5209f93f745609b25739167e41950c30f287))
+
 ## [0.19.4](https://github.com/krelinga/drydock/compare/v0.19.3...v0.19.4) (2026-12-11)
 
 
