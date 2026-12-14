@@ -475,7 +475,10 @@ Design §14 orders the phases so the riskiest unknown resolves first.
    owner's phone run done: usable; the server-side renderer preferred, xterm.js only with WebGL,
    since under `internal/web.CSP` its DOM renderer is broken; type in portrait, the keyboard covers
    the view in landscape; a live `claude` conversation at phone width owed, the harness's live mode
-   having shown signed out even after a sign-in; cause undiagnosed).
+   having shown signed out even after a sign-in; cause undiagnosed). Its items 2–10, the
+   per-workspace mode's preconditions, have a harness of their own (`harness-11-per-workspace/`:
+   real containers, a config volume each, a stand-in wrapper and broker); its account-free rows
+   are measured, the owner's run (two sign-ins, then mostly yes/no) is owed.
 1. **Front door** — done, and deployed for real.
 2. **Walking skeleton** — done, reboot drill included.
 3. **Credentials** — done.

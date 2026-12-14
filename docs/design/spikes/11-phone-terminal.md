@@ -28,6 +28,9 @@ the server-side renderer.**
 - **Date:** 2026-12-11.
 - **Harness:** [`harness-11-phone-terminal/`](harness-11-phone-terminal/). It is one Go program with
   a page. Its README names the command for each result.
+- **Items 2–10** of the [per-workspace design](../per-workspace-claude/per-workspace-claude-design.md)'s
+  Spike 11 plan are [their own part](#items-210-the-per-workspace-checks) of this report, with
+  their own harness, [`harness-11-per-workspace/`](harness-11-per-workspace/).
 
 ---
 
@@ -136,3 +139,217 @@ measured" means the owner did not report it.
   conversation screen, or whether a maintained emulator should replace it (#217's "chosen at build
   time"). The slight spacing mismatch the owner saw in the server view is possibly the subset's
   wide-character handling (the Limits above), not established.
+
+---
+
+## Items 2–10: the per-workspace checks
+
+**Status (2026-12-14): harness built; the account-free rows measured; the owner's run owed.** The
+[per-workspace design](../per-workspace-claude/per-workspace-claude-design.md#spike-11-what-is-still-owed)
+lists items 2–10 as preconditions of its stage 2. They need the owner's signed-in account, so they
+are owner (H) steps. [`harness-11-per-workspace/`](harness-11-per-workspace/) scripts everything
+around the two sign-ins, so the owner mostly answers yes/no, and writes a run record with a value
+for every row below. Its README names the steps, the questions, and what to have ready.
+
+- **The owner's run:** `cd docs/design/spikes/harness-11-per-workspace && ./run.sh` in a terminal
+  of this devcontainer, with the Claude app on the phone. About 2 h 15 min, an hour of which is
+  item 3's soak (`--soak-min 0` skips it: about 1 h 15 min). `./run.sh --dry-run` prints the whole
+  plan. Paste the record's rows into the tables below.
+- **The account-free rows:** `./run.sh offline`, Docker only, about 10 minutes. Measured
+  2026-12-14 on this devcontainer's docker-in-docker (Docker 29.8.2), Claude Code `2.1.289` as the
+  Feature installs it, tmux 3.3a (Debian 12). Run record `20261214T193835Z-offline`; about 10 minutes.
+- **Real or stand-in.** Claude Code is real, installed by the Feature's own `install.sh`, in
+  containers configured as the mode would: a config volume each, no `DISABLE_AUTOUPDATER`, no
+  `CLAUDE_ENV_FILE`, nothing seeded. The wrapper (`drydock-session`) and the broker are
+  **stand-ins written to the design's text**, since neither exists yet. The broker client is the
+  Feature's real `drydock-secrets`. The offline wrapper rows run a stand-in `claude`
+  (`standin-claude`), because what they measure is the wrapper.
+- **The rules.** Every container and volume is the harness's own: named `ddspike11-<run>-<part>`,
+  labelled `dd-spike-11=1`, and removed on every exit. The harness never reads, prints or copies a
+  credential: only the file's mtime and two timestamps, and `auth status`'s `loggedIn`,
+  `authMethod` and whether `orgId` is present. It never runs `claude auth logout`.
+
+### Found so far (offline)
+
+- **tmux runs `new-session -- <argv>` without a shell** (5.1, with its control 5.2). The design's
+  open question about New session's step 2 is settled for tmux 3.3a.
+- **The gate reads what the design expects.** `auth status --json` reports `loggedIn: true` for a
+  login whose `refreshTokenExpiresAt` has passed (4.5), as for an expired access token (4.4). So a
+  lapsed login reads as signed in until something refreshes, as the design's *the sign-in gate is a
+  convenience* says. Without `oauthAccount`, `orgId` is absent while `loggedIn` is true (4.6), so
+  gating on both closes the gate exactly where Remote Control would be silently ignored.
+- **The budget holds at the design's scale.** A `claude` that crashes after 80 s parks the wrapper
+  on its fifth crash (6.15), about seven minutes in, and the parked pane stays with its sentence
+  (6.16). The reset after a 10-minute run, with a control that parks, is in the harness's tests.
+- **A broker outage's sentence is lost** (8.4). As the design words it, an exit `69` ends the
+  session, and a wrapper that exits takes its tmux session with it: `drydock-secrets`'s line goes
+  too, so *View session* has nothing to show. The design's *"a broker outage fails the session's
+  start loudly, in the pane"* needs the wrapper to stay open on `69` as it does when parked (or
+  tmux's `remain-on-exit`). **The design should change before stage 2.**
+- **An update installs where nothing looks** (7.1–7.3). Over the Feature's install, `claude update`
+  put `2.1.346` under `~/.local/share/claude/versions/` with a `~/.local/bin/claude` link. The
+  container's `PATH` (the Feature's `/usr/local/drydock/bin` first) still finds the Feature's
+  `2.1.289`, and so would the wrapper; only a login shell finds the new one. A rebuild then drops
+  `~/.local` altogether. So with the Feature's install as it is, the version **does not move**,
+  silently: the failure the design's *An update can silently fail to happen* feared. Whether the
+  auto-updater does the same during a live session is row 7.5. The mode needs the install changed
+  (for instance `~/.local/bin` first on `PATH`, and `~/.local` on a volume that survives a
+  rebuild), and the card's version is what would show it.
+- At the first-run screen, signed out, nothing updated in 120 s (7.4).
+
+<!-- per-workspace rows: begin -->
+
+### 2 — Several logins on one account
+
+A signs in, then B. Then: is A still signed in, was its credential rewritten, does it still answer.
+Then what A's login can do to B's session: list it (`--teleport`'s picker), read it (`--teleport
+<id>`), and take it (B's transcript, which holds no credential, resumed in A with
+`--remote-control`). Last, what claude.ai lists before and after the volumes go without a logout.
+
+| # | Measurement | Result | Mode |
+|---|---|---|---|
+| 2.1 | A still signed in after B signs in (auth status) | owed (H) | owner |
+| 2.2 | A's credential file rewritten by B's sign-in (its mtime) | owed (H) | owner |
+| 2.3 | A answers a model request after B signs in (claude -p) | owed (H) | owner |
+| 2.4 | A's and B's orgId | owed (H) | owner |
+| 2.5 | A's credential lists B's session (claude --teleport picker, in A) | owed (H) | owner |
+| 2.6 | A's credential reads B's session (claude --teleport <B's id>, in A) | owed (H) | owner |
+| 2.7 | A's credential takes B's app session (B's transcript resumed in A with --remote-control) | owed (H) | owner |
+| 2.8 | B's session after that take-over | owed (H) | owner |
+| 2.9 | the app shows the turn A sent in B's session | owed (H) | owner |
+| 2.10 | Claude Code logins claude.ai lists, before the volumes are removed | owed (H) | owner |
+| 2.11 | the same, after the volumes are removed with no logout | owed (H) | owner |
+| 2.12 | the owner's other logins still signed in at the end | owed (H) | owner |
+
+### 3 — Two configs running Remote Control for an hour
+
+Both sessions live for the soak, a sample every 5 minutes. A real login's access token lasts about
+eight hours, so the run offers to set each container's `expiresAt` to now + 10 min first (one
+timestamp, in place), which puts a refresh inside the hour. App turns at the start and the end.
+
+| # | Measurement | Result | Mode |
+|---|---|---|---|
+| 3.1 | access-token expiry shortened before the sessions start | owed (H) | owner |
+| 3.2 | A: a refresh during the soak (expiresAt moved) | owed (H) | owner |
+| 3.3 | B: a refresh during the soak | owed (H) | owner |
+| 3.4 | A: its session through the soak | owed (H) | owner |
+| 3.5 | B: its session through the soak | owed (H) | owner |
+| 3.6 | A: app turns answered at the soak's start and end | owed (H) | owner |
+| 3.7 | B: app turns answered at the soak's start and end | owed (H) | owner |
+| 3.8 | auth status through the soak | owed (H) | owner |
+
+### 4 — *Sign in*, and `auth status` as the gate
+
+Plain interactive `claude` in a tmux session in the folder, this terminal attached, the owner
+through the theme, the login and the trust, then `/exit`. The synthetic rows use fake tokens in
+throwaway configs.
+
+| # | Measurement | Result | Mode |
+|---|---|---|---|
+| 4.1 | auth status --json: no credential file | `loggedIn=false`, `authMethod=none`, no `orgId` | offline |
+| 4.2 | auth status --json: blanked credential | `loggedIn=false`, `authMethod=none`, no `orgId`: the same as no file (Spike 01) | offline |
+| 4.3 | auth status --json: valid, far from expiry | `loggedIn=true`, `authMethod=claude.ai`, `orgId` present | offline |
+| 4.4 | auth status --json: access token expired | `loggedIn=true`, `orgId` present: expiry not considered (Spike 01) | offline |
+| 4.5 | auth status --json: refreshTokenExpiresAt passed | `loggedIn=true`, `orgId` present: **a lapsed login reads as signed in** | offline |
+| 4.6 | auth status --json: valid credential, no oauthAccount | `loggedIn=true`, **no `orgId`**: the gate stays shut | offline |
+| 4.7 | Sign in (A): the theme picker shown | owed (H) | owner |
+| 4.8 | Sign in (A): the login shown | owed (H) | owner |
+| 4.9 | Sign in (A): the folder trust shown | owed (H) | owner |
+| 4.10 | Sign in (A): anything else before /exit | owed (H) | owner |
+| 4.11 | after /exit: auth status (A, B) | owed (H) | owner |
+| 4.12 | after /exit: what the pass left in .claude.json (A) | owed (H) | owner |
+| 4.13 | Sign in (B): the same pass as A's | owed (H) | owner |
+| 4.14 | --remote-control starts without hanging (A, B) | owed (H) | owner |
+
+### 5 — `--session-id` with `--remote-control`, started by tmux
+
+| # | Measurement | Result | Mode |
+|---|---|---|---|
+| 5.1 | tmux new-session -- <argv>: run without sh -c | **direct**: `-- printf '%s|' 'a b' '$HOME' ';echo INJECTED'` printed `a b|$HOME|;echo INJECTED|`, and the pane process of `-- sleep 300` is `sleep 300` (tmux 3.3a) | offline |
+| 5.2 | control: one string is run by sh -c | one string is re-parsed by `sh -c`: `$HOME` expanded, `; echo INJECTED` ran | offline |
+| 5.3 | --session-id <uuid> with --remote-control <name> accepted (A, B) | owed (H) | owner |
+| 5.4 | the app lists A's session under its name | owed (H) | owner |
+| 5.5 | the app lists B's session under its name | owed (H) | owner |
+
+### 6 — Resume, `/clear`, a session with no turn, and the crash budget
+
+Each resume row records the app session (the registry's bridge id) before and after, whether the
+conversation recalls its marker, and the transcript's records before against after
+(`kept`/`REWRITTEN`/`REORDERED`; Spike 10 #5 saw a restart rewrite one).
+
+| # | Measurement | Result | Mode |
+|---|---|---|---|
+| 6.1 | a turn typed in A's pane answered (the marker) | owed (H) | owner |
+| 6.2 | a turn from the app reaches A's session | owed (H) | owner |
+| 6.3 | End (SIGTERM), then Restart session | owed (H) | owner |
+| 6.4 | claude SIGKILLed (the wrapper's crash path) | owed (H) | owner |
+| 6.5 | docker restart, then Restart session | owed (H) | owner |
+| 6.6 | rebuild keeping the volumes, then Restart session | owed (H) | owner |
+| 6.7 | the app after those four | owed (H) | owner |
+| 6.8 | /clear typed in the pane: the local id and transcript | owed (H) | owner |
+| 6.9 | a resume by the stored id after /clear reopens | owed (H) | owner |
+| 6.10 | the app after /clear | owed (H) | owner |
+| 6.11 | a new conversation from the app | owed (H) | owner |
+| 6.12 | a session that never had a turn: its transcript | owed (H) | owner |
+| 6.13 | claude --resume <that id> | owed (H) | owner |
+| 6.14 | the wrapper restarting that session | owed (H) | owner |
+| 6.15 | crash budget: a stand-in that crashes after 80 s | **parked on the fifth crash**: five runs of 80 s, backoffs 2, 4, 8, 16 s, about 7 min in all | offline |
+| 6.16 | the parked session: open, with its message | yes: the tmux session stays, its pane reading *drydock-session: parked: claude crashed 5 times in a row (last exit status 1). Press Restart session.*; End then ends it | offline |
+| 6.17 | End during a run: SIGTERM reaches claude | yes: the stand-in got SIGTERM and exited 0; the wrapper ended, and its tmux session with it | offline |
+| 6.18 | the wrapper's choice: --session-id, then --resume once the transcript exists | as designed: run 1 `--session-id <uuid>`, a crash, run 2 `--resume <uuid>` after the 2 s backoff | offline |
+
+### 7 — Updates
+
+7.9 is not scriptable: it is a week of a real deployment. Read the card's version, or
+`claude --version` in a workspace, once a day.
+
+| # | Measurement | Result | Mode |
+|---|---|---|---|
+| 7.1 | claude update over the Feature's install: where it installs | `~/.local/share/claude/versions/2.1.346` and a `~/.local/bin/claude` link (plus `~/.local/state/claude/locks`); the Feature's `2.1.289` untouched | offline |
+| 7.2 | claude --version on PATH after it | **still `2.1.289`**: `PATH` finds `/usr/local/drydock/bin/claude` first; only a login shell finds `~/.local/bin/claude` | offline |
+| 7.3 | after a rebuild | `2.1.289`, and `~/.local` gone: the rebuild drops the update | offline |
+| 7.4 | the auto-updater while claude sits at its first-run screen | nothing changed in 120 s (signed out) | offline |
+| 7.5 | an update during A's live session | owed (H) | owner |
+| 7.6 | the live session after the update | owed (H) | owner |
+| 7.7 | Restart session after the update: version and conversation | owed (H) | owner |
+| 7.8 | after a rebuild: version | owed (H) | owner |
+| 7.9 | claude --version over a week, with the Feature's install | manual | manual |
+
+### 8 — Secrets by environment
+
+| # | Measurement | Result | Mode |
+|---|---|---|---|
+| 8.1 | secrets in the claude child's environment, CLAUDE_ENV_FILE unset | yes: `DDSPIKE11_CANARY` in claude's environment from the wrapper's fetch; `CLAUDE_ENV_FILE` not set | offline |
+| 8.2 | a value with a space and a single quote arrives exact | exact: `it's a value` | offline |
+| 8.3 | broker outage: the start | as designed: the wrapper ended with `69` before claude started | offline |
+| 8.4 | broker outage: what the pane shows afterwards | **nothing**: the wrapper exited, so the tmux session, and `drydock-secrets`'s line in its pane, are gone; only the wrapper's log keeps the reason | offline |
+| 8.5 | a Bash command in the session sees the secret | owed (H) | owner |
+| 8.6 | broker outage with Claude Code: the start | owed (H) | owner |
+
+### 9 — Sub-agent worktrees
+
+9.6 is not measured: a delete removes the workspace folder, and the worktrees under
+`.claude/worktrees/` with it.
+
+| # | Measurement | Result | Mode |
+|---|---|---|---|
+| 9.1 | a sub-agent's worktree: where | owed (H) | owner |
+| 9.2 | its branch | owed (H) | owner |
+| 9.3 | the drydock/ push guard on it | owed (H) | owner |
+| 9.4 | after End session | owed (H) | owner |
+| 9.5 | after a rebuild | owed (H) | owner |
+| 9.6 | after a delete | manual | manual |
+
+### 10 — A laptop `tmux attach` beside the phone
+
+A second terminal on the dev machine stands in for VS Code's attached terminal: for tmux, both
+are a `docker exec` into the container. The rows are judgements, so they are the owner's answers.
+
+| # | Measurement | Result | Mode |
+|---|---|---|---|
+| 10.1 | tmux attach from a second terminal beside the phone | owed (H) | owner |
+| 10.2 | resizing the second terminal | owed (H) | owner |
+| 10.3 | typing from both at once | owed (H) | owner |
+| 10.4 | anything else seen | owed (H) | owner |
+
+<!-- per-workspace rows: end -->

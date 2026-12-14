@@ -1,0 +1,186 @@
+#!/bin/sh
+# drydock-session <uuid> <name> — a STAND-IN for the per-workspace mode's
+# wrapper (docs/design/per-workspace-claude/per-workspace-claude-design.md,
+# "The wrapper, drydock-session, is the loop"). Nothing in Drydock or the
+# Feature ships it yet; Spike 11's harness installs this copy in its scratch
+# image and starts it exactly as the design says Drydock would:
+#
+#   tmux new-session -d -s drydock -c <folder> -- drydock-session <uuid> <name>
+#
+# What it does, as the design states it:
+#   * runs claude as a child, never by exec, each start in a fresh subshell
+#     that first fetches the secrets again,
+#     eval "$(drydock-secrets export || echo exit 69)", then records
+#     `claude --version`, then runs
+#     claude --resume <uuid> --remote-control <name>    if the transcript
+#     ($CLAUDE_CONFIG_DIR/projects/*/<uuid>.jsonl) exists, otherwise
+#     claude --session-id <uuid> --remote-control <name>;
+#   * on claude's exit: 0 (a /exit) ends the session; 69 (no broker) ends it
+#     with the prelude's message; anything else is a crash, resumed after a
+#     backoff of 2 s doubling to 60 s;
+#   * counts CONSECUTIVE crashes: a run lasting 10 minutes resets the count,
+#     and the fifth crash in a row parks the session, which prints why and
+#     stays open;
+#   * on SIGTERM (End session) stops looping and forwards SIGTERM to claude;
+#   * writes its state, one word (running, backoff, parked, ended), and the
+#     version, to files the card reads.
+#
+# Additions of the stand-in, none of which changes what claude is given:
+#   * a log, one line per start, exit, backoff, park and end ($dir/log), the
+#     harness's evidence;
+#   * DDS11_DEBUG_DIR, when set, adds --debug-file <dir>/claude-<start>-<n>.log so a
+#     run's lines (a hydrate, a take-over) can be read afterwards;
+#   * test knobs, each defaulting to the design's value: DDS11_CLAUDE (the
+#     binary), DDS11_BACKOFF_START (2), DDS11_BACKOFF_CAP (60),
+#     DDS11_RESET_AFTER (600), DDS11_PARK_AFTER (5), DDS11_SLEEP (the
+#     backoff's sleep command; tests pass `true`).
+set -u
+
+if [ $# -ne 2 ]; then
+	echo "usage: drydock-session <uuid> <name>" >&2
+	exit 64
+fi
+uuid=$1
+name=$2
+case $uuid in
+????????-????-????-????-????????????) ;;
+*)
+	echo "drydock-session: not a session uuid: $uuid" >&2
+	exit 64
+	;;
+esac
+case $uuid in
+*[!0123456789abcdef-]*)
+	echo "drydock-session: not a lowercase session uuid: $uuid" >&2
+	exit 64
+	;;
+esac
+
+dir=${DRYDOCK_SESSION_DIR:-/tmp/drydock-session}
+claude=${DDS11_CLAUDE:-claude}
+backoff0=${DDS11_BACKOFF_START:-2}
+cap=${DDS11_BACKOFF_CAP:-60}
+reset=${DDS11_RESET_AFTER:-600}
+park=${DDS11_PARK_AFTER:-5}
+nap=${DDS11_SLEEP:-sleep}
+cfg=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+mkdir -p "$dir" || exit 1
+
+state() { printf '%s\n' "$1" >"$dir/state.tmp" && mv "$dir/state.tmp" "$dir/state"; }
+log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$dir/log"; }
+has_transcript() {
+	for f in "$cfg"/projects/*/"$uuid".jsonl; do
+		[ -f "$f" ] && return 0
+	done
+	return 1
+}
+
+child=''
+stopping=0
+caught=0
+on_term() {
+	stopping=1
+	caught=1
+	[ -n "$child" ] && kill -TERM "$child" 2>/dev/null
+}
+trap on_term TERM HUP
+
+# wait_child: the child's real status. A trapped signal interrupts `wait`
+# (status > 128) while the child still runs; wait again for its own status.
+wait_child() {
+	while :; do
+		caught=0
+		wait "$child"
+		rc=$?
+		if [ "$rc" -le 128 ] || [ "$caught" = 0 ]; then
+			return 0
+		fi
+	done
+}
+
+# claude is an asynchronous list (so a trapped SIGTERM runs at once), and a
+# non-interactive shell gives an asynchronous list /dev/null for stdin: keep
+# the terminal on fd 3 and hand it back.
+exec 3<&0
+
+log "wrapper uuid=$uuid name=$name pid=$$"
+crashes=0
+delay=$backoff0
+n=0
+while :; do
+	n=$((n + 1))
+	state running
+	start=$(date +%s)
+	(
+		eval "$(drydock-secrets export || echo exit 69)"
+		v=$("$claude" --version 2>/dev/null </dev/null | head -n 1)
+		printf '%s\n' "${v:-unknown}" >"$dir/version"
+		if has_transcript; then
+			mode=resume
+			set -- --resume "$uuid" --remote-control "$name"
+		else
+			mode=new
+			set -- --session-id "$uuid" --remote-control "$name"
+		fi
+		if [ -n "${DDS11_DEBUG_DIR:-}" ]; then
+			mkdir -p "$DDS11_DEBUG_DIR" && set -- "$@" --debug-file "$DDS11_DEBUG_DIR/claude-$start-$n.log"
+		fi
+		log "start $n $mode version=${v:-unknown}"
+		exec "$claude" "$@" 0<&3 3<&-
+	) &
+	child=$!
+	wait_child
+	child=''
+	dur=$(($(date +%s) - start))
+	log "exit $n status=$rc after=${dur}s"
+	if [ "$stopping" = 1 ]; then
+		state ended
+		log "ended: End session"
+		exit 0
+	fi
+	case $rc in
+	0)
+		state ended
+		log "ended: claude exited 0"
+		exit 0
+		;;
+	69)
+		state ended
+		log "ended: exit 69 (no broker)"
+		echo "drydock-session: ended: the session could not start (exit 69, the secrets could not be fetched; the line above says why)" >&2
+		exit 69
+		;;
+	esac
+	if [ "$dur" -ge "$reset" ]; then
+		crashes=0
+		delay=$backoff0
+	fi
+	crashes=$((crashes + 1))
+	if [ "$crashes" -ge "$park" ]; then
+		state parked
+		log "parked: $crashes crashes in a row, last status $rc"
+		echo "drydock-session: parked: claude crashed $crashes times in a row (last exit status $rc). Press Restart session." >&2
+		while [ "$stopping" = 0 ]; do
+			sleep 3600 &
+			child=$!
+			wait_child
+			child=''
+		done
+		state ended
+		log "ended: End session while parked"
+		exit 0
+	fi
+	state backoff
+	log "backoff ${delay}s after crash $crashes of $park"
+	$nap "$delay" &
+	child=$!
+	wait_child
+	child=''
+	if [ "$stopping" = 1 ]; then
+		state ended
+		log "ended: End session during backoff"
+		exit 0
+	fi
+	delay=$((delay * 2))
+	[ "$delay" -le "$cap" ] || delay=$cap
+done
