@@ -123,13 +123,15 @@ can reach.
    - **Each renderer.** Switch between the **xterm.js** and **server** tabs, on each program. Under
      *Display*, try xterm.js's **DOM renderer** and **WebGL renderer**. Under Drydock's CSP, expect
      the DOM renderer to be broken and the WebGL one to work (see the report).
-   - **Each program.** Pick one from the list and press **Start**:
-     - `replay:login`: send a wrong line, then `demo-code`, and tap the long URL;
-     - `replay:serve`: the status block;
-     - `replay:hang-trust`: a `y/N` prompt;
-     - `demo`: send a line, wait for the menu, move with ↑/↓, choose with ⏎, and press ^C twice to
+   - **Each program.** Pick one from the dropdown and press **Start**. The steps give the short
+     name, then the label the dropdown shows:
+     - `replay:login`, "Replay: claude auth login (type demo-code)": send a wrong line, then
+       `demo-code`, and tap the long URL;
+     - `replay:serve`, "Replay: remote-control status block": the status block;
+     - `replay:hang-trust`, "Replay: Trust <dir>? [y/N] (hangs)": a `y/N` prompt;
+     - `demo`, "Synthetic TUI (not Claude Code): boxes, colour, wide chars, a spinner, a menu": send a line, wait for the menu, move with ↑/↓, choose with ⏎, and press ^C twice to
        quit;
-     - **live `claude`**: the welcome screen and the first-run prompts if any, one short question,
+     - `claude`, **"LIVE claude (real account)"**: the welcome screen and the first-run prompts if any, one short question,
        a permission menu if one comes, then `/exit`.
    - **Rotate** the phone. Fit-to-width resizes the PTY, and the program redraws.
    - **Columns.** Under *Display*, compare **Fit** with 80, 100 and 120 columns (which scroll
@@ -144,13 +146,15 @@ can reach.
 
 ### Results to fill in (copy into the report)
 
+The owner's 2026-12-12 run is recorded in the report; this blank table is for the next one.
+
 | # | What | xterm.js (DOM) | xterm.js (WebGL) | server | Notes |
 |---|---|---|---|---|---|
 | R1 | Renders at all under Drydock's CSP (iPhone Safari) | | | | |
-| R2 | `replay:login` readable at Fit; URL tappable and complete | | | | |
-| R3 | `replay:serve` readable at Fit | | | | |
-| R4 | `demo` at Fit: box, colours, wide chars, menu | | | | |
-| R5 | live `claude` welcome / first-run screens at Fit | | | | |
+| R2 | `replay:login` ("Replay: claude auth login") readable at Fit; URL tappable and complete | | | | |
+| R3 | `replay:serve` ("Replay: remote-control status block") readable at Fit | | | | |
+| R4 | `demo` ("Synthetic TUI") at Fit: box, colours, wide chars, menu | | | | |
+| R5 | live `claude` ("LIVE claude") welcome / first-run screens at Fit | | | | |
 | R6 | live `claude` conversation (answer, permission menu) at Fit | | | | |
 | R7 | best column count and font size for reading | | | | |
 | R8 | 80/100/120 columns with sideways scroll: usable? | | | | |
