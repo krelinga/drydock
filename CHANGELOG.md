@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.0](https://github.com/krelinga/drydock/compare/v0.21.0...v0.22.0) (2026-12-14)
+
+
+### Features
+
+* Sign in to Claude through the web terminal ([#232](https://github.com/krelinga/drydock/issues/232)) ([4a65d3f](https://github.com/krelinga/drydock/commit/4a65d3fdfb9e5fd89d7fccdd3d82b866ec5dd806))
+
 ## [0.21.0](https://github.com/krelinga/drydock/compare/v0.20.0...v0.21.0) (2026-12-14)
 
 
