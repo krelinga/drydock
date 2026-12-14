@@ -1,7 +1,7 @@
 # One Claude Code per workspace
 
-**Status: a design for the owner, with the owner's decisions recorded (2026-12-14). Nothing here is
-built.** It replaces the plan in [#217](https://github.com/krelinga/drydock/pull/217)'s
+**Status: a design for the owner, with the owner's decisions recorded (2026-12-14). Stage 1 is being
+built; [*Stage 1, as decided*](#stage-1-as-decided) records the choices this design left open.** It replaces the plan in [#217](https://github.com/krelinga/drydock/pull/217)'s
 `auto-update-design.md`, which will be closed unmerged, and builds on
 [#209](../claude-updates/claude-updates-design.md). It closes with what
 [Spike 11](../spikes/11-phone-terminal.md) still has to measure, and a staged path.
@@ -235,10 +235,13 @@ WebGL renderer; its DOM renderer is broken under the CSP. The rest:
 - **The stream.** It is a transient stream fed by the relay, not an event-log subscription. The
   overall design must say so.
 - **Redaction.** Everything typed (the login code included) travels in `POST` bodies only. It is never
-  logged, stored or made an event. Drydock keeps no output buffer; the scrollback is tmux's, inside the
-  container. The canary sweep gains a typed canary.
+  logged, stored or made an event. Drydock keeps no output but the live screen: in stage 2 the
+  scrollback is tmux's, inside the container; in stage 1, with no tmux, Drydock's renderer holds the
+  screen and a bounded scrollback in memory until the terminal ends (*Stage 1, as decided*). The
+  canary sweep gains a typed canary.
 - **Framing and lifetime.** The terminal is a page of the UI, never framed. Relays are capped per
-  workspace and per session, and close on sign-out, stop and delete. Opening one writes an audit event.
+  workspace and per session, and close on sign-out; a workspace's close on its stop and delete too
+  (the fleet-wide sign-in of stage 1 has no workspace: see S2). Opening one writes an audit event.
 
 **The pane is not a trusted channel.** Any process in the container can `tmux send-keys` or
 `capture-pane` into `drydock`. It can answer its own permission prompts or read the screen. No worse
@@ -319,7 +322,10 @@ touch a real Claude login.
    - Can workspace A's credential list or send to workspace B's session?
 3. **H: two containers, each with its own config, each running `--remote-control`** for an hour,
    across a refresh in each.
-4. **H: *Sign in*.** Does plain `claude` in the workspace folder on an empty volume ask the theme, the
+4. **H: *Sign in*.** Stage 1's two unmeasured points: does a trust record for a folder cover the
+   folders under it (why stage 1 signs in from an empty folder that is no workspace's ancestor, S1),
+   and what does the identity check report after an Anthropic Console (API key) login (S6)? Then:
+   does plain `claude` in the workspace folder on an empty volume ask the theme, the
    login and the trust in one pass? Does `auth status --json` then say `loggedIn: true`? Does a later
    `--remote-control` start without hanging? `auth status`'s answer on absent and blanked files can be
    measured account-free (Spike 01's matrix), and so can its answer on a synthetic credential whose
@@ -368,3 +374,45 @@ The pid-namespace question is **moot**: each config belongs to one container, as
 
 Spike 11's items 2–8 come before stage 2 ships. Item 8 is the replacement for the
 `CLAUDE_ENV_FILE` invariants, so it is a precondition: a broker outage must fail the start with `69`.
+
+## Stage 1, as decided
+
+The staged path leaves several choices to whoever builds stage 1. Each is decided here by the design's
+own principles, and stage 1 is built under **today's shared layout**: one `CLAUDE_CONFIG_DIR` volume,
+one login for every workspace, the `remote-control` server per workspace. The mode is stage 2's.
+
+| # | Open choice | Decided | Why |
+|---|---|---|---|
+| S1 | Where *Sign in* runs under the shared layout | **In a short-lived helper container on the shared volume**: today's login helper (`ephemeral.Login`, Drydock's uid, `--cap-drop ALL`, a read-only root, the volume at the workspaces' own path, the environment given whole), running plain interactive `claude` instead of `claude auth login --claudeai`, **in an empty folder of its own on the helper's tmpfs (`/tmp/signin`)**, never the image's working directory | Under the shared layout the login is fleet-wide, and the first sign-in comes before any workspace exists. A workspace's container has no tmux until stage 2, and a helper gets exactly the environment it is given, so none of the variables that disable Remote Control can reach it. Stage 2 moves *Sign in* into the workspace's own container, on its own volume. **The folder:** an interactive first run asks to trust its folder and writes the answer into the shared `.claude.json`. Answered in `/`, that record might cover every workspace path, if a folder's trust covers the folders under it (unmeasured: Spike 11 item 4), so the sign-in leaves one trust record, for `/tmp/signin`, which is no workspace's ancestor. **Two differences from `auth login --claudeai`, accepted:** plain `claude` loads the shared config's hooks, MCP servers and plugins, which any workspace can write, so the helper is a new place that code runs — contained: no broker socket, no clone, no capabilities, a read-only root, and nothing the helper can reach that a workspace cannot already; and without `--claudeai` the first-run menu also offers an Anthropic Console (API key) login, which Remote Control cannot use (S6) |
+| S2 | What keeps the flow alive while the phone sleeps | **Drydock's own PTY**, which outlives every viewer. The program ends when it exits (`/exit`), when *End* is pressed, when the auth session that opened it signs out, after 15 minutes with nothing typed and no resize (watching is not activity), or at shutdown. **Any signed-in device may *End* it**; only the device that opened it sees or types into it | Without tmux, the process on Drydock's terminal is the session. A phone that sleeps re-attaches to the same process, as tmux would let it. The sign-in is one per fleet, so one left open on a phone in a pocket would otherwise hold every other device's *Sign in* for up to 15 minutes; Drydock has one operator, so ending it from the laptop is theirs to do |
+| S3 | What *View session* is in stage 1 | **Re-attaching to a running terminal** — *Sign in* pressed again, or the page reloaded, opens the stream onto the same process. The per-workspace `drydock` session has nothing to attach to until stage 2 | Under the shared layout the workspace runs a `remote-control` server, not a conversation, and nothing is ever typed at its gates (§8). So stage 1 ships the relay's attach on the sign-in terminal. Stage 2 adds a second kind, `docker exec -it` into the container running `tmux attach -t drydock`, on the same routes. **For the owner**: this narrows stage 1's *View session* to the sign-in terminal |
+| S4 | How output and input are routed | **One relay in Drydock's process** (`internal/terminal`, a `life.Group` under `Serve`). Rendered frames go out as an SSE `GET`; every input is an `Origin`-checked `POST`. The routes are below | No second process or socket. The stream reads frames from the relay itself, never the event log, so `TestOnlySSESubscribes` stays true |
+| S5 | Whether `vt.go` moves | **It moves to `internal/terminal` as `Screen`**, and the Spike 11 harness imports it | One emulator. The harness's cross-check against xterm.js (A5) then runs against the emulator Drydock ships, as the harness already imports `web.CSP` so its policy cannot drift |
+| S6 | What follows a *Sign in* | **A check of the volume** (the identity watch's *Check now*), not the handshake's `LoggedIn(at)`. **A Console (API key) login** very likely leaves no claude.ai credential on the volume, so the check reports what it found before, most likely *absent* (unmeasured: Spike 11 item 4). The terminal page then says so in its own words when a sign-in ends with no live login: *"The sign-in ended without a Claude account login. Sign in again and choose your Claude subscription: Remote Control cannot use an Anthropic Console API key."* — not the first-run sentence alone | Drydock cannot tell from a human-read screen whether a login happened. The watch already dates a login by its first live verdict after none, and a check that finds one wakes every workspace waiting on a sign-in, as today |
+| S7 | Today's code-paste handshake | **Kept until the UI's *Sign in* lands, then retired**: `ClassifyLogin`, the code's shape check, the `/api/auth/claude/login…` routes and `auth.login` go; the helper container stays, now running plain `claude` | Each step stays shippable. The handshake keeps working until its replacement does |
+
+**The relay** (`internal/terminal`). A relay belongs to the auth session that opened it. Any other
+session gets the answer an unknown id gets when it watches, types or resizes, but may *End* it (S2); no
+token reaches a relay at all. An id is not a secret: `terminal.opened` carries it to every session's
+stream, and the owner check is the guard. One relay per key: the fleet-wide sign-in
+is one key, and stage 2's per-workspace session will be one key per workspace. Each auth session holds
+at most two relays. Every end kills the local process, removes what the launcher made (by label, on the
+injected clock), wipes the screen, and only then announces `terminal.ended`. What is typed is written
+to the PTY and zeroed, never logged, stored, put in an error or made an event. Drydock keeps no output
+but the live screen and its bounded scrollback, in memory, wiped at the end. `terminal.opened` and
+`terminal.ended` are session-scoped events carrying the relay's id, kind, state, reason, exit status
+and times, never its owner or a byte of the stream. *Opening one writes an audit event*, as *Security*
+asks.
+
+**The routes** (all `session`-scoped, so no token reaches them, and all in the route table, so every
+meta-test covers them):
+
+| Route | What it does |
+|---|---|
+| `POST /api/terminals` | Opens a relay, `{"kind": "signin", "cols", "rows"}`. `202 {terminal_id}`, after `terminal.opened` is written. An open relay of that kind is `409 in_progress` carrying its id: the page re-attaches to its own, and offers *End* on another device's |
+| `GET /api/terminals/{tid}/screen` | The rendered frames, as SSE: the relay's frames, at most about 15 a second, the scrollback only when it changed, and a last frame at the end. `Cache-Control: no-store`. The opener's session only |
+| `POST /api/terminals/{tid}/input` | `?type=line` or `?type=text` with the raw UTF-8 text as the body, or `?key=<name>` with none. The text never enters a URL or a JSON string, so nothing that cannot be zeroed holds it |
+| `POST /api/terminals/{tid}/resize` | `{"cols", "rows"}` |
+| `DELETE /api/terminals/{tid}` | *End*: kills the program. Any session's |
+
+A sign-out ends that session's relays, and *Sign out everywhere* ends every relay.

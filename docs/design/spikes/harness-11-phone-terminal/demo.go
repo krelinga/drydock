@@ -23,6 +23,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/krelinga/drydock/internal/sys"
+	"github.com/krelinga/drydock/internal/terminal"
 )
 
 const (
@@ -325,7 +326,7 @@ func width(s string) int {
 		case r == 0x1b:
 			esc = true
 		default:
-			n += runeWidth(r)
+			n += terminal.RuneWidth(r)
 		}
 	}
 	return n

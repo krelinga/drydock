@@ -23,6 +23,7 @@ import (
 
 	"github.com/krelinga/drydock/internal/pty"
 	"github.com/krelinga/drydock/internal/sys"
+	"github.com/krelinga/drydock/internal/terminal"
 	"github.com/krelinga/drydock/internal/web"
 )
 
@@ -67,7 +68,7 @@ type Server struct {
 	startMu   sync.Mutex // held for the whole of a Start
 	mu        sync.Mutex
 	child     *child
-	screen    *Screen
+	screen    *terminal.Screen
 	startErr  string
 	ring      []byte
 	ws        map[*wsClient]struct{}
@@ -103,7 +104,7 @@ func NewServer(cfg Config) *Server {
 		cfg.Clock = sys.RealClock{}
 	}
 	s := &Server{cfg: cfg, ws: map[*wsClient]struct{}{}, changed: make(chan struct{}), done: make(chan struct{})}
-	s.screen = NewScreen(cfg.Cols, cfg.Rows, nil)
+	s.screen = terminal.NewScreen(cfg.Cols, cfg.Rows, nil)
 	s.last = cfg.Clock.Now()
 	go s.idleLoop()
 	return s
@@ -221,7 +222,7 @@ func (s *Server) Start(name string) error {
 	s.ring = s.ring[:0]
 	if err != nil {
 		s.startErr = err.Error()
-		s.screen = NewScreen(s.cfg.Cols, s.cfg.Rows, nil)
+		s.screen = terminal.NewScreen(s.cfg.Cols, s.cfg.Rows, nil)
 		s.child = &child{name: name, exited: closed(), code: -1}
 		s.broadcastControl(map[string]any{"type": "reset", "cols": s.cfg.Cols, "rows": s.cfg.Rows})
 		s.notify()
@@ -229,7 +230,7 @@ func (s *Server) Start(name string) error {
 	}
 	s.startErr = ""
 	s.child = c
-	s.screen = NewScreen(s.cfg.Cols, s.cfg.Rows, func(b []byte) { c.send(b) })
+	s.screen = terminal.NewScreen(s.cfg.Cols, s.cfg.Rows, func(b []byte) { c.send(b) })
 	s.broadcastControl(map[string]any{"type": "reset", "cols": s.cfg.Cols, "rows": s.cfg.Rows})
 	s.notify()
 	log.Printf("started %s (pid %d) at %dx%d", name, cmd.Process.Pid, s.cfg.Cols, s.cfg.Rows)
@@ -281,7 +282,7 @@ func (s *Server) write(c *child) {
 	}
 }
 
-func (s *Server) read(c *child, scr *Screen) {
+func (s *Server) read(c *child, scr *terminal.Screen) {
 	buf := make([]byte, 32<<10)
 	defer func() {
 		for i := range buf {
@@ -638,11 +639,11 @@ func (s *Server) resize(w http.ResponseWriter, r *http.Request) {
 
 // frame is one server-rendered update.
 type frame struct {
-	Mode    string   `json:"mode"`
-	Running bool     `json:"running"`
-	Exit    *int     `json:"exit,omitempty"`
-	Error   string   `json:"error,omitempty"`
-	Screen  Snapshot `json:"screen"`
+	Mode    string            `json:"mode"`
+	Running bool              `json:"running"`
+	Exit    *int              `json:"exit,omitempty"`
+	Error   string            `json:"error,omitempty"`
+	Screen  terminal.Snapshot `json:"screen"`
 }
 
 func (s *Server) frame(sbv int) (frame, <-chan struct{}) {

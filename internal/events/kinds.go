@@ -142,6 +142,15 @@ const (
 	// {login}, which holds no code. read.
 	KindAuthLogin Kind = "auth.login"
 
+	// internal/terminal: a web terminal was opened, the audit record the
+	// per-workspace-claude design asks for. data: {terminal}: its id, kind,
+	// workspace, state and times, never a byte typed or shown, never its
+	// owner. session: no token reaches a terminal.
+	KindTerminalOpened Kind = "terminal.opened"
+	// internal/terminal: a web terminal ended, after what it started is
+	// gone. data: {terminal}, with its reason and exit status. session.
+	KindTerminalEnded Kind = "terminal.ended"
+
 	// internal/server: boot reconciliation failed. data: none. read.
 	KindSystemReconcile Kind = "system.reconcile"
 )
@@ -197,6 +206,9 @@ var Scopes = map[Kind]Scope{
 	KindAuthIdentityCheckFailed: ScopeRead,
 	KindAuthIdentityChecked:     ScopeRead,
 	KindAuthLogin:               ScopeRead,
+
+	KindTerminalOpened: ScopeSession,
+	KindTerminalEnded:  ScopeSession,
 
 	KindSystemReconcile: ScopeRead,
 }

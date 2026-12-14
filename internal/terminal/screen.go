@@ -1,19 +1,23 @@
-//go:build linux
+package terminal
 
-package main
-
-// A hand-written subset of a VT/xterm emulator: what the server-side
-// renderer needs to turn a PTY's bytes into rows of styled text. It is a
-// subset on purpose (#217 names the choice "a new Go dependency or a
-// hand-written subset"): a dependency would land in the product's go.mod for
-// a spike, and what Claude Code's Ink UI emits is a small set — cursor
-// movement, erase, SGR colours (truecolor included), scroll regions, the
-// alternate screen, OSC 8 hyperlinks, and a few queries it expects answered.
+// Screen is a hand-written subset of a VT/xterm emulator: what the
+// server-side renderer needs to turn a PTY's bytes into rows of styled text.
+// It was written for Spike 11, whose owner's phone run preferred it to
+// xterm.js (it works under internal/web.CSP unchanged), and moved here from
+// the spike's harness, which now imports it, so the harness's cross-check
+// against xterm.js (Spike 11 A5) runs against the emulator Drydock ships.
+//
+// It is a subset on purpose (#217 named the choice "a new Go dependency or a
+// hand-written subset"): what Claude Code's Ink UI emits is a small set —
+// cursor movement, erase, SGR colours (truecolor included), scroll regions,
+// the alternate screen, OSC 8 hyperlinks, and a few queries it expects
+// answered — and the module carries no emulator dependency.
 //
 // What it does not do: reflow on resize (rows are cut or padded; Ink redraws
 // on SIGWINCH anyway), DEC line-drawing charsets, double-width lines, mouse
 // reporting, sixel, or grapheme clustering beyond attaching zero-width runes
-// to the previous cell.
+// to the previous cell. If live Claude Code shows a defect here and not in
+// xterm.js (WebGL), it is the subset's: compare before concluding.
 
 import (
 	"fmt"
@@ -41,7 +45,8 @@ const (
 	attrHidden
 )
 
-// Theme the server renders with; static/app.js gives xterm.js the same.
+// Theme the server renders with; the spike's static/app.js gives xterm.js
+// the same, and the UI's terminal page draws on it.
 const (
 	themeFG = 0xd4d4d4
 	themeBG = 0x1e1e1e
@@ -410,7 +415,7 @@ func (s *Screen) restoreCursor() {
 }
 
 func (s *Screen) print(r rune) {
-	w := runeWidth(r)
+	w := RuneWidth(r)
 	if w == 0 {
 		// Combining marks, variation selectors, ZWJ: onto the previous cell.
 		x, y := s.cx-1, s.cy
