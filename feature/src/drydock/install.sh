@@ -75,12 +75,19 @@ if command -v apk >/dev/null 2>&1; then need="$need libgcc libstdc++"; fi
 # an operator reads as a fault in their dev container config. -f stays, so an
 # HTTP error is still an error once the retries are spent. --retry-all-errors
 # needs curl 7.71; an older curl keeps --retry alone (transient errors only).
+# No --retry-delay: giving one turns off curl's exponential backoff (1s, 2s,
+# 4s ...), which is what rides out a longer blip. --connect-timeout and
+# --max-time make a stall an error, which is then retried; --max-time is per
+# attempt and sized for the ~200 MB Claude binary on a slow link. A download
+# is always written with -o (never captured with $(...)): curl truncates the
+# file on a retry, but a retry appends to bytes already written to stdout.
 # The checksum checks after each download are unchanged.
 if curl --help all 2>/dev/null | grep -q -e --retry-all-errors; then
-	CURL_RETRY="--retry 3 --retry-all-errors --retry-delay 2"
+	CURL_RETRY="--retry 5 --retry-all-errors"
 else
-	CURL_RETRY="--retry 3 --retry-delay 2"
+	CURL_RETRY="--retry 5"
 fi
+CURL_RETRY="$CURL_RETRY --connect-timeout 15 --max-time 1800"
 fetch() {
 	# shellcheck disable=SC2086 # word splitting is the point
 	curl -fsSL $CURL_RETRY "$@"
@@ -115,7 +122,10 @@ install_gh() {
 		[ -z "$need" ] || install_packages $need
 		mkdir -p -m 755 /etc/apt/keyrings
 		fetch https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-			-o /etc/apt/keyrings/githubcli-archive-keyring.gpg
+			-o /etc/apt/keyrings/githubcli-archive-keyring.gpg || {
+			echo "drydock feature: could not download GitHub's apt keyring (cli.github.com)" >&2
+			exit 1
+		}
 		chmod 0644 /etc/apt/keyrings/githubcli-archive-keyring.gpg
 		echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
 			>/etc/apt/sources.list.d/github-cli.list
@@ -179,11 +189,14 @@ install_claude() {
 	platform=linux-$arch
 	if ls /lib/libc.musl-*.so.1 >/dev/null 2>&1; then platform=$platform-musl; fi
 
-	manifest=$(fetch "$CLAUDE_DOWNLOADS/$v/manifest.json") || {
+	manifest=$(mktemp)
+	fetch -o "$manifest" "$CLAUDE_DOWNLOADS/$v/manifest.json" || {
+		rm -f "$manifest"
 		echo "drydock feature: could not fetch Claude Code $v's release manifest; is $v a released version?" >&2
 		exit 1
 	}
-	sha=$(printf '%s' "$manifest" | jq -r --arg p "$platform" '.platforms[$p].checksum // empty')
+	sha=$(jq -r --arg p "$platform" '.platforms[$p].checksum // empty' <"$manifest")
+	rm -f "$manifest"
 	echo "$sha" | grep -Eqx '[0-9a-f]{64}' || {
 		echo "drydock feature: Claude Code $v's manifest has no checksum for $platform" >&2
 		exit 1

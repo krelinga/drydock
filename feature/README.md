@@ -12,7 +12,7 @@ is not republished.
   drops `containerEnv`'s `PATH`.
 - `gh` itself (GitHub's apt and dnf repositories, Alpine's `github-cli`; an image's own `gh` is
   kept; any other image fails the install).
-- Every download goes through `fetch` (`curl -fsSL --retry 3 --retry-all-errors --retry-delay 2`; an
+- Every download goes through `fetch` (`curl -fsSL --retry 5 --retry-all-errors --connect-timeout 15 --max-time 1800`, curl's own backoff, each to a file, never captured from stdout; an
   older curl without `--retry-all-errors` keeps `--retry` alone), so one dropped connection does not
   fail the build. `feature/retry-test/run.sh` pins it with a fake `curl`.
 - System git config (helper, bot identity, `core.hooksPath`) and a `pre-push` guard for the

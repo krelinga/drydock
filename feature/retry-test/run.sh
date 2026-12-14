@@ -8,7 +8,8 @@
 # retry rule: a first attempt that fails with a transient error, retried only
 # if the caller passed `--retry N --retry-all-errors`; it hands the retry to
 # the real curl, so the Feature's downloads still happen. Without the flags the
-# flaky case fails. The dead case never succeeds, retried or not: it is the
+# flaky case fails. Each failed attempt first delivers part of the body, as a
+# dropped stream does: a download captured from stdout would keep it. The dead case never succeeds, retried or not: it is the
 # positive control that the install does fail when a download does.
 #
 # Usage: feature/retry-test/run.sh   Needs docker and network (like the rest
@@ -21,8 +22,18 @@ image=mcr.microsoft.com/devcontainers/base:debian
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# Every curl in install.sh goes through fetch, which carries the flags.
-bare=$(grep -n 'curl ' "$src/install.sh" | grep -v 'command -v' | grep -v 'curl --help' | grep -v '^[0-9]*:[[:space:]]*#' | grep -v 'curl -fsSL \$CURL_RETRY' || true)
+# Every curl in install.sh goes through fetch, which carries the flags. Per
+# line, comments dropped and shell punctuation split off, each `curl` word must
+# be exactly `command -v curl`, the probe `curl --help`, or fetch's own
+# `curl -fsSL $CURL_RETRY`; anything else (tabs, `$(curl`, `| curl`) is bare.
+bare=$(sed -e 's/^[[:space:]]*#.*//' "$src/install.sh" | awk '
+	{ line = $0; gsub(/[();|&{}`]/, " ", line); n = split(line, w, /[ \t]+/)
+	  for (i = 1; i <= n; i++) if (w[i] == "curl") {
+	    if (w[i-1] == "-v" && w[i-2] == "command") continue
+	    if (w[i-3] == "dnf" && w[i-2] == "install" && w[i-1] == "-y") continue
+	    if (w[i+1] == "--help") continue
+	    if (w[i+1] == "-fsSL" && w[i+2] == "$CURL_RETRY") continue
+	    print NR ": " $0 } }')
 if [ -n "$bare" ]; then
 	echo "FAIL  install.sh calls curl outside fetch:"
 	echo "$bare"
@@ -34,13 +45,16 @@ cat >"$work/curl" <<'FAKE'
 # Fake curl: see feature/retry-test/run.sh.
 case " $* " in *" --help "*) exec /usr/bin/curl "$@" ;; esac
 echo "fake-curl: attempt: $*" >>/work/calls
-retries=0 all=0
+retries=0 all=0 outfile=
 prev=
 for a in "$@"; do
 	[ "$prev" = --retry ] && retries=$a
+	[ "$prev" = -o ] && outfile=$a
 	[ "$a" = --retry-all-errors ] && all=1
 	prev=$a
 done
+# A failed attempt that already delivered part of the body, to stdout or -o.
+if [ -n "$outfile" ]; then printf '{"platforms":{"partial' >"$outfile"; else printf '{"platforms":{"partial'; fi
 echo "curl: (92) HTTP/2 stream 1 was not closed cleanly: INTERNAL_ERROR (err 2)" >&2
 if [ "$(cat /work/mode)" = flaky ] && [ "$retries" -gt 0 ] && [ "$all" = 1 ]; then
 	echo "fake-curl: retrying" >>/work/calls
@@ -81,7 +95,7 @@ else
 fi
 
 run dead
-if [ "$code" != 0 ] && grep -q 'curl: (92)' <<<"$out" && ! grep -q 'drydock feature: installed' <<<"$out"; then
+if [ "$code" != 0 ] && grep -q 'curl: (92)' <<<"$out" && grep -q "drydock feature: could not download GitHub's apt keyring" <<<"$out" && ! grep -q 'drydock feature: installed' <<<"$out"; then
 	report "dead curl: the install fails loudly" ok
 else
 	report "dead curl: the install fails loudly" bad "exit $code"
