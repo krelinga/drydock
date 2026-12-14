@@ -2,7 +2,7 @@ DRY RUN (owner): the plan. Nothing is touched; every prompt is shown.
 
 == 0  Before anything
    auto: tools here: docker (a daemon that answers), jq, od; and this checkout's commit
-   auto: leftovers labelled dd-spike-11=1 from an earlier run: removed first (by label, and only names ddspike11-<run>-<part>)
+   auto: another run's containers (labelled dd-spike-11=1) running: refuse, naming the run (this run removes only its own; ./run.sh sweep --run <id> removes another's)
    auto: build the stand-in image dd-spike-11: Debian 12, tmux, and the Feature's own install.sh (feature/src/drydock, as root, _REMOTE_USER=vscode), so claude is installed as the Feature installs it; plus this harness's drydock-session, standin-claude and broker-standin
    auto: volumes, all labelled dd-spike-11=1: ddspike11-<run>-broker (the broker stand-in's socket directory) and one config and one workspace volume per container
    auto: the broker stand-in ddspike11-<run>-broker: socat on /run/drydock/broker.sock answering GET-SECRETS with DDSPIKE11_CANARY (random for the run) and DDSPIKE11_QUOTED ("it's a value")
@@ -12,7 +12,7 @@ DRY RUN (owner): the plan. Nothing is touched; every prompt is shown.
 == 4.7  Sign in, workspace A (the design's single pass)
    auto: in ddspike11-<run>-a: tmux new-session -d -s signin -c /workspaces/ddspike11 -- claude (plain interactive claude, as Sign in runs it)
    DO:   This terminal now attaches to it. Go through whatever claude shows: the theme, the login (open the URL it shows, sign in to your Anthropic account, paste the code back), the folder trust. Then type /exit.
-         Detaching (Ctrl-b d) instead of /exit brings you back here and asks to re-attach.
+         Detaching (Ctrl-b, then d) instead of /exit brings you back here and asks to re-attach. Ctrl-C reaches claude, not tmux.
    ? [Q4.7] Did claude show the theme picker (or other first-run onboarding) in that pass? (y/n)
    ? [Q4.8] Did it show the login (a URL to open and a code to paste) in that same pass? (y/n)
    ? [Q4.9] Did it ask whether you trust the folder /workspaces/ddspike11 in that same pass? (y/n)
@@ -22,9 +22,11 @@ DRY RUN (owner): the plan. Nothing is touched; every prompt is shown.
 == 4.13  Sign in, workspace B: a second login on the same account (item 2)
    auto: in ddspike11-<run>-b: tmux new-session -d -s signin -c /workspaces/ddspike11 -- claude (plain interactive claude, as Sign in runs it)
    DO:   This terminal now attaches to it. Go through whatever claude shows: the theme, the login (open the URL it shows, sign in to your Anthropic account, paste the code back), the folder trust. Then type /exit.
-         Detaching (Ctrl-b d) instead of /exit brings you back here and asks to re-attach.
+         Detaching (Ctrl-b, then d) instead of /exit brings you back here and asks to re-attach. Ctrl-C reaches claude, not tmux.
    ? [Q4.13] Was it the same pass as in A (theme, login, trust, in that order, nothing else)? (y/n)
-   auto: B: auth status; then A again: still signed in? its credential file rewritten? does it still answer a model request (claude -p, one short turn)?
+   auto: B: auth status; then A again: auth status and its credential file's mtime. Both are local: neither can see a refresh token that B's sign-in revoked on the server
+         The one test of that is a refresh. The harness can set A's expiresAt to a minute ago (one timestamp, in place, inside the container), then send one claude -p turn in A: claude must refresh first, with the refresh token B's sign-in may have revoked.
+   ? [Q2.3] Force that refresh in A now? (If it fails, A is signed out and its later rows read so; no other login is touched.) (y/n)
 
 == 3.1  Item 3: a refresh in each container during the soak
          A real sign-in's access token lasts about eight hours, longer than the 60-minute soak, so no refresh would land in it.
@@ -39,6 +41,7 @@ DRY RUN (owner): the plan. Nothing is touched; every prompt is shown.
    auto: B: New session; if Remote Control is not up in 2 min, you are asked to look (View session) and it waits 2 min more
    (asked only if Remote Control is not up)
    ? [Q5.3] Attach to B's session (View session): what does it show? (a line of text; Enter alone for "none")
+   auto: item 7's baseline: where claude is in A, now that its session runs (an auto-update can land any time from here, the soak included)
    DO:   Open the Claude app (phone), and its list of sessions (Remote Control).
    ? [Q5.4] Is there a session named exactly ddspike11-<run>-a? (y/n/o)
          y  yes, exactly that name
@@ -62,7 +65,8 @@ DRY RUN (owner): the plan. Nothing is touched; every prompt is shown.
 == 3.4  Item 3: both sessions for 60 min, a sample every 5 min
    DO:   In the app, send to ddspike11-<run>-a: Reply with exactly SOAKA1 and nothing else.   And to ddspike11-<run>-b: Reply with exactly SOAKB1 and nothing else.
    DO:   Item 10, during the soak: open a second terminal on this machine and run: docker exec -it -u vscode ddspike11-<run>-a tmux attach -t drydock
-         There: resize that terminal window a few times; type a line there while you send one from the app; read what both show. Detach with Ctrl-b d. Never type /exit there: it ends the session.
+         There: resize that terminal window a few times; type a line there while you send one from the app; read what both show.
+         Leave it by DETACHING: press Ctrl-b, let go, then press d. Never /exit, and never Ctrl-C there: Ctrl-C reaches claude itself, a second one quits it with status 0, and the wrapper then ends the session (decision 4).
    auto: every 5 min for 60 min, per container: the wrapper's state, claude's pid, auth status, the credential's expiresAt, and how many pane lines name 4090, standing down or an error
    wait: the soak, 60 min (Enter ends it early)
    DO:   In the app, send to ddspike11-<run>-a: Reply with exactly SOAKA2 and nothing else.   And to ddspike11-<run>-b: Reply with exactly SOAKB2 and nothing else.
@@ -81,6 +85,7 @@ DRY RUN (owner): the plan. Nothing is touched; every prompt is shown.
          n  no: describe it at Q10.4
          s  skipped
    ? [Q10.4] Anything else you saw with the second terminal attached? (a line of text; Enter alone for "none")
+   auto: item 7: where claude is in A now, against the baseline taken when its session started (before the soak; 6.6's rebuild would erase an update)
 
 == 6.3  Resume by the stored uuid (A): after SIGTERM, SIGKILL, docker restart, and a rebuild
    auto: each time: the app session (registry bridge id) before and after, the conversation ("What word did I ask you to remember?" answered QUOKKA<n>), and the transcript's records before against after (Spike 10 saw a restart rewrite one)
@@ -125,8 +130,9 @@ DRY RUN (owner): the plan. Nothing is touched; every prompt is shown.
 
 == 2.5  Cross-workspace reach: what A's credential can do to B's session
    auto: Restart session in B (resume); its app session id
-   auto: in A: claude --teleport (no id) in a tmux session for 25 s: is ddspike11-<run>-b in what it lists? (only that yes/no is recorded, never the list)
-   auto: in A: claude --teleport <B's app session id>: does it fetch B's session? (its own-copy line and Fetched N events)
+   auto: Restart session in A too: its own session is the positive control of the two --teleport probes
+   auto: in A: claude --teleport (no id) in a tmux session for 25 s: are ddspike11-<run>-a (the control) and ddspike11-<run>-b in what it lists? (only those two yes/nos are recorded, never the list)
+   auto: in A: claude --teleport <A's own app session id> (the control), then <B's>: does each fetch the session? (Fetched N events, N > 0, or its own-copy line)
    auto: copy B's transcript (no credential in it) into A's config, then in A: claude --resume <B's uuid> --remote-control ddspike11-<run>-b: does A's process take B's app session, and is B told so (4090, standing down)?
    DO:   In the app, open ddspike11-<run>-b (the one B started).
    ? [Q2.9] Does it show a turn "Reply with exactly CROSS11", answered, that came from A (not typed by you)? (y/n)

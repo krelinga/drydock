@@ -5,11 +5,18 @@
 # run.sh sources it.
 #
 # The record lives in $S11_STATE, one small file per field, so a run cut off
-# by Ctrl-C still renders every row: a row nothing reached says so.
+# by Ctrl-C still renders every row: a row nothing reached says so. With
+# S11_RECORD set (a path) and S11_MODE, every write also re-renders the whole
+# record there (to a temp file, then a rename), so even a run killed with
+# SIGKILL leaves a record holding everything up to its last write.
 
 # ---- the record store -----------------------------------------------------------
 
-rec_set() { printf '%s\n' "$2" > "$S11_STATE/f.$1"; }
+s11_flush() {
+  [ -n "${S11_RECORD:-}" ] || return 0
+  render_record "${S11_MODE:-owner}" > "$S11_RECORD.tmp" 2> /dev/null && mv "$S11_RECORD.tmp" "$S11_RECORD"
+}
+rec_set() { printf '%s\n' "$2" > "$S11_STATE/f.$1"; s11_flush; }
 rec_get() { if [ -f "$S11_STATE/f.$1" ]; then cat "$S11_STATE/f.$1"; fi; }
 rec_or() {
   if [ -f "$S11_STATE/f.$1" ]; then cat "$S11_STATE/f.$1"; else printf '%s\n' "$2"; fi
@@ -18,14 +25,15 @@ rec_or() {
 rec_add() {
   if [ -f "$S11_STATE/f.$1" ]; then
     printf '%s; %s\n' "$(cat "$S11_STATE/f.$1")" "$2" > "$S11_STATE/f.$1.tmp" && mv "$S11_STATE/f.$1.tmp" "$S11_STATE/f.$1"
+    s11_flush
   else
     rec_set "$1" "$2"
   fi
 }
-note() { printf '%s\n' "$1" >> "$S11_STATE/notes"; }
-evidence() { printf '%-5s %s\n' "$1" "$2" >> "$S11_STATE/evidence"; }
+note() { printf '%s\n' "$1" >> "$S11_STATE/notes"; s11_flush; }
+evidence() { printf '%-5s %s\n' "$1" "$2" >> "$S11_STATE/evidence"; s11_flush; }
 # answer QID QUESTION ANSWER: a human's answer, kept verbatim.
-answer() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$S11_STATE/answers"; }
+answer() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$S11_STATE/answers"; s11_flush; }
 
 STOPPED='not run (the run stopped before this step)'
 
@@ -34,12 +42,12 @@ STOPPED='not run (the run stopped before this step)'
 # offline (needs Docker only), or manual (nothing scripts it; the report
 # says why). The report (../11-phone-terminal.md) has a result row for each
 # id, which harness_test.go checks.
-ROWS='2.1|owner|A still signed in after B signs in (auth status)
-2.2|owner|A'"'"'s credential file rewritten by B'"'"'s sign-in (its mtime)
-2.3|owner|A answers a model request after B signs in (claude -p)
+ROWS='2.1|owner|A still signed in after B signs in (auth status: local, blind to a revoked token)
+2.2|owner|A'"'"'s credential file rewritten by B'"'"'s sign-in (its mtime: moves only for A'"'"'s own writes)
+2.3|owner|A refreshes and answers after B signs in (expiresAt forced past, then claude -p)
 2.4|owner|A'"'"'s and B'"'"'s orgId
-2.5|owner|A'"'"'s credential lists B'"'"'s session (claude --teleport picker, in A)
-2.6|owner|A'"'"'s credential reads B'"'"'s session (claude --teleport <B'"'"'s id>, in A)
+2.5|owner|A'"'"'s credential lists B'"'"'s session (claude --teleport picker in A; control: A'"'"'s own listed)
+2.6|owner|A'"'"'s credential reads B'"'"'s session (claude --teleport <B'"'"'s id> in A; control: A'"'"'s own id)
 2.7|owner|A'"'"'s credential takes B'"'"'s app session (B'"'"'s transcript resumed in A with --remote-control)
 2.8|owner|B'"'"'s session after that take-over
 2.9|owner|the app shows the turn A sent in B'"'"'s session
@@ -60,6 +68,7 @@ ROWS='2.1|owner|A still signed in after B signs in (auth status)
 4.4|offline|auth status --json: access token expired
 4.5|offline|auth status --json: refreshTokenExpiresAt passed
 4.6|offline|auth status --json: valid credential, no oauthAccount
+4.15|offline|auth status --json: oauthAccount without organizationUuid (Spike 02)
 4.7|owner|Sign in (A): the theme picker shown
 4.8|owner|Sign in (A): the login shown
 4.9|owner|Sign in (A): the folder trust shown
@@ -103,7 +112,7 @@ ROWS='2.1|owner|A still signed in after B signs in (auth status)
 8.1|offline|secrets in the claude child'"'"'s environment, CLAUDE_ENV_FILE unset
 8.2|offline|a value with a space and a single quote arrives exact
 8.3|offline|broker outage: the start
-8.4|offline|broker outage: what the pane shows afterwards
+8.4|offline|broker outage: what the pane can show (follows from the design'"'"'s exit table)
 8.5|owner|a Bash command in the session sees the secret
 8.6|owner|broker outage with Claude Code: the start
 9.1|owner|a sub-agent'"'"'s worktree: where
@@ -277,4 +286,54 @@ standin_starts() {
       *) printf '%s:other\n' "$n" ;;
     esac
   done | sort -n
+}
+
+# controlled CONTROL(y|n) TEST(y|n) YES NO WHAT: a negative needs its positive
+# control. YES or NO when the control worked; otherwise inconclusive, WHAT
+# naming the control.
+controlled() {
+  if [ "$1" != y ]; then
+    echo "inconclusive: the control failed ($5), so a no proves nothing"
+  elif [ "$2" = y ]; then
+    echo "$3"
+  else
+    echo "$4"
+  fi
+}
+
+# refresh_verdict BEFORE AFTER NOW ANSWERED(y|n): row 2.3. BEFORE is the
+# expiresAt the run forced into the past, AFTER the one read afterwards (both
+# milliseconds), NOW the moment of the request (seconds).
+refresh_verdict() {
+  local b=$1 a=$2 now=$3 ans=$4
+  case $a in ''|0|*[!0123456789]*)
+    echo "REFRESH FAILED: no expiresAt afterwards (blanked or gone); answered: $ans"
+    return ;;
+  esac
+  if [ "$a" = "$b" ]; then
+    echo "NO REFRESH: expiresAt unchanged; answered: $ans"
+  elif [ $((a / 1000)) -le "$now" ]; then
+    echo "REFRESH FAILED: expiresAt moved but is still past; answered: $ans"
+  elif [ "$ans" = y ]; then
+    echo "yes: A refreshed (expiresAt into the future) and answered: B's sign-in left A's refresh token working"
+  else
+    echo "refreshed, but did NOT answer"
+  fi
+}
+
+# scrub: stdin with e-mail addresses, and each line of $S11_SCRUB (the
+# signed-in account's e-mail and organization name, held in memory only),
+# replaced by <redacted>. Pane text passes through it before it can reach a
+# record.
+scrub() {
+  awk -v words="${S11_SCRUB:-}" '
+    BEGIN { n = split(words, w, "\n") }
+    {
+      gsub(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z][A-Za-z]+/, "<redacted>")
+      for (i = 1; i <= n; i++) {
+        if (w[i] == "") continue
+        while ((k = index($0, w[i])) > 0) $0 = substr($0, 1, k - 1) "<redacted>" substr($0, k + length(w[i]))
+      }
+      print
+    }'
 }

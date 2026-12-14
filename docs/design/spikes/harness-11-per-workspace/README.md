@@ -19,13 +19,22 @@ cd docs/design/spikes/harness-11-per-workspace
 ./run.sh --dry-run           # the owner's plan: every step and every question
 ./run.sh                     # the owner's run (below): every other row, about 2 h 15 min
 ./run.sh --soak-min 0        # the same without item 3's hour (about 1 h 15 min)
-./run.sh sweep               # after a run killed with SIGKILL: remove what it left
+./run.sh sweep --run <id>    # after a run killed with SIGKILL: remove that run's leftovers (<id>: its record's "Run")
+./run.sh sweep               # every run's leftovers; refused while any run's container is running
 go test ./docs/design/spikes/harness-11-per-workspace   # the harness's own checks (no Docker)
 ```
 
-Each run writes its record to `~/drydock-spike11/runs/<run>-<mode>/record.txt` (`--out` moves it):
-every row of the report's tables, each with an explicit value (a row the run did not reach says
-so), the answers verbatim, and the evidence lines. Paste the record's rows into the report.
+**Runs do not touch each other.** A run removes only what carries its own run id
+(`dd-spike-11.run=<id>`), and refuses to start while another run's containers are running, naming
+that run. So an offline run cannot wipe an owner's run in progress. `sweep` with no `--run` removes
+every run's leftovers, and refuses while one is running unless given `--all-running`.
+
+Each run writes its record to `~/drydock-spike11/runs/<run>-<mode>/record.txt` (`--out` moves it)
+**as it goes**: every write re-renders the whole file, so a Ctrl-C, or even a SIGKILL, leaves
+everything so far. It holds every row of the report's tables, each with an explicit value (a row
+the run did not reach says so), the answers verbatim, and the evidence lines. **Read it before
+pasting its rows into the report**: pane text is scrubbed of e-mail addresses and of the account's
+e-mail and organization name, but a screen can name you in other ways.
 
 ## The owner's run
 
@@ -43,7 +52,7 @@ and tells you when to do something in the app (`DO:`). Steps:
 
 | Step | Rows | What you do |
 |---|---|---|
-| Sign in A, then B | 4.7–4.14, 2.1–2.4 | the first-run pass in this terminal, `/exit`; four questions |
+| Sign in A, then B | 4.7–4.14, 2.1–2.4 | the first-run pass in this terminal, `/exit`; four questions; yes/no to forcing a refresh in A (2.3) |
 | Shorten the expiry? | 3.1 | yes/no: lets a refresh land inside the soak |
 | New session in A and B | 5.3–5.5 | find both sessions by name in the app |
 | First turns | 6.1, 6.2, 8.5 | send `APP1` from the app; approve one `printenv` Bash prompt |
@@ -68,6 +77,7 @@ Every question the run can ask, by id; the record keeps each answer verbatim.
 | `Q4.9` | the folder trust asked in the same pass? | 4.9 |
 | `Q4.10` | anything else before `/exit`? | 4.10 |
 | `Q4.13` | B's pass the same as A's? | 4.13 |
+| `Q2.3` | force a refresh in A (its `expiresAt` set a minute back, then one `claude -p`)? | 2.3 |
 | `Q3.1` | shorten the access-token expiry to now + 10 min? | 3.1 |
 | `Q5.3` | asked only if Remote Control is not up: what does the session show? | 4.14 |
 | `Q5.4` | A's session listed under its exact name? | 5.4 |
@@ -114,12 +124,18 @@ Every question the run can ask, by id; the record keeps each answer verbatim.
 - **The harness never reads, prints or copies a credential.** Of `.credentials.json` it reads the
   file's mtime and two timestamps (`expiresAt`, `refreshTokenExpiresAt`), inside the container. Of
   `auth status --json`, `loggedIn`, `authMethod` and whether `orgId` is there; A's and B's `orgId`
-  are compared, never recorded. It never captures the sign-in pane, and `--teleport`'s list is
-  recorded only as whether B's name is in it.
-- **One write, if you say yes** (`Q3.1`): each container's `expiresAt` set to now + 10 min, in
-  place, by `jq` to a temp file and a rename inside the container, before any session starts. Its
-  output goes nowhere. A refresh then rotates that login's own token; it is a login of its own, and
+  are compared, never recorded; the account's e-mail and organization name are held in memory only
+  to scrub them out of pane text. It never captures the sign-in pane, and `--teleport`'s list is
+  recorded only as whether A's and B's names are in it.
+- **Two writes, each only if you say yes**, both one timestamp: `Q2.3` sets A's `expiresAt` a minute
+  into the past, so the next `claude -p` must refresh; `Q3.1` sets A's and B's to now + 10 min, so
+  a refresh lands inside the soak. Each is `jq` to a temp file and a rename, inside the container;
+  its output goes nowhere. A refresh rotates that login's own token; it is a login of its own, and
   no other config holds a copy.
+- **Why 2.3 forces a refresh.** `auth status` and the credential file's mtime are local: neither
+  can see a refresh token that B's sign-in revoked on the server, and an unexpired access token
+  answers a turn either way. Only a refresh uses the refresh token. Declined, 2.3 reads
+  *inconclusive*, never a pass.
 - **No `claude auth logout`, anywhere.** Not on the scratch volumes (decision 2 is measured as it
   stands) and never on Drydock's shared `drydock-claude-config` volume, which the run cannot touch:
   every container and volume it creates or removes is named `ddspike11-<run>-<part>` and labelled
@@ -156,7 +172,13 @@ Every question the run can ask, by id; the record keeps each answer verbatim.
   keeps the terminal on fd 3 and hands it to claude; it runs claude in the background at all so a
   SIGTERM is handled at once rather than after claude exits.
 - **A wrapper that exits takes its tmux session with it**, and the pane's last lines with it. The
-  design's parked state stays open for that reason; its `69` does not (row 8.4).
+  design's parked state stays open for that reason; its `69` does not. Row 8.4 follows from the
+  stand-in's choice to follow the design's exit table: it shows a design inconsistency, not
+  anything about Claude Code.
+- **A negative needs its positive control.** The `--teleport` probes (2.5, 2.6) first look for A's
+  own session; if that fails, the row reads *inconclusive* (`lib.sh`'s `controlled`).
+- **Ctrl-C in an attached terminal reaches claude, not tmux**: a second one quits claude with
+  status 0, and the wrapper then ends the session. Detach with Ctrl-b, then d.
 - **A slash command needs a trailing space** before Enter (Spike 06): `typeline` sends `/clear `.
 - **`docker restart` SIGKILLs everything but PID 1** after its grace period, so row 6.5 is a SIGKILL
   of claude too, not a clean stop.

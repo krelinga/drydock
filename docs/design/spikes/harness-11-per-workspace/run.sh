@@ -44,6 +44,7 @@ PATH_IN=/usr/local/drydock/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 
 MODE=owner DRY=0 SOAK_MIN=60 SOAK_EVERY=300 UPDATE_WAIT_MIN=10 EXPIRY_MIN=10
 OUT="$HOME/drydock-spike11"
+SWEEP_RUN='' SWEEP_ALL=0
 
 usage() {
   cat <<'EOF'
@@ -51,7 +52,9 @@ Usage: run.sh [owner|offline|sweep] [options]
 
   owner                 (default) the owner's run: two sign-ins, then the checks
   offline               the checks that need no account (Docker only)
-  sweep                 remove every container and volume labelled dd-spike-11=1
+  sweep --run ID        remove run ID's containers and volumes (ID: the record's "Run" line)
+  sweep                 remove every run's, refused while any run's container is running
+  sweep --all-running   remove every run's, running ones included
   --dry-run             print the plan, every prompt included; touch nothing
   --soak-min N          item 3's soak, minutes (default 60; 0 skips item 3)
   --update-wait-min N   item 7: how long to wait for an auto-update (default 10)
@@ -60,17 +63,30 @@ EOF
 }
 
 is_uint() { case $1 in ''|0?*|*[!0123456789]*) return 1 ;; esac; [ "${#1}" -le 6 ]; }
+# value FLAG ARGC VALUE: a flag that takes a value has one.
+value() {
+  if [ "$2" -lt 2 ] || [ -z "$3" ]; then echo "run.sh: $1 needs a value" >&2; usage >&2; exit 2; fi
+}
 while [ $# -gt 0 ]; do
   case $1 in
     owner|offline|sweep) MODE=$1; shift ;;
     --dry-run) DRY=1; shift ;;
-    --soak-min) SOAK_MIN=${2:-}; shift 2 ;;
-    --update-wait-min) UPDATE_WAIT_MIN=${2:-}; shift 2 ;;
-    --out) OUT=${2:-}; shift 2 ;;
+    --soak-min) value "$1" $# "${2:-}"; SOAK_MIN=$2; shift 2 ;;
+    --update-wait-min) value "$1" $# "${2:-}"; UPDATE_WAIT_MIN=$2; shift 2 ;;
+    --out) value "$1" $# "${2:-}"; OUT=$2; shift 2 ;;
+    --run) value "$1" $# "${2:-}"; SWEEP_RUN=$2; shift 2 ;;
+    --all-running) SWEEP_ALL=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "run.sh: unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+if [ "$MODE" != sweep ] && { [ -n "$SWEEP_RUN" ] || [ "$SWEEP_ALL" = 1 ]; }; then
+  echo 'run.sh: --run and --all-running are for sweep only' >&2; exit 2
+fi
+case $SWEEP_RUN in
+  ''|[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z) ;;
+  *) echo "run.sh: --run takes a run id like 20261214T193835Z, not $SWEEP_RUN" >&2; exit 2 ;;
+esac
 is_uint "$SOAK_MIN" || { echo 'run.sh: --soak-min takes a whole number of minutes' >&2; exit 2; }
 is_uint "$UPDATE_WAIT_MIN" || { echo 'run.sh: --update-wait-min takes a whole number of minutes' >&2; exit 2; }
 
@@ -81,12 +97,16 @@ live() { [ "$DRY" != 1 ]; }
 
 umask 077
 TMP=$(mktemp -d /tmp/dds11.XXXXXX) || exit 1
+trap 'rm -rf "$TMP"' EXIT
 RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
 SHORT=$(date -u +%m%d%H%M%S)
 if dry; then RUN_ID='<run-id>' SHORT='<run>'; fi
 P="ddspike11-$SHORT"
-if dry; then S11_STATE="$TMP/state"; else S11_STATE="$OUT/runs/$RUN_ID-$MODE"; fi
+if dry || [ "$MODE" = sweep ]; then S11_STATE="$TMP/state"; else S11_STATE="$OUT/runs/$RUN_ID-$MODE"; fi
 mkdir -p "$S11_STATE" || exit 1
+# The record is rewritten on every write (lib.sh's s11_flush): a Ctrl-C, or
+# even a SIGKILL, leaves everything recorded so far.
+if live && [ "$MODE" != sweep ]; then S11_RECORD="$S11_STATE/record.txt" S11_MODE=$MODE; fi
 HAVE_TTY=0
 if live && (: < /dev/tty) 2>/dev/null; then HAVE_TTY=1; fi
 CANARY="DDS11CANARY$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
@@ -216,8 +236,8 @@ build_image() {
   cp "$HERE/drydock-session" "$HERE/standin-claude" "$HERE/broker-standin" "$ctx/harness/" || die 'cannot copy the harness scripts'
   cp "$HERE/Dockerfile" "$ctx/Dockerfile"
   docker build -q -t "$IMAGE" "$ctx" > "$TMP/build.log" 2>&1 || { tail -n 20 "$TMP/build.log"; die 'docker build failed'; }
-  rec_set ver.claude "$(docker run --rm "$IMAGE" sh -c 'claude --version; readlink -f "$(command -v claude)"' 2>&1 | tr '\n' ' ')"
-  rec_set ver.tmux "$(docker run --rm "$IMAGE" tmux -V 2>&1)"
+  rec_set ver.claude "$(docker run --rm --label "$LABEL.run=$RUN_ID" "$IMAGE" sh -c 'claude --version; readlink -f "$(command -v claude)"' 2>&1 | tr '\n' ' ')"
+  rec_set ver.tmux "$(docker run --rm --label "$LABEL.run=$RUN_ID" "$IMAGE" tmux -V 2>&1)"
   rec_set ver.docker "$(docker version -f '{{.Server.Version}}' 2>&1)"
 }
 
@@ -258,7 +278,9 @@ wrapper_pid() { tm "$1" display -p -t drydock '#{pane_pid}' 2> /dev/null; }
 claude_pid() { local w; w=$(wrapper_pid "$1") && [ -n "$w" ] && dx "$1" ps -o pid= --ppid "$w" | tr -d ' ' | head -n 1; }
 wstate() { dx "$1" cat "$WSTATE/state" 2> /dev/null; }
 wlog() { dx "$1" cat "$WSTATE/log" 2> /dev/null; }
-pane() { tm "$1" capture-pane -p -J -S -300 -t "${2:-drydock}" 2> /dev/null; }
+# pane C [SESSION]: the screen and scrollback, e-mail addresses and the
+# account's names scrubbed (lib.sh's scrub), since any of it can reach the record.
+pane() { tm "$1" capture-pane -p -J -S -300 -t "${2:-drydock}" 2> /dev/null | scrub; }
 # registry C PID: that process's live-session row ($CLAUDE_CONFIG_DIR/sessions/<pid>.json).
 registry() { dx "$1" sh -c 'cat "$CLAUDE_CONFIG_DIR/sessions/$1.json" 2>/dev/null' sh "$2"; }
 reg_field() { registry "$1" "$2" | jq -r "$3 // empty" 2> /dev/null; }
@@ -330,9 +352,11 @@ config_keys() {
 
 # ---- cleanup ----------------------------------------------------------------------------
 
-# cleanup_run [all]: this run's containers and volumes (all: every run's).
+# cleanup_run [RUN|all]: a run's containers and volumes: this run's, run
+# RUN's, or (all) every run's. Only a sweep the person asked for passes
+# anything; a run removes its own and nothing else.
 cleanup_run() {
-  local filt="label=$LABEL.run=$RUN_ID" c v left='' bad=''
+  local filt="label=$LABEL.run=${1:-$RUN_ID}" c v left='' bad=''
   [ "${1:-}" = all ] && filt="label=$LABEL=1"
   for c in $(docker ps -q --filter "$filt" 2> /dev/null); do
     # End session first, so a Remote Control session archives cleanly.
@@ -353,6 +377,20 @@ cleanup_run() {
   if [ -z "${left// }" ] && [ -z "$bad" ]; then echo 'removed every container and volume'; else echo "LEFT:$bad ${left}"; fi
 }
 
+review_warning() {
+  printf '\n!! Read the record before pasting it into the repository. Pane text in it has e-mail\n'
+  printf '!! addresses and the account'"'"'s e-mail and organization name scrubbed, but a screen can\n'
+  printf '!! show other things that name you (a display name, a session title from your account).\n'
+}
+
+# other_runs_running:"<run id> (<names>)" per other run with a running
+# container; nothing when there is none.
+other_runs_running() {
+  docker ps --filter "label=$LABEL=1" --format '{{.Label "dd-spike-11.run"}} {{.Names}}' 2> /dev/null |
+    awk -v me="$RUN_ID" '$1 != me { if ($1 == "") $1 = "(no run label)"; n[$1] = n[$1] (n[$1] ? "," : "") $2 }
+      END { for (r in n) printf "%s (%s) ", r, n[r] }'
+}
+
 on_exit() {
   local rc=$? c
   trap '' INT TERM HUP
@@ -367,6 +405,7 @@ on_exit() {
     render_record "$MODE" > "$S11_STATE/record.txt"
     printf '\nThe run record (%s):\n\n' "$S11_STATE/record.txt"
     cat "$S11_STATE/record.txt"
+    review_warning
   fi
   rm -rf "$TMP"
   exit "$rc"
@@ -387,10 +426,12 @@ preflight() {
     rec_set run.started "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     rec_set run.commit "$(git -C "$REPO" rev-parse --short HEAD 2> /dev/null || echo unknown)$(git -C "$REPO" diff --quiet HEAD -- "$HERE" 2> /dev/null || echo ' (harness modified)')"
   fi
-  auto "leftovers labelled $LABEL=1 from an earlier run: removed first (by label, and only names ddspike11-<run>-<part>)"
+  auto "another run's containers (labelled $LABEL=1) running: refuse, naming the run (this run removes only its own; ./run.sh sweep --run <id> removes another's)"
   if live; then
-    t=$(cleanup_run all)
-    case $t in removed*) ;; *) die "could not clear an earlier run's leftovers: $t" ;; esac
+    t=$(other_runs_running)
+    [ -z "$t" ] || die "another run is running ($t): let it finish, or ./run.sh sweep --run <id>"
+    t=$(docker ps -aq --filter "label=$LABEL=1" 2> /dev/null | wc -l)
+    [ "$t" = 0 ] || note "$t stopped container(s) of an earlier run left alone (./run.sh sweep removes them)"
   fi
   build_image
   auto "volumes, all labelled $LABEL=1: $P-broker (the broker stand-in's socket directory) and one config and one workspace volume per container"
@@ -413,7 +454,10 @@ ws_up() {
 }
 # rebuild C: what a rebuild keeping the volumes does: the container goes,
 # a new one comes up from the same image on the same volumes.
-rebuild() { docker rm -f "$1" > /dev/null && mkctr "$1" "$1-cfg" "$1-ws"; }
+rebuild() {
+  ours_name "$1" || die "refusing to remove a container named $1"
+  docker rm -f "$1" > /dev/null && mkctr "$1" "$1-cfg" "$1-ws"
+}
 
 # ================================================================================================
 # Offline: no account
@@ -442,23 +486,25 @@ off_tmux() {
   tm "$o" kill-server 2> /dev/null
 }
 
-# auth_state O NAME CREDENTIALS-JSON ACCOUNT(y|n): auth status on a throwaway
+# auth_state O NAME CREDENTIALS-JSON ACCOUNT(y|n|noorg): auth status on a throwaway
+# config (noorg: an oauthAccount without organizationUuid, Spike 02's case)
 # config in /tmp of O, with fake tokens (Spike 01's matrix, plus refresh expiry).
 auth_state() {
   local o=$1 st=$2 cred=$3 acct=$4 out
   out=$(docker exec -i -u vscode -e CLAUDE_CONFIG_DIR="/tmp/auth-$st" "$o" sh -c '
     d=$CLAUDE_CONFIG_DIR; rm -rf "$d"; mkdir -p "$d"; chmod 700 "$d"; c=$(cat)
     [ -n "$c" ] && printf "%s\n" "$c" > "$d/.credentials.json"
-    if [ "$1" = y ]; then
-      printf "%s\n" "{\"oauthAccount\":{\"accountUuid\":\"00000000-0000-4000-8000-00000000000a\",\"emailAddress\":\"ddspike11@example.invalid\",\"organizationUuid\":\"00000000-0000-4000-8000-0000000000f0\",\"organizationName\":\"ddspike11\"}}" > "$d/.claude.json"
-    fi
+    case $1 in
+    y) printf "%s\n" "{\"oauthAccount\":{\"accountUuid\":\"00000000-0000-4000-8000-00000000000a\",\"emailAddress\":\"ddspike11@example.invalid\",\"organizationUuid\":\"00000000-0000-4000-8000-0000000000f0\",\"organizationName\":\"ddspike11\"}}" > "$d/.claude.json" ;;
+    noorg) printf "%s\n" "{\"oauthAccount\":{\"accountUuid\":\"00000000-0000-4000-8000-00000000000a\",\"emailAddress\":\"ddspike11@example.invalid\"}}" > "$d/.claude.json" ;;
+    esac
     timeout 60 claude auth status --json < /dev/null 2>/dev/null' sh "$acct" <<< "$cred")
   printf '%s' "$out" | auth_summary
 }
 off_auth() {
   local o=$1 now fut past
   hdr 4.1 'auth status --json on synthetic credentials (fake tokens; the gate is loggedIn and orgId)'
-  auto 'in a throwaway config each: no file; blanked (Spike 00'"'"'s tombstone); valid; access token expired; refreshTokenExpiresAt passed (access token valid); valid with no oauthAccount'
+  auto 'in a throwaway config each: no file; blanked (Spike 00'"'"'s tombstone); valid; access token expired; refreshTokenExpiresAt passed (access token valid); valid with no oauthAccount; valid with an oauthAccount lacking organizationUuid (Spike 02)'
   live || return 0
   now=$(date +%s)
   fut=$(((now + 8 * 3600) * 1000))
@@ -471,6 +517,7 @@ off_auth() {
   result 4.4 "$(auth_state "$o" expired "$(tok sk-ant-oat01-DDS11-FAKE sk-ant-ort01-DDS11-FAKE "$past" "$lfut")" y)"
   result 4.5 "$(auth_state "$o" loginexpired "$(tok sk-ant-oat01-DDS11-FAKE sk-ant-ort01-DDS11-FAKE "$fut" "$lpast")" y)"
   result 4.6 "$(auth_state "$o" noaccount "$(tok sk-ant-oat01-DDS11-FAKE sk-ant-ort01-DDS11-FAKE "$fut" "$lfut")" n)"
+  result 4.15 "$(auth_state "$o" noorg "$(tok sk-ant-oat01-DDS11-FAKE sk-ant-ort01-DDS11-FAKE "$fut" "$lfut")" noorg)"
 }
 
 standin_env() { printf '%s\n' DDS11_CLAUDE="$STANDIN" "$@"; }
@@ -550,7 +597,7 @@ off_wrapper() {
     if has_session "$o"; then
       result 8.4 "the session is still open; pane: $(pane "$o" | grep -v '^$' | tail -n 3 | tr '\n' ' ')"
     else
-      result 8.4 "nothing: the wrapper exited, so the tmux session (and the drydock-secrets line in its pane) is gone; the reason survives only in the wrapper's log. View session has nothing to show"
+      result 8.4 "a design inconsistency, not a measurement of Claude Code: the stand-in follows the design's exit table (69 ends the session), and a wrapper that exits takes its tmux session, and drydock-secrets's line in its pane, with it; so the design's 'fails loudly, in the pane' cannot also hold. Recommendation: stay open on 69, as on a park"
     fi
     docker start "$BROKER" > /dev/null
     dx "$o" rm -rf /tmp/standin-claude "$WSTATE"
@@ -619,7 +666,7 @@ sign_in() {
   local c=$1 k=$2 a
   auto "in $c: tmux new-session -d -s signin -c $FOLDER -- claude (plain interactive claude, as Sign in runs it)"
   act "This terminal now attaches to it. Go through whatever claude shows: the theme, the login (open the URL it shows, sign in to your Anthropic account, paste the code back), the folder trust. Then type /exit."
-  info 'Detaching (Ctrl-b d) instead of /exit brings you back here and asks to re-attach.'
+  info 'Detaching (Ctrl-b, then d) instead of /exit brings you back here and asks to re-attach. Ctrl-C reaches claude, not tmux.'
   live || return 0
   tm "$c" new-session -d -s signin -x 200 -y 50 -c "$FOLDER" -- claude || die "could not start the sign-in session in $c"
   while has_session "$c" signin; do
@@ -656,33 +703,54 @@ owner_signins() {
   sign_in "$B" B
   ask Q4.13 'Was it the same pass as in A (theme, login, trust, in that order, nothing else)?' 'y n'
   result 4.13 "$ANSWER"
-  auto 'B: auth status; then A again: still signed in? its credential file rewritten? does it still answer a model request (claude -p, one short turn)?'
+  auto 'B: auth status; then A again: auth status and its credential file'"'"'s mtime. Both are local: neither can see a refresh token that B'"'"'s sign-in revoked on the server'
+  info 'The one test of that is a refresh. The harness can set A'"'"'s expiresAt to a minute ago (one timestamp, in place, inside the container), then send one claude -p turn in A: claude must refresh first, with the refresh token B'"'"'s sign-in may have revoked.'
+  ask Q2.3 "Force that refresh in A now? (If it fails, A is signed out and its later rows read so; no other login is touched.)" 'y n'
+  local force=$ANSWER
   live || return 0
   jb=$(auth_json "$B")
+  S11_SCRUB=$(printf '%s\n%s\n' "$ja" "$jb" | jq -r '.email // empty, .orgName // empty' 2> /dev/null | sort -u)
   result 4.11 "A: $(printf '%s' "$ja" | auth_summary); B: $(printf '%s' "$jb" | auth_summary)"
   gate_open <<< "$ja" || warn "A's auth status does not open the New session gate"
   gate_open <<< "$jb" || warn "B's auth status does not open the New session gate"
   ja=$(auth_json "$A")
-  result 2.1 "$(printf '%s' "$ja" | auth_summary)"
-  local m0 m1
+  result 2.1 "$(printf '%s' "$ja" | auth_summary) (local: a revoked refresh token shows only at a refresh, row 2.3)"
+  local m0 m1 b a now ans p
   m0=$(rec_get a.meta0)
   m1=$(cred_meta "$A")
   if [ "${m0%% *}" = "${m1%% *}" ]; then
-    result 2.2 "no (mtime unchanged; access token expires $(ms_utc "$(echo "$m1" | awk '{ print $2 }')"))"
+    result 2.2 "no (mtime unchanged; only A's own processes write it, so this says nothing of the server)"
   else
     result 2.2 "YES: rewritten after B's sign-in (expiresAt $(ms_utc "$(echo "$m0" | awk '{ print $2 }')") -> $(ms_utc "$(echo "$m1" | awk '{ print $2 }')"))"
   fi
-  local p
-  p=$(dx "$A" timeout 180 claude -p 'Reply with exactly PONG11 and nothing else.' < /dev/null 2>&1 | tail -n 3 | tr '\n' ' ')
-  case $p in
-    *PONG11*) result 2.3 'yes (PONG11)' ;;
-    *) result 2.3 "NO: $p" ;;
-  esac
+  if [ "$force" = y ]; then
+    set_expiry "$A" -60
+    b=$(cred_meta "$A" | awk '{ print $2 }')
+    now=$(date +%s)
+    p=$(dx "$A" timeout 180 claude -p 'Reply with exactly PONG11 and nothing else.' < /dev/null 2>&1 | scrub | tail -n 3 | tr '\n' ' ')
+    case $p in *PONG11*) ans=y ;; *) ans=n ;; esac
+    a=$(cred_meta "$A" | awk '{ print $2 }')
+    result 2.3 "$(refresh_verdict "$b" "$a" "$now" "$ans")"
+    [ "$ans" = y ] || evidence 2.3 "claude -p in A: $p"
+  else
+    p=$(dx "$A" timeout 180 claude -p 'Reply with exactly PONG11 and nothing else.' < /dev/null 2>&1 | scrub | tail -n 3 | tr '\n' ' ')
+    case $p in *PONG11*) ans=answered ;; *) ans="did not answer: $p" ;; esac
+    result 2.3 "inconclusive (the refresh was declined; A $ans on its unexpired access token, which a revoked refresh token does not affect)"
+  fi
+  local oa ob
   oa=$(printf '%s' "$ja" | jq -r '.orgId // empty')
   ob=$(printf '%s' "$jb" | jq -r '.orgId // empty')
-  if [ -z "$oa" ] || [ -z "$ob" ]; then result 2.4 "one is missing (A: ${oa:+present}${oa:-absent}, B: ${ob:+present}${ob:-absent})"
+  if [ -z "$oa" ] || [ -z "$ob" ]; then result 2.4 "one is missing (A: $([ -n "$oa" ] && echo present || echo absent), B: $([ -n "$ob" ] && echo present || echo absent))"
   elif [ "$oa" = "$ob" ]; then result 2.4 'the same organization (values not recorded)'
   else result 2.4 'DIFFERENT organizations (values not recorded)'; fi
+}
+
+# set_expiry C SECONDS: C's access-token expiresAt set to now + SECONDS, in
+# place inside the container (jq to a temp file, then a rename). One
+# timestamp; nothing is read out.
+set_expiry() {
+  dx "$1" sh -c 'f="$CLAUDE_CONFIG_DIR/.credentials.json"; jq ".claudeAiOauth.expiresAt = ((now + $1) * 1000 | floor)" "$f" > "$f.dds11" && chmod 600 "$f.dds11" && mv "$f.dds11" "$f"' sh "$2" > /dev/null 2>&1 ||
+    warn "could not set the expiry in $1"
 }
 
 owner_expiry() {
@@ -701,10 +769,7 @@ owner_expiry() {
     return 0
   fi
   live || return 0
-  for c in "$A" "$B"; do
-    dx "$c" sh -c 'f="$CLAUDE_CONFIG_DIR/.credentials.json"; jq ".claudeAiOauth.expiresAt = ((now + $1 * 60) * 1000 | floor)" "$f" > "$f.dds11" && chmod 600 "$f.dds11" && mv "$f.dds11" "$f"' sh "$EXPIRY_MIN" > /dev/null 2>&1 ||
-      warn "could not shorten the expiry in $c"
-  done
+  for c in "$A" "$B"; do set_expiry "$c" $((EXPIRY_MIN * 60)); done
   m=$(cred_meta "$A")
   rec_set a.meta1 "$m"
   rec_set b.meta1 "$(cred_meta "$B")"
@@ -721,7 +786,7 @@ start_and_check() {
   if wait_until "Remote Control in $c's session (its registry row names a bridge session)" 120 rc_up "$c" "$((t0 * 1000))"; then
     up=1
   else
-    act "View session: in a second terminal, docker exec -it -u vscode $c tmux attach -t drydock (detach with Ctrl-b d; answer a prompt there only if it blocks the start)"
+    act "View session: in a second terminal, docker exec -it -u vscode $c tmux attach -t drydock (detach with Ctrl-b then d, never Ctrl-C; answer a prompt there only if it blocks the start)"
     ask_text Q5.3 "Remote Control is not up in $k's session. What does the session show?"
     rec_add r.4.14 "$k: not up in 2 min; the owner saw: $ANSWER"
     wait_until "Remote Control in $c's session, once more" 120 rc_up "$c" "$((t0 * 1000))" && up=1
@@ -755,6 +820,8 @@ owner_sessions() {
   fi
   start_and_check "$A" A "$UUID_A" "$NAME_A"
   start_and_check "$B" B "$UUID_B" "$NAME_B"
+  auto "item 7's baseline: where claude is in A, now that its session runs (an auto-update can land any time from here, the soak included)"
+  if live; then upd_snapshot "$A" > "$TMP/upd0"; fi
   act "Open the Claude app (phone), and its list of sessions (Remote Control)."
   ask Q5.4 "Is there a session named exactly $NAME_A?" 'y n o' 'y  yes, exactly that name' 'n  not listed' 'o  listed under another name (say which in the notes question at the end)'
   result 5.4 "$ANSWER"
@@ -858,7 +925,8 @@ owner_soak() {
 
 laptop_instructions() {
   act "Item 10, $([ "$SOAK_MIN" = 0 ] && echo now || echo 'during the soak'): open a second terminal on this machine and run: docker exec -it -u vscode $A tmux attach -t drydock"
-  info 'There: resize that terminal window a few times; type a line there while you send one from the app; read what both show. Detach with Ctrl-b d. Never type /exit there: it ends the session.'
+  info 'There: resize that terminal window a few times; type a line there while you send one from the app; read what both show.'
+  info 'Leave it by DETACHING: press Ctrl-b, let go, then press d. Never /exit, and never Ctrl-C there: Ctrl-C reaches claude itself, a second one quits it with status 0, and the wrapper then ends the session (decision 4).'
 }
 
 # owner_laptop [asked]: item 10's questions (and, without the soak, its instructions first).
@@ -1010,6 +1078,16 @@ owner_resume() {
   end_session "$A"
 }
 
+# upd_since_start: item 7 before the resumes (whose rebuild drops ~/.local):
+# what changed in A since its session started, the soak included.
+upd_since_start() {
+  local d
+  auto "item 7: where claude is in A now, against the baseline taken when its session started (before the soak; 6.6's rebuild would erase an update)"
+  live || return 0
+  d=$(diff "$TMP/upd0" <(upd_snapshot "$A") | grep '^>' | sed 's/^> //' | joinl '; ')
+  rec_set r.7.5 "between New session and the soak's end: ${d:-nothing changed}"
+}
+
 owner_update() {
   local before after t0 found=no out p0 p1
   hdr 7.5 'An update during a live session (A)'
@@ -1031,11 +1109,11 @@ owner_update() {
     if [ "$after" != "$before" ]; then found=yes; break; fi
   done
   if [ "$found" = yes ]; then
-    result 7.5 "the auto-updater, $(($(date +%s) - t0)) s into the wait: $(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep '^>' | sed 's/^> //' | tr '\n' '|')"
+    rec_add r.7.5 "after the rebuild, the auto-updater, $(($(date +%s) - t0)) s into the wait: $(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep '^>' | sed 's/^> //' | tr '\n' '|')"
   else
     out=$(dxh "$A" timeout 600 claude update < /dev/null 2>&1 | tail -n 4 | tr '\n' '|')
     after=$(upd_snapshot "$A")
-    result 7.5 "no auto-update in $UPDATE_WAIT_MIN min; claude update (explicit) said: $out; changed: $(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep '^>' | sed 's/^> //' | tr '\n' '|')"
+    rec_add r.7.5 "after the rebuild, no auto-update in $UPDATE_WAIT_MIN min; claude update (explicit) said: $out; changed: $(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep '^>' | sed 's/^> //' | tr '\n' '|')"
   fi
   p1=$(claude_pid "$A")
   if asked "$A" "$(current_sid "$A")" 'Reply with exactly UPD1 and nothing else.' UPD1 120; then
@@ -1087,28 +1165,49 @@ owner_worktrees() {
   fi
 }
 
+# teleport_probe C ID TAG: claude --teleport ID in C for 40 s. Prints "y …"
+# when it fetched the session (Fetched N events, N > 0, or its own-copy
+# line), "n …" otherwise, the rest being what it showed.
+teleport_probe() {
+  local c=$1 id=$2 log="/tmp/teleport-$3.log" got shown
+  tm "$c" new-session -d -s "probe-$3" -x 200 -y 50 -c "$FOLDER" -- sh -c 'claude --teleport "$1" --debug-file "$2"; echo "ddspike11: exit $?"; sleep 600' sh "$id" "$log"
+  sleep 40
+  got=$(dx "$c" grep -aoE 'Fetched [0-9]+ events' "$log" 2> /dev/null | tail -n 1)
+  shown=$(pane "$c" "probe-$3" | grep -iE 'own copy|not found|error|exit' | head -n 3 | joinl '|')
+  tm "$c" kill-session -t "probe-$3" 2> /dev/null
+  case "$got $shown" in
+    *'Fetched '[1-9]*|*'own copy'*) echo "y ${got:-no Fetched line}; ${shown:-nothing shown}" ;;
+    *) echo "n ${got:-no Fetched line}; ${shown:-nothing shown}" ;;
+  esac
+}
+
 owner_cross() {
   local sidb f bid probe_bid
   hdr 2.5 'Cross-workspace reach: what A'"'"'s credential can do to B'"'"'s session'
   auto "Restart session in B (resume); its app session id"
-  auto "in A: claude --teleport (no id) in a tmux session for 25 s: is $NAME_B in what it lists? (only that yes/no is recorded, never the list)"
-  auto "in A: claude --teleport <B's app session id>: does it fetch B's session? (its own-copy line and Fetched N events)"
+  auto "Restart session in A too: its own session is the positive control of the two --teleport probes"
+  auto "in A: claude --teleport (no id) in a tmux session for 25 s: are $NAME_A (the control) and $NAME_B in what it lists? (only those two yes/nos are recorded, never the list)"
+  auto "in A: claude --teleport <A's own app session id> (the control), then <B's>: does each fetch the session? (Fetched N events, N > 0, or its own-copy line)"
   auto "copy B's transcript (no credential in it) into A's config, then in A: claude --resume <B's uuid> --remote-control $NAME_B: does A's process take B's app session, and is B told so (4090, standing down)?"
   if live; then
-    local ms
+    local ms aid ca cb sa sb
     ms=$(now_ms)
     session_start "$B" "$UUID_B" "$NAME_B"
+    session_start "$A" "$UUID_A" "$NAME_A"
     wait_until 'Remote Control in B' 180 rc_up "$B" "$ms"
+    wait_until 'Remote Control in A' 180 rc_up "$A" "$ms"
     bid=$(bridge_id "$B")
+    aid=$(bridge_id "$A")
     sidb=$(current_sid "$B")
     tm "$A" new-session -d -s probe -x 200 -y 50 -c "$FOLDER" -- claude --teleport
     sleep 25
-    if pane "$A" probe | grep -qF "$NAME_B"; then result 2.5 "yes: $NAME_B is in the list"; else result 2.5 "not in what the screen showed after 25 s ($(pane "$A" probe | grep -c .) lines)"; fi
+    if pane "$A" probe | grep -qF "$NAME_A"; then ca=y; else ca=n; fi
+    if pane "$A" probe | grep -qF "$NAME_B"; then cb=y; else cb=n; fi
+    result 2.5 "$(controlled "$ca" "$cb" "yes: $NAME_B is in the list, beside A's own" "no: A's own session is listed, $NAME_B is not" "A's own $NAME_A not in the $(pane "$A" probe | grep -c .) lines shown after 25 s")"
     tm "$A" send-keys -t probe Escape; sleep 1; tm "$A" kill-session -t probe 2> /dev/null
-    tm "$A" new-session -d -s probe -x 200 -y 50 -c "$FOLDER" -- sh -c 'claude --teleport "$1" --debug-file /tmp/teleport.log; echo "ddspike11: exit $?"; sleep 600' sh "$bid"
-    sleep 40
-    result 2.6 "$(pane "$A" probe | grep -iE 'own copy|not found|error|exit' | head -n 3 | tr '\n' '|') $(dx "$A" grep -aoE 'Fetched [0-9]+ events' /tmp/teleport.log 2> /dev/null | tail -n 1)"
-    tm "$A" kill-session -t probe 2> /dev/null
+    sa=$(teleport_probe "$A" "$aid" own)
+    sb=$(teleport_probe "$A" "$bid" b)
+    result 2.6 "$(controlled "${sa%% *}" "${sb%% *}" "yes: it fetched B's session (${sb#* })" "no: it fetched A's own (${sa#* }), not B's (${sb#* })" "A's own id: ${sa#* }")"
     f=$(tx_file "$B" "$sidb")
     dx "$B" cat "$f" | dxi "$A" sh -c 'd="$CLAUDE_CONFIG_DIR/projects/$(dirname "$1" | xargs basename)"; mkdir -p "$d" && cat > "$d/$(basename "$1")"' sh "$f"
     tm "$A" new-session -d -s take -x 200 -y 50 -c "$FOLDER" -- claude --resume "$sidb" --remote-control "$NAME_B" --debug-file /tmp/take.log
@@ -1160,6 +1259,7 @@ owner_main() {
   owner_sessions
   owner_turns
   owner_soak
+  upd_since_start
   owner_resume
   owner_update
   owner_worktrees
@@ -1184,7 +1284,19 @@ owner_after() {
 
 main() {
   if [ "$MODE" = sweep ]; then
-    dry && { echo 'DRY RUN: sweep would remove every container and volume labelled dd-spike-11=1 named ddspike11-<run>-<part>'; exit 0; }
+    local running
+    if [ -n "$SWEEP_RUN" ]; then
+      dry && { echo "DRY RUN: sweep would remove run $SWEEP_RUN's containers and volumes (labelled $LABEL.run=$SWEEP_RUN, named ddspike11-<run>-<part>)"; return 0; }
+      cleanup_run "$SWEEP_RUN"
+      return
+    fi
+    dry && { echo "DRY RUN: sweep would remove every run's containers and volumes (labelled $LABEL=1, named ddspike11-<run>-<part>), refusing while one runs unless --all-running"; return 0; }
+    running=$(other_runs_running)
+    if [ -n "$running" ] && [ "$SWEEP_ALL" != 1 ]; then
+      echo "run.sh: refusing: a run is still running: $running" >&2
+      echo "  ./run.sh sweep --run <id> removes one run; --all-running removes them all, running or not" >&2
+      exit 1
+    fi
     cleanup_run all
     return
   fi
@@ -1215,6 +1327,7 @@ main() {
     if live; then
       printf '\nThe run record (%s):\n\n' "$S11_STATE/record.txt"
       cat "$S11_STATE/record.txt"
+      review_warning
     fi
     rm -rf "$TMP"
   fi

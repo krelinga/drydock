@@ -241,6 +241,48 @@ render_record owner`)
 	}
 }
 
+// With S11_RECORD set, every write re-renders the record at once, so a run
+// killed at any point leaves what it had; without it nothing is written.
+func TestRecordIsWrittenAsItGoes(t *testing.T) {
+	rec := filepath.Join(t.TempDir(), "record.txt")
+	got := libSh(t, `S11_RECORD='`+rec+`' S11_MODE=owner
+rec_set r.2.1 'first value'; cat "$S11_RECORD" | grep -c 'first value'
+answer Q2.3 'q' 'y'; grep -c 'Q2.3' "$S11_RECORD"
+rec_add r.2.1 'second'; grep -c 'first value; second' "$S11_RECORD"
+note 'a note'; grep -c 'a note' "$S11_RECORD"`)
+	if got != "1\n1\n1\n1\n" {
+		t.Fatalf("the record did not follow each write: %q", got)
+	}
+	if out := libSh(t, `rec_set r.2.1 x; ls "$S11_STATE" | grep -c record || true`); out != "0\n" {
+		t.Fatalf("a record was written with S11_RECORD unset: %q", out)
+	}
+}
+
+// A flag that takes a value, given last, is refused at once (it once looped
+// forever), and so is a --run that is not a run id.
+func TestArgsRefused(t *testing.T) {
+	bash := need(t, "bash")
+	for _, args := range [][]string{
+		{"--soak-min"}, {"offline", "--out"}, {"--update-wait-min"}, {"sweep", "--run"},
+		{"sweep", "--run", "x;rm"}, {"offline", "--run", "20261214T193835Z"}, {"--soak-min", "1x"},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cmd := exec.CommandContext(ctx, bash, append([]string{"run.sh"}, args...)...)
+		cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
+		out, err := cmd.CombinedOutput()
+		cancel()
+		ee, ok := err.(*exec.ExitError)
+		if !ok || ee.ExitCode() != 2 {
+			t.Errorf("run.sh %v: %v (want exit 2)\n%s", args, err, out)
+		}
+	}
+	// The control: a well-formed dry sweep of one run goes through.
+	out, err := exec.Command(bash, "run.sh", "sweep", "--run", "20261214T193835Z", "--dry-run").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "run 20261214T193835Z's containers") {
+		t.Fatalf("the control was refused: %v\n%s", err, out)
+	}
+}
+
 func TestParsers(t *testing.T) {
 	for _, c := range []struct{ call, want string }{
 		// The account's email and names never come out, and false is not "absent".
@@ -266,6 +308,22 @@ func TestParsers(t *testing.T) {
 		{`ours_name my-workspace || echo no`, "no"},
 		{`typed $'\e[?1016;2$yyes, both'`, "yes, both"},
 		{`typed 'plain [text]'`, "plain [text]"},
+		// A negative with its control: inconclusive unless the control worked.
+		{`controlled y y YES NO ctl`, "YES"},
+		{`controlled y n YES NO ctl`, "NO"},
+		{`controlled n n YES NO 'own not listed'`, "inconclusive: the control failed (own not listed), so a no proves nothing"},
+		{`controlled n y YES NO 'own not listed'`, "inconclusive: the control failed (own not listed), so a no proves nothing"},
+		// Row 2.3: a refresh is the only thing that sees a revoked refresh token.
+		{`refresh_verdict 1000 1797300000000 1797200000 y`, "yes: A refreshed (expiresAt into the future) and answered: B's sign-in left A's refresh token working"},
+		{`refresh_verdict 1000 1000 1797200000 y`, "NO REFRESH: expiresAt unchanged; answered: y"},
+		{`refresh_verdict 1000 0 1797200000 n`, "REFRESH FAILED: no expiresAt afterwards (blanked or gone); answered: n"},
+		{`refresh_verdict 1000 '' 1797200000 n`, "REFRESH FAILED: no expiresAt afterwards (blanked or gone); answered: n"},
+		{`refresh_verdict 1000 2000 1797200000 n`, "REFRESH FAILED: expiresAt moved but is still past; answered: n"},
+		{`refresh_verdict 1000 1797300000000 1797200000 n`, "refreshed, but did NOT answer"},
+		// Pane text is scrubbed of addresses and the account's own names.
+		{`printf 'Welcome back, me@example.com (Acme Org)\n' | S11_SCRUB=$'me@example.com\nAcme Org' scrub`, "Welcome back, <redacted> (<redacted>)"},
+		{`printf 'x a.b+c@d.co.uk y\n' | scrub`, "x <redacted> y"},
+		{`printf 'plain line, no address\n' | S11_SCRUB='' scrub`, "plain line, no address"},
 	} {
 		if got := strings.TrimSuffix(libSh(t, c.call), "\n"); got != c.want {
 			t.Errorf("%s = %q, want %q", c.call, got, c.want)
@@ -449,9 +507,13 @@ func TestWrapperParksOnTheFifthCrash(t *testing.T) {
 		t.Fatalf("a parked wrapper exited (%v): the session would close and View session show nothing", err)
 	default:
 	}
+	// A run's duration is whole seconds of the wall clock, so a near-instant
+	// run that straddles a second boundary logs 1s: the durations are not
+	// compared, only the count, the statuses and the backoffs.
 	sum := strings.TrimSpace(libSh(t, `budget_summary < '`+filepath.Join(w.state, "log")+`'`))
-	if want := "parked after 5 runs; runs: exit 1 after 0s, exit 1 after 0s, exit 1 after 0s, exit 1 after 0s, exit 1 after 0s; backoffs (s): 2,4,8,16"; sum != want {
-		t.Fatalf("budget: %q\nwant     %q", sum, want)
+	re := regexp.MustCompile(`^parked after 5 runs; runs: (exit 1 after [01]s, ){4}exit 1 after [01]s; backoffs \(s\): 2,4,8,16$`)
+	if !re.MatchString(sum) {
+		t.Fatalf("budget: %q\nwant     %s", sum, re)
 	}
 	if !strings.Contains(w.file(w.dir, "stderr"), "parked: claude crashed 5 times in a row (last exit status 1)") {
 		t.Fatalf("no park message on the pane (stderr): %q", w.file(w.dir, "stderr"))
@@ -468,8 +530,11 @@ func TestWrapperParksOnTheFifthCrash(t *testing.T) {
 // crash (the count goes back to one), three more, then a clean exit, never
 // parks. The control: the same plan without the reset parks at run five.
 func TestWrapperResetsAfterALongRun(t *testing.T) {
-	plan := "DDS11_STANDIN_PLAN=0:1,0:1,0:1,0:1,1.3:1,0:1,0:1,0:1,0:0"
-	w := startWrapper(t, "up", "n", plan, "DDS11_RESET_AFTER=1")
+	// The reset is 2 s and the long run 2.3 s: a run is timed in whole
+	// seconds, so a near-instant run can read 1 s but never 2, and the long
+	// one reads 2 or 3. So only the long run resets the count.
+	plan := "DDS11_STANDIN_PLAN=0:1,0:1,0:1,0:1,2.3:1,0:1,0:1,0:1,0:0"
+	w := startWrapper(t, "up", "n", plan, "DDS11_RESET_AFTER=2")
 	if rc := w.wait(); rc != 0 {
 		t.Fatalf("exit %d; log:\n%s", rc, w.file(w.state, "log"))
 	}
