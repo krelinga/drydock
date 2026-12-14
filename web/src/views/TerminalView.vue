@@ -1,0 +1,300 @@
+<script setup lang="ts">
+// /terminal/:id — the web terminal (per-workspace-claude design, *Stage 1, as
+// decided*; Spike 11's server renderer and input). The screen is rendered
+// on the server (internal/terminal's Screen) and arrives as frames of styled
+// runs on GET /api/terminals/:id/screen; this page draws them and does no
+// terminal logic. Input is a line box (Send ⏎: the text, then Enter; Type:
+// the text alone) and a key row, each a POST. Type in portrait: in landscape
+// a phone's keyboard covers the screen (Spike 11).
+//
+// A frame is the terminal's own transient stream, never an entity: nothing
+// here reaches the reducer, storage or the URL. What is typed is taken out of
+// the field, the field cleared, and the text sent in a request body.
+//
+// The stream ends with a last frame carrying the ended terminal. A stream
+// that ends without one — a phone that slept, a network change — is opened
+// again: the terminal outlived it (S2), and this is the re-attach.
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import ActionButton from '../components/ActionButton.vue'
+import * as api from '../api/client'
+import { describeError } from '../core/messages'
+import type { TerminalFrame, TerminalRun } from '../core/types'
+import { fit, KEY_ROW, runStyle, safeHref, SseReader } from '../lib/terminal'
+import { useSessionStore } from '../stores/session'
+import { useStreamStore } from '../stores/stream'
+import { endTerminalKey, isTerminalEvent, useTerminalsStore } from '../stores/terminals'
+
+const route = useRoute()
+const stream = useStreamStore()
+const session = useSessionStore()
+const terminals = useTerminalsStore()
+const id = computed(() => String(route.params.id ?? ''))
+
+// The latest frame and the scrollback it last sent: the server's, shown as is.
+const frame = ref<TerminalFrame | null>(null)
+const scrollback = ref<TerminalRun[][]>([])
+// Not this device's to see: unknown, ended and gone, or another device's.
+const gone = ref(false)
+const line = ref('')
+const refusal = ref<string | null>(null)
+const screenEl = ref<HTMLElement | null>(null)
+const cellEl = ref<HTMLElement | null>(null)
+
+const view = computed(() => frame.value?.terminal ?? null)
+const ended = computed(() => view.value?.state === 'ended')
+const running = computed(() => view.value?.state === 'running')
+const otherDevices = computed(() => terminals.open.find((t) => t.terminal_id === id.value && !t.mine) ?? null)
+
+// After a sign-in ends, the identity watch checks the volume (S6). The
+// verdict is the reducer's identity, once it was checked after the end.
+const identity = computed(() => stream.entities.identity)
+const checkedAfterEnd = computed(() => {
+  const end = view.value?.ended_at
+  const at = identity.value?.lastCheckedAt
+  return end != null && at != null && Date.parse(at) >= Date.parse(end)
+})
+const signedIn = computed(() => ['ok', 'expiring', 'expired'].includes(identity.value?.state ?? ''))
+
+let abort: AbortController | null = null
+let retry: ReturnType<typeof setTimeout> | null = null
+let stopped = false
+
+async function attach(): Promise<void> {
+  abort?.abort()
+  const ac = new AbortController()
+  abort = ac
+  let resp: Response
+  try {
+    resp = await api.openStream(`/api/terminals/${encodeURIComponent(id.value)}/screen`, ac.signal)
+  } catch (e) {
+    if (ac.signal.aborted || stopped) return
+    if (e instanceof api.ApiError && e.status === 404) {
+      gone.value = frame.value === null || !ended.value
+      void terminals.load()
+      return
+    }
+    if (session.status !== 'signed-in') return
+    scheduleRetry()
+    return
+  }
+  const reader = resp.body?.getReader()
+  if (reader === undefined) return
+  const dec = new TextDecoder()
+  const sse = new SseReader()
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      for (const f of sse.push(dec.decode(value, { stream: true }))) apply(f)
+    }
+  } catch {
+    // Aborted, or the connection dropped: below.
+  }
+  if (!stopped && !ac.signal.aborted && !ended.value) scheduleRetry()
+}
+
+function scheduleRetry(): void {
+  if (retry !== null) clearTimeout(retry)
+  retry = setTimeout(() => { retry = null; void attach() }, 1000)
+}
+
+function apply(f: TerminalFrame): void {
+  const first = frame.value === null || frame.value.screen === null
+  frame.value = f
+  if (f.screen?.sb !== undefined) scrollback.value = f.screen.sb
+  if (f.terminal.state === 'ended') scrollback.value = []
+  if (first && f.screen !== null) void nextTick(fitNow)
+}
+
+// The size that fits, sent when it differs from the screen's.
+let fitTimer: ReturnType<typeof setTimeout> | null = null
+function fitNow(): void {
+  const box = screenEl.value
+  const cell = cellEl.value
+  const s = frame.value?.screen
+  if (box === null || cell === null || s == null || !running.value) return
+  const r = cell.getBoundingClientRect()
+  const want = fit(box.clientWidth - 8, Math.max(box.clientHeight, window.innerHeight * 0.5) - 8, r.width / 10, r.height)
+  if (want.cols === s.cols && want.rows === s.rows) return
+  terminals.resize(id.value, want.cols, want.rows).catch(() => {})
+}
+function onResize(): void {
+  if (fitTimer !== null) clearTimeout(fitTimer)
+  fitTimer = setTimeout(fitNow, 200)
+}
+
+let unregister: (() => void) | null = null
+onMounted(() => {
+  void attach()
+  window.addEventListener('resize', onResize)
+  unregister = stream.addRefetcher({ refetch: () => terminals.load(), when: isTerminalEvent })
+})
+onBeforeUnmount(() => {
+  stopped = true
+  abort?.abort()
+  if (retry !== null) clearTimeout(retry)
+  if (fitTimer !== null) clearTimeout(fitTimer)
+  window.removeEventListener('resize', onResize)
+  unregister?.()
+  line.value = ''
+})
+watch(id, () => {
+  frame.value = null
+  scrollback.value = []
+  gone.value = false
+  void attach()
+})
+
+async function send(kind: 'line' | 'text'): Promise<void> {
+  const text = line.value
+  if (kind === 'text' && text === '') return
+  line.value = ''
+  refusal.value = null
+  try {
+    await terminals.input(id.value, kind === 'line' ? { line: text } : { text })
+  } catch (e) {
+    if (session.status === 'signed-in') refusal.value = describeError(e)
+  }
+}
+
+async function key(name: string): Promise<void> {
+  refusal.value = null
+  try {
+    await terminals.input(id.value, { key: name })
+  } catch (e) {
+    if (session.status === 'signed-in') refusal.value = describeError(e)
+  }
+}
+
+async function end(): Promise<void> {
+  await terminals.end(id.value)
+}
+
+function styleOf(i: number) {
+  return runStyle(frame.value?.screen?.styles[i])
+}
+function hrefOf(i: number): string | null {
+  return safeHref(frame.value?.screen?.styles[i]?.h)
+}
+function isCursor(i: number): boolean {
+  return frame.value?.screen?.styles[i]?.c === true
+}
+</script>
+
+<template>
+  <main class="page" data-test="terminal" :data-state="view?.state ?? (gone ? 'gone' : 'loading')">
+    <h1 class="title">Sign in to Claude</h1>
+
+    <template v-if="gone">
+      <div class="msg warn" role="status" data-test="terminal-gone">
+        <span class="glyph" aria-hidden="true">!</span>
+        <span v-if="otherDevices">This sign-in terminal is open on another device, and only that device can see it.</span>
+        <span v-else>This terminal is not open on this device: it has ended.</span>
+      </div>
+      <ActionButton v-if="otherDevices" label="End it" :flight-key="endTerminalKey(id)" :run="end" />
+      <RouterLink :to="{ name: 'settings', hash: '#claude' }" class="btn">Back to Settings</RouterLink>
+    </template>
+
+    <template v-else>
+      <p v-if="view?.state === 'starting' || frame === null" class="state" role="status" data-test="terminal-starting">
+        <span class="spinner" aria-hidden="true" />
+        Starting Claude Code… The first time, Drydock builds the image it runs in, which can take a few minutes.
+      </p>
+      <p v-else-if="running" class="note">
+        Choose a text style, sign in with your <b>Claude account</b>, then type <span class="mono">/exit</span>.
+        Type in portrait: in landscape the keyboard covers the screen.
+      </p>
+
+      <div ref="screenEl" class="screen" role="log" aria-live="off" aria-label="Terminal" data-test="terminal-screen">
+        <span ref="cellEl" class="cell-probe" aria-hidden="true">MMMMMMMMMM</span>
+        <div v-for="(row, y) in scrollback" :key="'sb' + y" class="row sb">
+          <template v-for="(r, x) in row" :key="x">
+            <a v-if="hrefOf(r[1])" :href="hrefOf(r[1])!" target="_blank" rel="noopener noreferrer" :style="styleOf(r[1])">{{ r[0] }}</a>
+            <span v-else :style="styleOf(r[1])">{{ r[0] }}</span>
+          </template>
+        </div>
+        <div v-for="(row, y) in frame?.screen?.lines ?? []" :key="y" class="row" data-test="terminal-row">
+          <template v-for="(r, x) in row" :key="x">
+            <a v-if="hrefOf(r[1])" :href="hrefOf(r[1])!" target="_blank" rel="noopener noreferrer" :style="styleOf(r[1])" data-test="terminal-link">{{ r[0] }}</a>
+            <span v-else :class="{ cursor: isCursor(r[1]) }" :style="styleOf(r[1])">{{ r[0] }}</span>
+          </template>
+        </div>
+      </div>
+
+      <template v-if="ended && view">
+        <div class="msg" role="status" data-test="terminal-ended">
+          <span>{{ view.message }}</span>
+        </div>
+        <template v-if="view.kind === 'signin'">
+          <p v-if="!checkedAfterEnd" class="state" role="status" data-test="signin-checking">
+            <span class="spinner" aria-hidden="true" /> Checking the sign-in…
+          </p>
+          <p v-else-if="signedIn" class="msg ok" role="status" data-test="signin-ok">
+            <span class="glyph" aria-hidden="true">✓</span><span>Signed in. Every workspace uses this login.</span>
+          </p>
+          <p v-else class="msg warn" role="status" data-test="signin-not-claude">
+            <span class="glyph" aria-hidden="true">!</span>
+            <span>The sign-in ended without a Claude account login. Sign in again and choose your Claude subscription: Remote Control cannot use an Anthropic Console API key.</span>
+          </p>
+        </template>
+        <RouterLink :to="{ name: 'settings', hash: '#claude' }" class="btn">Back to Settings</RouterLink>
+      </template>
+
+      <template v-else-if="running">
+        <div class="keys" role="group" aria-label="Keys">
+          <button
+            v-for="k in KEY_ROW" :key="k.key" type="button" class="btn key" :aria-label="k.aria"
+            :data-test="'key-' + k.key" @click="key(k.key)"
+          >{{ k.label }}</button>
+        </div>
+        <!-- No <form>: nothing here may be offered to autofill or a password
+             manager, and Enter is Send's. -->
+        <div class="line">
+          <input
+            v-model="line" data-test="terminal-line" type="text" enterkeyhint="send" aria-label="Line to send"
+            autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Type a line"
+            @keydown.enter.prevent="send('line')"
+          >
+          <button type="button" class="btn primary" data-test="terminal-send" @click="send('line')">Send ⏎</button>
+          <button type="button" class="btn" data-test="terminal-type" @click="send('text')">Type</button>
+        </div>
+        <div v-if="refusal" class="msg bad" role="alert" data-test="terminal-refused">
+          <span class="glyph" aria-hidden="true">×</span><span>{{ refusal }}</span>
+        </div>
+        <ActionButton label="End" :flight-key="endTerminalKey(id)" :run="end" danger />
+      </template>
+    </template>
+  </main>
+</template>
+
+<style scoped>
+.page { display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; max-width: 100%; }
+.title { font-size: 18px; }
+.note { font-size: 12.5px; color: var(--ink-3); }
+.mono { font-family: var(--mono); }
+.state { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+.screen {
+  position: relative; overflow-x: auto; overflow-y: auto; min-height: 40vh; max-height: 70vh;
+  background: #1e1e1e; color: #d4d4d4; border-radius: var(--r); padding: 4px;
+  font-family: var(--mono); font-size: 12px; line-height: 1.3;
+}
+.row { white-space: pre; min-height: 1.3em; }
+.row.sb { opacity: 0.85; }
+.row a { color: inherit; text-decoration: underline; }
+.cursor { outline: 1px solid #d4d4d4; }
+.cell-probe { position: absolute; visibility: hidden; white-space: pre; pointer-events: none; }
+.keys { display: flex; flex-wrap: wrap; gap: 6px; }
+.key { min-width: 40px; font-family: var(--mono); }
+.line { display: flex; gap: 6px; align-self: stretch; }
+.line input {
+  flex: 1; min-width: 0; font-family: var(--mono); font-size: 16px; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); color: var(--ink);
+}
+.spinner {
+  width: 12px; height: 12px; border-radius: 50%; flex: none;
+  border: 2px solid var(--line); border-top-color: var(--ink-2);
+  animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+</style>

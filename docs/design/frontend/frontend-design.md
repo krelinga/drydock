@@ -48,7 +48,7 @@ Five flows carry essentially all the value. Everything else in this document exi
 
 ### Non-goals
 
-- **Not a terminal.** §1 of the overall design already rules this out. Interactive work happens in the Claude app; the UI shows status and the one handshake that cannot be automated.
+- **Not a general terminal.** §1 of the overall design already rules this out. Interactive work happens in the Claude app; the UI shows status and one terminal, *Sign in*'s (§6.2a), which runs Claude Code's first run and nothing else.
 - **Not a session browser.** §8 is explicit: a count and one link. The Claude app is better at browsing sessions and keeping a mirror of remote state accurate buys nothing.
 - **Not an iframe host.** No preview is ever embedded in the UI. §8 explains why this is a security decision and not a layout preference.
 - **Not themeable, and not localized.** One operator, one language, two color schemes driven by `prefers-color-scheme`. A theme picker is a setting to maintain for an audience of one who already has an OS-level one.
@@ -395,6 +395,9 @@ The card also carries, when known: disk usage, the §7.3 expiry warning dot, and
 
 ### 6.2  The login handshake view
 
+> [!NOTE]
+> **Retired from the UI** by *Sign in*'s web terminal (§6.2a; the per-workspace-claude design's stage 1, S7). The server's handshake routes go in the next change; this section records what the code-paste flow was.
+
 The most intricate screen, for the reason §2.4 gives. It is a linear flow with a visible deadline, and its state lives on the server.
 
 <picture>
@@ -433,6 +436,19 @@ Six rules on this screen specifically, three of them from Spike 01's measurement
 > - **The code.** One `ref` in this component; an `<input type="text">` with `autocomplete`, `autocapitalize`, `autocorrect` and `spellcheck` off, no `name`, inside no `<form>`. A code that breaks the shape rule (`lib/login.ts`, a copy of `classify.ValidateCodeShape` whose spec reads the Go rule and the route's rule names) is refused in the field and never sent, and the field keeps it so the operator can see what is missing. A well-shaped one is trimmed, taken out of the field, and the field cleared — before the request, not on its answer. A canary spec proves it is then in no DOM, field, store, storage, history entry, URL, request URL or event, and the control is the one request body that carried it.
 > - **A wrong code** reopens the empty field beside *"Claude did not accept that code. Paste it again: the link is still valid."*, with the same link and the countdown still running.
 
+
+### 6.2a  The sign-in terminal
+
+*As built, stage 1 of the [per-workspace-claude design](../per-workspace-claude/per-workspace-claude-design.md#stage-1-as-decided) (`components/SignInTerminal.vue`, `views/TerminalView.vue`, `stores/terminals.ts`, `lib/terminal.ts`).* *Sign in* opens a web terminal running plain interactive `claude` in the login container on the shared volume; the operator reads and answers its first run — the text style, the login, then `/exit` — as in any terminal. The screen is rendered on the server (Spike 11's renderer, `internal/terminal`'s `Screen`); the page draws rows of styled runs and does no terminal logic.
+
+- **Where it is.** Settings' Claude section, where §6.6's one *Sign in to Claude* leads. Its button opens the terminal and goes to `/terminal/:id` (its own lazy chunk). When a sign-in terminal is open, the section says so instead: on the device that opened it, **View** (the re-attach stage 1's *View session* is) and **End**; on any other, **End** alone, since only the opener may see or type.
+- **What is read, and why it is not an entity.** The frame stream (`GET /api/terminals/:id/screen`, read with `fetch` so a `404` is seen) is the terminal's own transient output: the page shows each frame as it comes and keeps none, and nothing of it reaches the reducer, storage or the URL. Which terminals are open (`GET /api/terminals`, each `mine` or not) is a read refetched on `terminal.opened` and `terminal.ended`, like the build log, because `mine` is per device and no event can say it. The open's `202 {terminal_id}` is read (`sendForResult`): it is the operation's result for the screen that asked, which navigates to it; a `409 in_progress` refetches the list instead. None of these is entity state, so §4.1's one writer is untouched.
+- **Input.** A line box — **Send ⏎** sends the text then Enter, **Type** the text alone — and a key row (⏎, Esc, Tab, ⇧Tab, the arrows, ⌫, ^C, ^D, PgUp, PgDn). The text is taken out of the field and the field cleared before the request, which carries it as a raw `text/plain` body: never in a URL, a JSON string, a store or storage. No `<form>`, autofill, capitalisation or spelling. Type in portrait: in landscape a phone's keyboard covers the screen (Spike 11).
+- **Links.** A run's OSC 8 target becomes a link (`target="_blank"`, `rel="noopener noreferrer"`) only when it is an absolute `http:` or `https:` URL: the program chooses its targets, so never `javascript:`, `data:` or a path into Drydock's own origin. So the login's URL is one tap however it wraps.
+- **Under the CSP.** Run styles go through `:style` objects, which Vue writes through the CSSOM, which `style-src` does not govern (Spike 11 A3); the browser tier counts every violation on the page, with a planted inline style as its control.
+- **Size.** The page fits the terminal to its box (a hidden probe measures a cell) and posts the size when it differs from the screen's, again on a window resize.
+- **Re-attach.** A stream that ends without the last frame — a phone that slept — is opened again after a second; the terminal outlived it. A reload comes back to the same terminal (the browser tier proves it).
+- **The end.** The last frame carries the ended terminal and its sentence. For a sign-in, the page then waits for the identity watch's check after the end (S6): *Signed in. Every workspace uses this login.* when the login is live; otherwise *The sign-in ended without a Claude account login. Sign in again and choose your Claude subscription: Remote Control cannot use an Anthropic Console API key.*
 
 ### 6.3  The ports panel
 

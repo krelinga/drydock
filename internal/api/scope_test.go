@@ -96,7 +96,7 @@ func TestNeverGrantableRoutesAreSession(t *testing.T) {
 	// Controls: the list is the one §4.1 names, not an empty match.
 	for _, want := range []string{"secrets.list", "secrets.put", "tokens.create", "tokens.list", "tokens.revoke",
 		"auth.session.read", "auth.session.delete", "auth.sessions.delete", "preview.authorize",
-		"terminals.open", "terminals.screen", "terminals.input", "terminals.resize", "terminals.close"} {
+		"terminals.list", "terminals.open", "terminals.screen", "terminals.input", "terminals.resize", "terminals.close"} {
 		if !slices.Contains(session, want) {
 			t.Errorf("control: %s is not among the session-only routes found (%v)", want, session)
 		}

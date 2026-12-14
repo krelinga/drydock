@@ -493,6 +493,13 @@ var Table = []Route{
 	// terminal belongs to the auth session that opened it; any other gets
 	// 404, as an unknown id does, but may End one (one operator).
 	{
+		Method: "GET", Pattern: "/api/terminals", Mux: MuxAPI,
+		// Every open terminal, each marked `mine` when this session opened
+		// it: the UI offers View on its own and End on another device's.
+		Auth: AuthRequired, Scope: auth.ScopeSession,
+		Name: "terminals.list", Doc: "GET /api/terminals",
+	},
+	{
 		Method: "POST", Pattern: "/api/terminals", Mux: MuxAPI,
 		// Open: {kind: "signin", cols, rows}. 202 {terminal_id}, after
 		// terminal.opened is written. An open one of that kind is 409

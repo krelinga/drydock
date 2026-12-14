@@ -188,6 +188,18 @@ export interface MockBackend {
   /** The watch has shut down: a check is refused 503 `unavailable`, as the watch's Trigger is once its group has stopped. */
   identityWatchStopped: boolean
 
+  /**
+   * The web terminal's sign-in (per-workspace-claude design, stage 1), as
+   * internal/terminal holds it: a synthetic screen, not Claude Code. `mine`
+   * says whether this device opened it; a spec sets false to stand for
+   * another device's. Null when none is open.
+   */
+  terminal: MockTerminal | null
+  /** Every input the terminal route received, raw: a spec's proof of what was sent. */
+  terminalInputs: Array<{ query: string; body: string }>
+  /** What each open screen stream is sent, as frames change. */
+  terminalStreams: Set<(frame: unknown) => void>
+
   /** The login handshake internal/login.Manager holds (design §7.2); null when none. */
   login: LoginView | null
   /**
@@ -569,6 +581,9 @@ function newBackendBare(now: number, overrides: Partial<MockBackend>): MockBacke
     identityWatchStopped: false,
     supervisor: false,
     supervisorStopFails: null,
+    terminal: null,
+    terminalInputs: [],
+    terminalStreams: new Set(),
     login: null,
     loginAccepts: 'mockcode123#mockstate',
     loginBodies: [],
@@ -814,6 +829,72 @@ export function catalogView(b: MockBackend): CatalogView {
  * internal/events.Log.Append does. Workspace events also move the backend's
  * own rows, so GET /api/repos agrees with the stream.
  */
+/** The mock's web terminal: a synthetic screen of plain lines. */
+export interface MockTerminal {
+  id: string
+  mine: boolean
+  started_at: string
+  cols: number
+  rows: number
+  lines: string[]
+}
+
+function terminalView(t: MockTerminal, ended?: { reason: string; exit: number | null; message: string }) {
+  return {
+    terminal_id: t.id, kind: 'signin', workspace_id: null,
+    state: ended ? 'ended' : 'running', started_at: t.started_at,
+    ended_at: ended ? new Date().toISOString() : null,
+    reason: ended?.reason ?? null, exit_code: ended?.exit ?? null,
+    message: ended?.message ?? 'The sign-in terminal is running.',
+  }
+}
+
+function terminalFrame(t: MockTerminal) {
+  const rows = t.lines.slice(-t.rows)
+  return {
+    terminal: terminalView(t),
+    screen: {
+      cols: t.cols, rows: t.rows, alt: false, sbv: 0, v: 0, appCursor: false, paste: false,
+      styles: [{}, { h: 'https://claude.com/cai/oauth/authorize?mock=1' }],
+      lines: rows.map((l) => (l.startsWith('https://') ? [[l, 1]] : [[l, 0]])),
+    },
+  }
+}
+
+/** Opens the mock's sign-in terminal, as POST /api/terminals does. */
+export function openMockTerminal(b: MockBackend, mine = true): MockTerminal {
+  const t: MockTerminal = {
+    id: Math.random().toString(16).slice(2, 14).padEnd(12, '0') + '000000000000', mine,
+    started_at: new Date().toISOString(), cols: 80, rows: 24,
+    lines: ['[mock] Choose the text style, then press Enter', '❯ 1. Dark mode', '  2. Light mode'],
+  }
+  b.terminal = t
+  emit(b, 'terminal.opened', { message: 'Starting Claude Code to sign in.', data: { terminal: terminalView(t) } })
+  return t
+}
+
+/** Ends it: the last frame to every stream, terminal.ended, then the check (S6). */
+export function endMockTerminal(b: MockBackend, reason: string, exit: number | null = null): void {
+  const t = b.terminal
+  if (t === null) return
+  b.terminal = null
+  const message = reason === 'exited' ? 'The sign-in terminal ended: Claude Code exited.' : 'The sign-in terminal was closed.'
+  const view = terminalView(t, { reason, exit, message })
+  for (const f of b.terminalStreams) f({ terminal: view, screen: null })
+  b.terminalStreams.clear()
+  emit(b, 'terminal.ended', { message, data: { terminal: view } })
+  const running = b.identityCheck !== null
+  startIdentityCheck(b, true)
+  if (!running && b.identityCheckMode === 'auto') scheduleIdentityCheck(b)
+}
+
+function pushTerminal(b: MockBackend): void {
+  const t = b.terminal
+  if (t === null) return
+  const f = terminalFrame(t)
+  for (const send of b.terminalStreams) send(f)
+}
+
 export function emit(
   b: MockBackend,
   kind: string,
@@ -2182,6 +2263,88 @@ export function handlersFor(b: MockBackend): HttpHandler[] {
     // watch does after a 202 (finishIdentityCheck): auth.identity only for a
     // change, auth.identity_checked for none. A POST while a check runs is
     // answered by the check after it; `manual` holds the check for the spec.
+    // The web terminal (internal/api terminal_routes.go), with a synthetic
+    // screen: Enter at the style, then a link and a code prompt, then a
+    // prompt that /exit ends.
+    http.get('/api/terminals', ({ request }) => {
+      record(request)
+      if (!b.signedIn) return unauthenticated()
+      const t = b.terminal
+      return HttpResponse.json({ terminals: t === null ? [] : [{ ...terminalView(t), mine: t.mine }] }, { headers: { 'Cache-Control': 'no-store' } })
+    }),
+    http.post('/api/terminals', ({ request }) => {
+      record(request)
+      if (!b.signedIn) return unauthenticated()
+      if (b.terminal !== null) return envelope(409, 'in_progress', 'A sign-in terminal is already open.', {}, b.terminal.id)
+      const t = openMockTerminal(b)
+      return HttpResponse.json({ terminal_id: t.id }, { status: 202 })
+    }),
+    http.get('/api/terminals/:tid/screen', ({ request, params }) => {
+      record(request)
+      if (!b.signedIn) return unauthenticated()
+      const t = b.terminal
+      if (t === null || !t.mine || t.id !== params.tid) return envelope(404, 'not_found', 'No such terminal.')
+      const enc = new TextEncoder()
+      let send: ((f: unknown) => void) | null = null
+      const body = new ReadableStream<Uint8Array>({
+        start(ctl) {
+          send = (f) => {
+            ctl.enqueue(enc.encode(`data: ${JSON.stringify(f)}\n\n`))
+            if ((f as { terminal: { state: string } }).terminal.state === 'ended') {
+              b.terminalStreams.delete(send!)
+              ctl.close()
+            }
+          }
+          b.terminalStreams.add(send)
+          send(terminalFrame(t))
+        },
+        cancel() { if (send !== null) b.terminalStreams.delete(send) },
+      })
+      return new HttpResponse(body, { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' } })
+    }),
+    http.post('/api/terminals/:tid/input', async ({ request, params }) => {
+      const url = new URL(request.url)
+      const body = await request.text()
+      record(request)
+      if (!b.signedIn) return unauthenticated()
+      const t = b.terminal
+      if (t === null || !t.mine || t.id !== params.tid) return envelope(404, 'not_found', 'No such terminal.')
+      b.terminalInputs.push({ query: url.search, body })
+      const type = url.searchParams.get('type')
+      const key = url.searchParams.get('key')
+      if (t.lines[0]!.includes('text style') && (key === 'enter' || type === 'line')) {
+        t.lines = ['Open this link to sign in:', 'https://claude.com/cai/oauth/authorize?mock=1', 'Paste code here if prompted >']
+      } else if (type === 'line' && t.lines[0]!.startsWith('Open this link')) {
+        // Any code signs in, but `console`, which stands for an Anthropic
+        // Console (API key) login: it leaves no claude.ai login (S6).
+        if (body !== 'console') b.identity = identityView('ok')
+        t.lines = ['Login successful.', '[mock] Type /exit to leave.', '>']
+      } else if (type === 'line' && body === '/exit') {
+        endMockTerminal(b, 'exited', 0)
+        return new HttpResponse(null, { status: 204 })
+      }
+      pushTerminal(b)
+      return new HttpResponse(null, { status: 204 })
+    }),
+    http.post('/api/terminals/:tid/resize', async ({ request, params }) => {
+      const parsed = (await request.json().catch(() => null)) as { cols?: number; rows?: number } | null
+      record(request)
+      if (!b.signedIn) return unauthenticated()
+      const t = b.terminal
+      if (t === null || !t.mine || t.id !== params.tid) return envelope(404, 'not_found', 'No such terminal.')
+      t.cols = parsed?.cols ?? t.cols
+      t.rows = parsed?.rows ?? t.rows
+      pushTerminal(b)
+      return new HttpResponse(null, { status: 204 })
+    }),
+    http.delete('/api/terminals/:tid', ({ request, params }) => {
+      record(request)
+      if (!b.signedIn) return unauthenticated()
+      if (b.terminal === null || b.terminal.id !== params.tid) return envelope(404, 'not_found', 'No such terminal.')
+      endMockTerminal(b, 'closed')
+      return HttpResponse.json({}, { status: 202 })
+    }),
+
     http.post('/api/auth/claude/check', ({ request }) => {
       record(request)
       if (!b.signedIn) return unauthenticated()

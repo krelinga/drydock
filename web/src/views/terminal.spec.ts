@@ -1,0 +1,147 @@
+// The web terminal's Sign in (per-workspace-claude design, stage 1): the
+// Settings section that opens it or offers View and End, the page that draws
+// the server's frames and sends a line, a key and End, and what it says when
+// the sign-in ends — against the mock backend's synthetic terminal.
+
+import { describe, expect, it } from 'vitest'
+import { identityView, openMockTerminal } from '../mocks/backend'
+import { fit, KEY_ROW, safeHref, SseReader } from '../lib/terminal'
+import { freshBackend, mountApp, settle, useMockApi } from '../test/setup'
+import { FakeEventSource } from '../test/fakeEventSource'
+
+useMockApi()
+
+async function until(what: string, ok: () => boolean): Promise<void> {
+  for (let i = 0; i < 100; i++) {
+    if (ok()) return
+    await settle()
+  }
+  throw new Error(`never ${what}`)
+}
+
+describe('Sign in, end to end against the mock', () => {
+  it('opens the terminal, sends a key and a line as raw text, and says signed in after the check', async () => {
+    const b = freshBackend({ signedIn: true, identity: identityView('absent') })
+    const { wrapper, router } = await mountApp('/settings#claude')
+    FakeEventSource.latest().open().pipe(b)
+    const open = wrapper.find('[data-test="signin-open"]')
+    expect(open.text()).toBe('Sign in to Claude')
+    await open.trigger('click')
+    await until('the terminal page', () => router.currentRoute.value.name === 'terminal')
+    const id = String(router.currentRoute.value.params.id)
+    expect(id).toBe(b.terminal?.id)
+    await until('the first frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
+
+    await wrapper.find('[data-test="key-enter"]').trigger('click')
+    await until('the link', () => wrapper.find('[data-test="terminal-link"]').exists())
+    const link = wrapper.find('[data-test="terminal-link"]')
+    expect(link.attributes('href')).toBe('https://claude.com/cai/oauth/authorize?mock=1')
+    expect(link.attributes('rel')).toBe('noopener noreferrer')
+
+    const field = wrapper.find<HTMLInputElement>('[data-test="terminal-line"]')
+    await field.setValue('code#state')
+    await wrapper.find('[data-test="terminal-send"]').trigger('click')
+    // Taken out of the field before the request.
+    expect(field.element.value).toBe('')
+    await until('the prompt', () => wrapper.find('[data-test="terminal-screen"]').text().includes('Type /exit'))
+    expect(b.terminalInputs.map((x) => [x.query, x.body])).toEqual([['?key=enter', ''], ['?type=line', 'code#state']])
+
+    await field.setValue('/exit')
+    await field.trigger('keydown', { key: 'Enter' })
+    await until('the end', () => wrapper.find('[data-test="terminal-ended"]').exists())
+    await until('the verdict', () => wrapper.find('[data-test="signin-ok"]').exists())
+    expect(wrapper.find('[data-test="signin-not-claude"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="terminal-screen"]').text()).not.toContain('Type /exit')
+    // What was typed is in no URL a request carried.
+    expect(router.currentRoute.value.fullPath).not.toContain('code')
+  })
+
+  it('a sign-in that leaves no Claude account login says so, naming the Console choice (S6)', async () => {
+    const b = freshBackend({ signedIn: true, identity: identityView('absent') })
+    const t = openMockTerminal(b)
+    const { wrapper } = await mountApp(`/terminal/${t.id}`)
+    FakeEventSource.latest().open().pipe(b)
+    await until('the first frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
+    await wrapper.find('[data-test="key-enter"]').trigger('click')
+    await until('the link', () => wrapper.find('[data-test="terminal-link"]').exists())
+    const field = wrapper.find('[data-test="terminal-line"]')
+    await field.setValue('console')
+    await wrapper.find('[data-test="terminal-send"]').trigger('click')
+    await until('the prompt', () => wrapper.find('[data-test="terminal-screen"]').text().includes('Type /exit'))
+    await field.setValue('/exit')
+    await wrapper.find('[data-test="terminal-send"]').trigger('click')
+    await until('the verdict', () => wrapper.find('[data-test="signin-not-claude"]').exists())
+    expect(wrapper.find('[data-test="signin-not-claude"]').text()).toContain('Anthropic Console API key')
+    expect(wrapper.find('[data-test="signin-ok"]').exists()).toBe(false)
+  })
+
+  it("this device's open sign-in offers View and End; End ends it", async () => {
+    const b = freshBackend({ signedIn: true })
+    const t = openMockTerminal(b)
+    const { wrapper, router } = await mountApp('/settings#claude')
+    FakeEventSource.latest().open().pipe(b)
+    await until('the open one', () => wrapper.find('[data-test="signin-open-here"]').exists())
+    expect(wrapper.find('[data-test="signin-open"]').exists()).toBe(false)
+    await wrapper.find('[data-test="signin-view"]').trigger('click')
+    await until('the terminal page', () => router.currentRoute.value.name === 'terminal')
+    expect(router.currentRoute.value.params.id).toBe(t.id)
+    await until('the first frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
+    await wrapper.findAll('button').find((x) => x.text() === 'End')!.trigger('click')
+    await until('the end', () => wrapper.find('[data-test="terminal-ended"]').exists())
+    expect(b.terminal).toBeNull()
+  })
+
+  it("another device's sign-in is offered End alone, and nothing of it is shown", async () => {
+    const b = freshBackend({ signedIn: true })
+    openMockTerminal(b, false)
+    const { wrapper } = await mountApp('/settings#claude')
+    FakeEventSource.latest().open().pipe(b)
+    await until('the open one', () => wrapper.find('[data-test="signin-open-elsewhere"]').exists())
+    expect(wrapper.find('[data-test="signin-view"]').exists()).toBe(false)
+    await wrapper.find('[data-test="claude-signin"]').findAll('button').find((x) => x.text() === 'End')!.trigger('click')
+    await until('the sign-in button again', () => wrapper.find('[data-test="signin-open"]').exists())
+    expect(b.terminal).toBeNull()
+  })
+
+  it("another device's terminal, opened by its URL, shows nothing of it and offers End", async () => {
+    const b = freshBackend({ signedIn: true })
+    const t = openMockTerminal(b, false)
+    const { wrapper } = await mountApp(`/terminal/${t.id}`)
+    FakeEventSource.latest().open().pipe(b)
+    await until('the refusal', () => wrapper.find('[data-test="terminal-gone"]').text().includes('another device'))
+    expect(wrapper.find('[data-test="terminal-row"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="terminal-line"]').exists()).toBe(false)
+  })
+})
+
+describe('the page logic', () => {
+  it('reads SSE frames split anywhere, and skips comments', () => {
+    const r = new SseReader()
+    const f = JSON.stringify({ terminal: { state: 'running' }, screen: null })
+    const text = `: ping\n\ndata: ${f}\n\ndata: ${f}\r\n\r\n`
+    const got = []
+    for (const ch of text) got.push(...r.push(ch))
+    expect(got.length).toBe(2)
+  })
+
+  it('makes only an absolute http(s) target a link', () => {
+    expect(safeHref('https://claude.com/x')).toBe('https://claude.com/x')
+    expect(safeHref('http://example.com/')).toBe('http://example.com/')
+    for (const bad of ['javascript:alert(1)', 'data:text/html,x', '/api/terminals', 'JAVASCRIPT:x', '', undefined, 'file:///etc/passwd']) {
+      expect(safeHref(bad)).toBeNull()
+    }
+  })
+
+  it('fits within the server bounds', () => {
+    expect(fit(390, 500, 7.2, 15.6)).toEqual({ cols: 54, rows: 32 })
+    expect(fit(20, 20, 7, 15)).toEqual({ cols: 10, rows: 4 })
+    expect(fit(1e5, 1e5, 7, 15)).toEqual({ cols: 500, rows: 200 })
+  })
+
+  it('names exactly the keys the server takes', () => {
+    // internal/terminal.Keys, less ctrl-l, ctrl-o and ctrl-r, which Claude
+    // Code's first run does not ask for.
+    expect(KEY_ROW.map((k) => k.key).sort()).toEqual(
+      ['backspace', 'backtab', 'ctrl-c', 'ctrl-d', 'down', 'enter', 'esc', 'left', 'pgdn', 'pgup', 'right', 'tab', 'up'])
+  })
+})

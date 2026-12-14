@@ -83,6 +83,9 @@ export type ErrorCode =
   | 'login_code_invalid'
   | 'login_not_awaiting_code'
   | 'login_ended'
+  | 'too_many_terminals'
+  | 'terminal_not_running'
+  | 'terminal_backlog'
   | 'unavailable'
   | 'internal'
   | 'network'
@@ -648,4 +651,64 @@ export interface LoginView {
 export interface ClaudeIdentityBody {
   identity: IdentityView
   login: LoginView | null
+}
+
+// ---- the web terminal (per-workspace-claude design, *Stage 1, as decided*) --
+// internal/terminal's View and Frame, and Screen's Snapshot. A frame is read
+// off the terminal's own stream (GET /api/terminals/:tid/screen) for the page
+// that shows it; it is never an entity and never reaches the reducer.
+
+export type TerminalState = 'starting' | 'running' | 'ended'
+export type TerminalReason = 'exited' | 'closed' | 'signed_out' | 'idle' | 'shutdown' | 'failed'
+
+export interface TerminalView {
+  terminal_id: string
+  kind: string
+  workspace_id: string | null
+  state: TerminalState
+  started_at: string
+  ended_at: string | null
+  reason: TerminalReason | null
+  exit_code: number | null
+  message: string
+}
+
+/** GET /api/terminals: every open terminal, `mine` when this device opened it. */
+export interface TerminalList {
+  terminals: (TerminalView & { mine: boolean })[]
+}
+
+/** One run's look; `h` is an OSC 8 link target, shown only when it is http(s). */
+export interface TerminalStyle {
+  fg?: string
+  bg?: string
+  b?: boolean
+  d?: boolean
+  i?: boolean
+  u?: boolean
+  s?: boolean
+  c?: boolean
+  h?: string
+}
+
+/** A run: its text and its style's index. */
+export type TerminalRun = [string, number]
+
+export interface TerminalSnapshot {
+  cols: number
+  rows: number
+  alt: boolean
+  lines: TerminalRun[][]
+  /** Present only when the scrollback changed since the last frame. */
+  sb?: TerminalRun[][]
+  sbv: number
+  styles: TerminalStyle[]
+  v: number
+  appCursor: boolean
+  paste: boolean
+}
+
+export interface TerminalFrame {
+  terminal: TerminalView
+  screen: TerminalSnapshot | null
 }

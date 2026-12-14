@@ -17,11 +17,11 @@
 //   root/caddy-*/           each Caddy's data, config, admin socket and log
 //   root/drydock.db         the store; root/secrets.key the master key
 //   root/fakebin/docker     a stand-in docker on `drydock serve`'s PATH (below)
-//   root/fakeclaude/        fakeclaude and its script, for the login handshake
+//   root/fakeclaude/        fakeclaude and its script, for Sign in
 //
 // A second piece is not production either: **`docker` is a stand-in**. This
 // tier's subject is the browser, not Docker, and the one Docker-backed thing
-// it drives — the Claude login handshake (login.spec.ts) — needs a terminal
+// it drives — Sign in, the web terminal (signin.spec.ts) — needs a terminal
 // process behind `docker run -it`. The stand-in answers the shared volume's
 // and the Claude image's questions, runs fakeclaude (testing §6.4) on
 // Drydock's own PTY in place of the login container, and serves the recorded
@@ -236,6 +236,9 @@ export class Stack implements CaddySite {
       corpus: path.join(REPO, 'test', 'fixtures'),
       state_dir: path.join(this.root, 'fakeclaude-state'),
       login: { mode: 'answer', accept_sha256: sha },
+      // Plain `claude`, the web terminal's Sign in: a synthetic first run
+      // around the recorded login (internal/claudetest).
+      interactive: true,
     }))
     const state = path.join(this.root, 'fakedocker')
     mkdirSync(state, { recursive: true })
@@ -283,10 +286,17 @@ run) ;;
 *) exit 0 ;;
 esac
 case " $* " in
-*" --tty "*)
+*" --tty "*" auth login --claudeai ")
 	# The login: fakeclaude on Drydock's own PTY, where the container's
 	# claude would be. A success leaves a login for the watch to find.
 	'${claude}' auth login --claudeai
+	rc=$?
+	[ "$rc" = 0 ] && : >"$S/loggedin"
+	exit "$rc" ;;
+*" --tty "*)
+	# Sign in, the web terminal's: plain claude, the same way. Its /exit
+	# after an accepted code is 0.
+	'${claude}'
 	rc=$?
 	[ "$rc" = 0 ] && : >"$S/loggedin"
 	exit "$rc" ;;

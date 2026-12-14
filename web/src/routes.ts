@@ -35,6 +35,9 @@ export function createAppRouter(history: RouterHistory): Router {
       { path: '/secrets/new', name: 'secret-new', component: () => import('./views/secrets').then((m) => m.SecretNewView), meta: { title: 'New secret' } },
       { path: '/secrets/:name', name: 'secret', component: () => import('./views/secrets').then((m) => m.SecretView), meta: { title: 'Secret' } },
       { path: '/settings', name: 'settings', component: SettingsView, meta: { title: 'Settings' } },
+      // The web terminal (per-workspace-claude design, stage 1): Sign in's
+      // page, its own lazy chunk.
+      { path: '/terminal/:id', name: 'terminal', component: () => import('./views/TerminalView.vue'), meta: { title: 'Sign in to Claude' } },
       // Not public: an unknown path tells a signed-out caller nothing, and the
       // server's SPA fallback already answered it with index.html.
       { path: '/:rest(.*)*', name: 'not-found', component: NotFoundView, meta: { title: 'Not found' } },

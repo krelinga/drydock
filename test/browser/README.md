@@ -10,9 +10,10 @@ Caddy, the CA, the tap and the process helpers are `test/harness/`'s, shared wit
 extension's client tier; `harness.ts` is this tier's stack around them.
 
 - `drydock serve` runs with a **stand-in `docker`** on its PATH (fakeclaude where the login
-  container's claude would be) and its own `--claude-volume`, so the tier drives the login
-  handshake through a reload (`login.spec.ts`, §10.2 item 12) and can never reach the host's Docker
-  or its credential volume.
+  container's claude would be) and its own `--claude-volume`, so the tier drives *Sign in* in the
+  web terminal through a reload (`signin.spec.ts`, §10.2 item 12; fakeclaude's plain interactive
+  mode, a synthetic first run around the recorded login), with every CSP violation the terminal
+  page raises counted, and can never reach the host's Docker or its credential volume.
 - A throwaway CA is trusted through NSS in a per-run `HOME` — **never `ignoreHTTPSErrors`**. It
   does not break cookie semantics (Spike 04), but it, and `--ignore-certificate-errors-spki-list`,
   stop the tier noticing a *misissued* certificate; only real NSS trust refuses a cert served for

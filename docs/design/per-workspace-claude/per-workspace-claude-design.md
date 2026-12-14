@@ -409,6 +409,7 @@ meta-test covers them):
 
 | Route | What it does |
 |---|---|
+| `GET /api/terminals` | Every open relay, each `mine` when this session opened it |
 | `POST /api/terminals` | Opens a relay, `{"kind": "signin", "cols", "rows"}`. `202 {terminal_id}`, after `terminal.opened` is written. An open relay of that kind is `409 in_progress` carrying its id: the page re-attaches to its own, and offers *End* on another device's |
 | `GET /api/terminals/{tid}/screen` | The rendered frames, as SSE: the relay's frames, at most about 15 a second, the scrollback only when it changed, and a last frame at the end. `Cache-Control: no-store`. The opener's session only |
 | `POST /api/terminals/{tid}/input` | `?type=line` or `?type=text` with the raw UTF-8 text as the body, or `?key=<name>` with none. The text never enters a URL or a JSON string, so nothing that cannot be zeroed holds it |
@@ -417,4 +418,4 @@ meta-test covers them):
 
 A sign-out ends that session's relays, and *Sign out everywhere* ends every relay. A running relay re-checks its owner's session every 30 s, whether or not a screen is open, so a session ended some way the sign-out route never sees (`drydock passwd`, an expiry) ends its relays within half a minute, and the sign-in it held is free again.
 
-Built so far: the relay (`internal/terminal`), and the routes and server wiring (`api.TerminalRoutes`, `login.SignInLauncher`, the sign-out hook and the check after a sign-in). The UI's terminal page is next, then the code-paste handshake's retirement (S7).
+Built so far: the relay (`internal/terminal`); the routes and server wiring (`api.TerminalRoutes`, `login.SignInLauncher`, the sign-out hook and the check after a sign-in); and the UI (frontend §6.2a), which replaces the code-paste handshake's screen. `GET /api/terminals` lists the open terminals, each `mine` or not, so the page offers View on its own and End on another device's. The server half of the handshake's retirement (S7) is next.

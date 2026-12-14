@@ -32,7 +32,7 @@ import { relativeTime } from './time'
 /**
  * Where "Sign in to Claude" goes: the Claude section of Settings, where
  * frontend §5 puts the identity and §6.2's handshake view lives
- * (components/ClaudeLogin.vue). On that page the banner offers no link of its
+ * (components/SignInTerminal.vue). On that page the banner offers no link of its
  * own: the handshake's button is the one Sign in to Claude there.
  */
 export const SIGN_IN_TARGET = { path: '/settings', hash: '#claude' } as const

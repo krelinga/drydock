@@ -90,6 +90,8 @@ func run(args []string) int {
 		return f.exit(f.authStatus(args))
 	case len(args) >= 1 && args[0] == "remote-control":
 		return f.exit(f.remoteControl(args))
+	case len(args) == 0 && f.s.Interactive:
+		return f.exit(f.interactive())
 	}
 	f.start(args, "")
 	f.violation("nothing scripted for argv %q", args)
@@ -289,7 +291,14 @@ func (f *fake) login(argv []string) int {
 	if err := rawTerminal(); err != nil {
 		return fail("raw mode: %v", err)
 	}
+	rc, _ := f.loginPrompt(l)
+	return rc
+}
 
+// loginPrompt replays the recorded prompt and answers what is typed until a
+// code is accepted (0) or the terminal ends (1); what arrived after the
+// accepted code is returned.
+func (f *fake) loginPrompt(l *claudetest.Login) (int, []byte) {
 	// Two recordings, at 80 and 1000 columns; the nearer one is replayed.
 	// They differ only in the per-run PKCE values, because 2.1.289 writes
 	// the URL unbroken at every width.
@@ -347,11 +356,11 @@ func (f *fake) login(argv []string) int {
 			time.Sleep(l.VerdictDelay.D())
 			if l.AcceptSHA256 != "" && h == l.AcceptSHA256 {
 				f.log(claudetest.Event{Kind: claudetest.EventSubmission, SHA256: h, Len: len(sub), Verdict: "accepted"})
-				if len(pending) > 0 {
+				if len(pending) > 0 && !f.s.Interactive {
 					f.violation("%d bytes arrived after the accepted code", len(pending))
 				}
 				f.replay(os.Stdout, success)
-				return 0
+				return 0, pending
 			}
 			f.log(claudetest.Event{Kind: claudetest.EventSubmission, SHA256: h, Len: len(sub), Verdict: "rejected"})
 			// Spike 01: the process stays at the prompt, the same URL
@@ -362,7 +371,75 @@ func (f *fake) login(argv []string) int {
 			if len(pending) > 0 {
 				f.violation("%d bytes were never terminated by a carriage return", len(pending))
 			}
+			return 1, nil
+		}
+	}
+}
+
+// --- plain interactive claude (synthetic) -------------------------------------
+
+// The interactive first run's own screens are not in the corpus, so these
+// are fakeclaude's, marked as such on the screen: a style choice answered by
+// Enter, then the recorded login, then a prompt that `/exit` ends with 0.
+const (
+	synthStyle  = "\x1b[1m[fakeclaude: synthetic first run]\x1b[0m\r\nChoose the text style that looks best with your terminal\r\n\x1b[36m❯ 1. Dark mode\x1b[0m\r\n  2. Light mode\r\nPress Enter to continue\r\n"
+	synthPrompt = "\r\n\x1b[1m[fakeclaude: synthetic prompt]\x1b[0m Type /exit to leave.\r\n> "
+)
+
+func (f *fake) interactive() int {
+	f.start(nil, "interactive")
+	f.log(claudetest.Event{Kind: claudetest.EventInteractive, What: "style"})
+	if f.s.Login == nil {
+		f.violation("plain claude was run but the script has no login section")
+		return fail("no login scripted")
+	}
+	if !f.requireTTY("plain claude") {
+		return 2
+	}
+	if err := rawTerminal(); err != nil {
+		return fail("raw mode: %v", err)
+	}
+	os.Stdout.WriteString(synthStyle)
+	if _, rest, ok := readLine(nil); !ok {
+		return 1
+	} else if len(rest) > 0 {
+		f.violation("%d bytes arrived after the style's Enter", len(rest))
+	}
+	f.log(claudetest.Event{Kind: claudetest.EventInteractive, What: "login"})
+	rc, pending := f.loginPrompt(f.s.Login)
+	if rc != 0 {
+		return rc
+	}
+	f.log(claudetest.Event{Kind: claudetest.EventInteractive, What: "prompt"})
+	for {
+		os.Stdout.WriteString(synthPrompt)
+		line, rest, ok := readLine(pending)
+		pending = rest
+		if !ok {
 			return 1
+		}
+		if string(line) == "/exit" {
+			f.log(claudetest.Event{Kind: claudetest.EventInteractive, What: "exit"})
+			os.Stdout.WriteString("\r\n")
+			return 0
+		}
+		// Never echoed or logged: a line is the operator's.
+		os.Stdout.WriteString("\r\n(fakeclaude holds no conversation.)")
+	}
+}
+
+// readLine reads up to a CR (or LF) from what is pending and then stdin,
+// returning the line, what follows it, and false at the end of input.
+func readLine(pending []byte) ([]byte, []byte, bool) {
+	buf := make([]byte, 4096)
+	for {
+		if i := bytes.IndexAny(pending, "\r\n"); i >= 0 {
+			return pending[:i], pending[i+1:], true
+		}
+		n, err := os.Stdin.Read(buf)
+		pending = append(pending, buf[:n]...)
+		if err != nil {
+			return nil, nil, false
 		}
 	}
 }

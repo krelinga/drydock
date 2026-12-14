@@ -17,7 +17,7 @@ import { REFRESH_KEY, useCatalogStore } from '../stores/catalog'
 import { useStreamStore } from '../stores/stream'
 import { CHECK_KEY, useIdentityStore } from '../stores/identity'
 import { identitySentence } from '../core/lib/identity'
-import ClaudeLogin from '../components/ClaudeLogin.vue'
+import SignInTerminal from '../components/SignInTerminal.vue'
 import ApiTokens from '../components/ApiTokens.vue'
 
 const session = useSessionStore()
@@ -226,10 +226,10 @@ async function signOut(everywhere: boolean): Promise<void> {
         <span class="glyph" aria-hidden="true">!</span>
         <span>{{ id.checkError.message }} Last tried {{ relativeTime(id.checkError.at) }}.</span>
       </div>
-      <!-- The login handshake (frontend §6.2): the fleet banner's one Sign in
+      <!-- Sign in (per-workspace-claude design, stage 1): the fleet banner's one Sign in
            to Claude leads here, and on this page the banner offers no second
            one — this is it. -->
-      <ClaudeLogin />
+      <SignInTerminal />
       <div class="action">
         <button
           type="button" class="btn" data-test="claude-check"

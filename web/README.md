@@ -137,11 +137,15 @@ event id. Unknown is *"—"*, never 0; stale says so; memory only for `running`.
   card says nothing (one setting, one message) and nothing is ever shown disabled. A view
   without the field says nothing. The mock's `vscodeHost` plays it (`dev:mock` sets one; specs
   default to a server that says nothing).
-- `components/ClaudeLogin.vue` is the login handshake (frontend §6.2) in Settings' Claude section,
-  its state the reducer's `login` field (the GET's `login` and `auth.login`); on Settings the fleet
-  banner drops its link, so its button is the one *Sign in to Claude*. The code is one component
-  ref in an `<input>` in no `<form>`, shape-checked by `lib/login.ts` (whose spec reads the Go
-  rule), cleared before the request, and swept by a canary spec.
+- `components/SignInTerminal.vue` is *Sign in* (frontend §6.2a) in Settings' Claude section: it
+  opens the web terminal, or offers View and End on this device's open one and End on another's
+  (`stores/terminals.ts`, `GET /api/terminals` refetched on `terminal.*`); on Settings the fleet
+  banner drops its link, so its button is the one *Sign in to Claude*. `views/TerminalView.vue`
+  (`/terminal/:id`, lazy) draws the server's frames (`lib/terminal.ts`: the SSE reader, the
+  http(s)-only link rule, the fit), sends a line or text as a raw body and a key by name, and
+  re-attaches when its stream drops. Frames are never entities. The code-paste handshake's
+  reducer field, store actions and `lib/login.ts` remain until the server's routes go (S7); the
+  mock still plays them.
 
 ## Ports: `src/components/PortsPanel.vue`, `src/stores/ports.ts`
 

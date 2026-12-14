@@ -28,7 +28,8 @@ import (
 )
 
 // fakeSignIn is the sign-in terminal's launcher for the component tier:
-// fakeclaude's recorded `claude auth login` on the relay's PTY, started
+// fakeclaude's plain interactive `claude` on the relay's PTY — a synthetic
+// first run around the recorded login, started
 // through subproc with its environment replaced. The container half (the
 // argv, the label) is internal/login's own tests'.
 type fakeSignIn struct {
@@ -39,7 +40,7 @@ type fakeSignIn struct {
 
 func (f *fakeSignIn) Launch(_ context.Context, id, ws string, cols, rows int) (*terminal.Proc, error) {
 	r := subproc.Exec{Resolver: subproc.FixedResolver{"claude": f.fake.Path}}
-	return terminal.StartProc(r, subproc.Cmd{Name: "claude", Args: []string{"auth", "login", "--claudeai"},
+	return terminal.StartProc(r, subproc.Cmd{Name: "claude",
 		Env: []string{"CLAUDE_CONFIG_DIR=" + f.cfgDir, "HOME=" + f.cfgDir}}, cols, rows)
 }
 
@@ -71,8 +72,9 @@ func newTermRig(t *testing.T, good string) *termRig {
 	}
 	srv.Identity.Source = okSource{creds: ok}
 	fake := claudetest.Install(t, claudetest.Script{
-		StateDir: filepath.Join(dir, "fake-state"),
-		Login:    &claudetest.Login{Mode: claudetest.LoginAnswer, AcceptSHA256: claudetest.CodeSHA256(good)},
+		StateDir:    filepath.Join(dir, "fake-state"),
+		Login:       &claudetest.Login{Mode: claudetest.LoginAnswer, AcceptSHA256: claudetest.CodeSHA256(good)},
+		Interactive: true,
 	})
 	cfgDir := filepath.Join(dir, "claude-config")
 	os.MkdirAll(cfgDir, 0o700)
@@ -256,6 +258,10 @@ func TestSignInTerminalEndToEnd(t *testing.T) {
 	if s.status != http.StatusOK || s.header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("screen = %d %q", s.status, s.header.Get("Cache-Control"))
 	}
+	s.until(t, "the style choice", func(f terminal.Frame) bool { return strings.Contains(frameText(f), "Choose the text style") })
+	if code, _ := g.call(t, req{method: "POST", path: "/api/terminals/" + id + "/input?key=enter"}); code != http.StatusNoContent {
+		t.Fatalf("Enter = %d", code)
+	}
 	f := s.until(t, "the authorize link", func(f terminal.Frame) bool {
 		for _, h := range hrefs(f) {
 			if strings.HasPrefix(h, "https://claude.com/cai/oauth/authorize?") {
@@ -289,7 +295,7 @@ func TestSignInTerminalEndToEnd(t *testing.T) {
 	s.until(t, "the wrong code refused", func(f terminal.Frame) bool { return strings.Contains(frameText(f), "Invalid code") })
 	// argv while the program still runs: the code went in through the PTY,
 	// never a process's arguments. The control: fakeclaude's own argv is
-	// found by the same walk.
+	// found by the same walk (plain `claude`, no arguments).
 	var running bool
 	procs, _ := os.ReadDir("/proc")
 	for _, d := range procs {
@@ -297,7 +303,7 @@ func TestSignInTerminalEndToEnd(t *testing.T) {
 		if err != nil {
 			continue
 		}
-		if bytes.Contains(b, []byte("auth\x00login\x00--claudeai")) {
+		if bytes.Equal(b, []byte("claude\x00")) {
 			running = true
 		}
 		x, y, _ := strings.Cut(bad, "#")
@@ -312,6 +318,10 @@ func TestSignInTerminalEndToEnd(t *testing.T) {
 	}
 	if code, _ := g.call(t, req{method: "POST", path: inputPath + "?type=line", body: good}); code != http.StatusNoContent {
 		t.Fatalf("the right code = %d", code)
+	}
+	s.until(t, "the prompt after the login", func(f terminal.Frame) bool { return strings.Contains(frameText(f), "synthetic prompt") })
+	if code, _ := g.call(t, req{method: "POST", path: inputPath + "?type=line", body: "/exit"}); code != http.StatusNoContent {
+		t.Fatalf("/exit = %d", code)
 	}
 	end := s.until(t, "the end", func(f terminal.Frame) bool { return f.Terminal.State == terminal.Ended })
 	if end.Screen != nil || end.Terminal.Reason == nil || *end.Terminal.Reason != terminal.ReasonExited ||
@@ -346,6 +356,7 @@ func TestSignInTerminalEndToEnd(t *testing.T) {
 	if len(subs) != 2 || subs[0].SHA256 != claudetest.CodeSHA256(bad) || subs[1].SHA256 != claudetest.CodeSHA256(good) {
 		t.Fatalf("control: fakeclaude saw %+v", subs)
 	}
+	g.fake.NoViolations(t)
 
 	// The sweep.
 	g.r.srv.DB.DB.Exec(`PRAGMA wal_checkpoint(FULL)`)
@@ -444,6 +455,35 @@ func TestSignInTerminalEnds(t *testing.T) {
 	evs := g.r.record(t, req{cookie: g.cookie})
 	other := g.r.signInAgain(t)
 	id := g.open(t, other)
+	// The list marks the opener's own, so the UI offers View there and End
+	// elsewhere.
+	mine := func(cookie string) []bool {
+		t.Helper()
+		code, b := g.call(t, req{method: "GET", path: "/api/terminals", cookie: cookie})
+		var l struct {
+			Terminals []struct {
+				ID   string `json:"terminal_id"`
+				Mine bool   `json:"mine"`
+			} `json:"terminals"`
+		}
+		json.Unmarshal(b, &l)
+		if code != 200 {
+			t.Fatalf("list = %d %s", code, b)
+		}
+		var out []bool
+		for _, x := range l.Terminals {
+			if x.ID == id {
+				out = append(out, x.Mine)
+			}
+		}
+		return out
+	}
+	if m := mine(other); len(m) != 1 || !m[0] {
+		t.Errorf("the opener's list: %v", m)
+	}
+	if m := mine(g.cookie); len(m) != 1 || m[0] {
+		t.Errorf("another device's list: %v", m)
+	}
 	if code, _ := g.call(t, req{method: "DELETE", path: "/api/terminals/" + id, origin: "https://evil.example"}); code != http.StatusForbidden {
 		t.Errorf("End from another origin = %d", code)
 	}

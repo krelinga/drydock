@@ -50,13 +50,15 @@ export function onUnauthorized(fn: UnauthorizedHandler | null): void {
 
 type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
-async function request(method: Method, path: string, body?: unknown, extra: Record<string, string> = {}): Promise<Response> {
+async function request(
+  method: Method, path: string, body?: unknown, extra: Record<string, string> = {}, signal?: AbortSignal,
+): Promise<Response> {
   if (!path.startsWith('/api/')) {
     // A guard against building a URL from data: the client talks to its own
     // API and nothing else.
     throw new Error(`api client: refusing non-API path ${path}`)
   }
-  const headers: Record<string, string> = { ...extra, Accept: 'application/json' }
+  const headers: Record<string, string> = { Accept: 'application/json', ...extra }
   const init: RequestInit = {
     method,
     headers,
@@ -66,7 +68,12 @@ async function request(method: Method, path: string, body?: unknown, extra: Reco
     referrerPolicy: 'same-origin',
     cache: 'no-store',
   }
-  if (body !== undefined) {
+  if (signal !== undefined) init.signal = signal
+  if (body instanceof RawText) {
+    // The web terminal's input: the raw text, never a JSON string or a URL.
+    headers['Content-Type'] = 'text/plain; charset=utf-8'
+    init.body = body.text
+  } else if (body !== undefined) {
     headers['Content-Type'] = 'application/json'
     init.body = JSON.stringify(body)
   }
@@ -74,7 +81,8 @@ async function request(method: Method, path: string, body?: unknown, extra: Reco
   let resp: Response
   try {
     resp = await fetch(new URL(path, window.location.origin), init)
-  } catch {
+  } catch (e) {
+    if (signal?.aborted === true) throw e
     throw new ApiError(0, 'network')
   }
 
@@ -109,6 +117,29 @@ async function toError(resp: Response): Promise<ApiError> {
   } catch {
     return new ApiError(resp.status, 'unparseable', retryAfter)
   }
+}
+
+/** A raw text body, for `sendText`. */
+class RawText {
+  constructor(readonly text: string) {}
+}
+
+/**
+ * POST raw text (`text/plain`): the web terminal's input route, whose text
+ * must not travel as a JSON string or in a URL (per-workspace-claude design).
+ * The caller has already cleared the field it came from.
+ */
+export async function sendText(path: string, text: string): Promise<void> {
+  const resp = await request('POST', path, new RawText(text))
+  await resp.body?.cancel()
+}
+
+/**
+ * A GET whose body is a stream the caller reads (the web terminal's screen):
+ * same-origin, credentialled, refusals as ApiError like every other request.
+ */
+export async function openStream(path: string, signal: AbortSignal): Promise<Response> {
+  return request('GET', path, undefined, { Accept: 'text/event-stream' }, signal)
 }
 
 /** A read. The body is the point, so it is parsed and returned. */

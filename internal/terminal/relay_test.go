@@ -28,6 +28,7 @@ import (
 	"github.com/krelinga/drydock/internal/subproc"
 	"github.com/krelinga/drydock/internal/sys"
 	"github.com/krelinga/drydock/internal/terminal"
+	"golang.org/x/sys/unix"
 )
 
 // The test binary is also the program on the PTY: run with childEnv set, it
@@ -62,6 +63,15 @@ func child() {
 		case line == "size":
 			c, r, err := pty.Size(os.Stdin)
 			fmt.Printf("size %dx%d %v\r\n", c, r, err)
+		case line == "deaf":
+			// Non-canonical, so a full buffer blocks the writer rather
+			// than the line discipline discarding what overflows.
+			if tio, err := unix.IoctlGetTermios(0, unix.TCGETS); err == nil {
+				tio.Lflag &^= unix.ICANON | unix.ECHO
+				unix.IoctlSetTermios(0, unix.TCSETS, tio)
+			}
+			fmt.Print("deaf now\r\n")
+			select {} // reads nothing more, ever
 		case line == "decckm":
 			fmt.Print("\x1b[?1hdecckm on\r\n")
 		default:
@@ -600,6 +610,13 @@ func TestRelayLaunch(t *testing.T) {
 			t.Errorf("removes: %v", ids)
 		}
 	})
+	t.Run("fails with Drydock's own sentence", func(t *testing.T) {
+		e := newEnv(t, sys.RealClock{}, &launcher{fail: sentenced{}})
+		e.open(t, alice)
+		if end := waitEnd(t, e); end.Message != "The volume belongs to uid 1001, and Drydock runs as 1000." {
+			t.Fatalf("message: %q", end.Message)
+		}
+	})
 	t.Run("closed while launching", func(t *testing.T) {
 		l := &launcher{hold: make(chan struct{})}
 		e := newEnv(t, sys.RealClock{}, l)
@@ -620,6 +637,37 @@ func TestRelayLaunch(t *testing.T) {
 			t.Errorf("removes: %v", ids)
 		}
 	})
+}
+
+// A program that stops reading leaves the writer blocked in a PTY write once
+// the buffer fills; End must still end the relay (the master's close
+// releases the write) rather than wait on the writer for ever.
+func TestRelayEndsWithTheWriterBlocked(t *testing.T) {
+	e := newEnv(t, sys.RealClock{}, &launcher{})
+	v := e.open(t, alice)
+	w, _ := e.m.Watch(v.ID, alice)
+	screenUntil(t, w, "the banner", func(_ terminal.Frame, s string) bool { return strings.Contains(s, "child ready") })
+	e.m.Input(v.ID, alice, terminal.Input{Line: []byte("deaf")})
+	screenUntil(t, w, "deaf", func(_ terminal.Frame, s string) bool { return strings.Contains(s, "deaf now") })
+	chunk := bytes.Repeat([]byte("x"), 16<<10)
+	for i := 0; i < 8; i++ {
+		if err := e.m.Input(v.ID, alice, terminal.Input{Text: chunk}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(100 * time.Millisecond) // the writer reaches the full buffer
+	e.m.Close(v.ID, alice)
+	if end := waitEnd(t, e); *end.Reason != terminal.ReasonClosed {
+		t.Fatalf("ended: %+v", end)
+	}
+}
+
+// sentenced is a launch error carrying its operator sentence.
+type sentenced struct{}
+
+func (sentenced) Error() string { return "detail for the log only" }
+func (sentenced) Sentence() string {
+	return "The volume belongs to uid 1001, and Drydock runs as 1000."
 }
 
 func TestRelayInputRefusals(t *testing.T) {

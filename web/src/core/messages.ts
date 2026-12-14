@@ -26,6 +26,10 @@ const SENTENCES: Record<string, string> = {
   method_not_allowed: 'This page asked Drydock for something the wrong way. Reload and try again.',
   not_implemented: 'That is not built yet.',
   in_progress: 'Already in progress.',
+  // The web terminal (per-workspace-claude design, stage 1).
+  too_many_terminals: 'This device has as many terminals open as it may. End one first.',
+  terminal_not_running: 'The terminal is still starting. Try again in a moment.',
+  terminal_backlog: 'Claude Code is not reading what is typed, or that was too much at once.',
   // Design §1: capacity is managed by hand, so the refusal says where the
   // workspaces holding the slots are and what frees one (frontend §9): Stop,
   // on the cards under Running, and that stopping costs nothing it cannot
