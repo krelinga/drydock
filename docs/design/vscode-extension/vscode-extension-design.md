@@ -221,7 +221,7 @@ A directory, **`web/src/core/`**, holds everything above marked shareable, plus 
 
 **As built (the core PR).** `web/src/core/` holds `types.ts`, `reducer.ts` (with `reducer.fixtures.ts` and the reducer specs), `resources.ts`, `settle.ts`, `marks.ts`, `errors.ts` (`ApiError`), `messages.ts`, and `lib/` (`workspaceCard`, `capacity`, `identity`, `portDiagnosis`, `time`, plus the new `approval` and `text`, §10.4). Where it differs from the plan above:
 
-- **The files moved, and their importers were rewritten**; only the settling predicates are re-exported from their old stores (`stores/workspaces.ts`, `stores/identity.ts`), and `ApiError` from `api/client.ts`. `stores/ports.ts`'s port predicates, `lib/resources.ts`, `lib/portCount.ts` and `lib/login.ts` stay in web until a phase of the extension needs them.
+- **The files moved, and their importers were rewritten**; only the settling predicates are re-exported from their old stores (`stores/workspaces.ts`, `stores/identity.ts`), and `ApiError` from `api/client.ts`. `stores/ports.ts`'s port predicates, `lib/resources.ts`, `lib/portCount.ts` stays in web until a phase of the extension needs it (`lib/login.ts`, which also stayed, went with the login handshake).
 - **`Marks` does not own the in-flight record.** Its owner does, through a `MarkState` (`get`/`set`), so the web UI keeps `inFlight` as Pinia state that `$reset` clears; `ownState()` is the self-held form the extension uses. The clock is a `Clock` of `now()` and `after(ms, fn) → cancel`. `settlesJobOr` is the job clause `mutate` adds, so the extension composes it the same way.
 - **The compiler half of the boundary needs `noResolve`.** `lib`/`types` alone leave `import 'vue'` resolving from `web/node_modules`; `noResolve` keeps the program to core's own files, so a package or a path outside core is `TS2307`. Specs are excluded from both rules: they read Go source with `node:fs`, and some drive the mock backend. A `/// <reference lib="dom" />` passes the compiler's rule, so the boundary spec also refuses every triple-slash directive in a core module.
 
@@ -519,7 +519,7 @@ It is the largest single addition to E1 after the test stack, and it is what mak
 
 ### 10.3  E3: the Claude login and ports
 
-The login handshake (frontend §6.2): `POST /api/auth/claude/login`, show the authorize URL (`env.openExternal` to open it), and take the code in `showInputBox({ password: true })`. A login code is a credential, so it is never shown back and never logged, and it is a canary in the sweep. Ports: list, enable, disable, open. Opening a preview goes through the browser's own preview handshake (`/preview/authorize`), which needs the *browser's* session. The extension's cookie never reaches a browser.
+~~The login handshake (frontend §6.2)~~ — retired: *Sign in* is the web UI's terminal now (per-workspace-claude design, stage 1), and its routes are session-scoped, which no token reaches; the extension's sign-in is to open that page (`env.openExternal`), to be designed when E3 is. Ports: list, enable, disable, open. Opening a preview goes through the browser's own preview handshake (`/preview/authorize`), which needs the *browser's* session. The extension's cookie never reaches a browser.
 
 No new credential: the operator's token needs `lifecycle` (the login and ports are in it).
 

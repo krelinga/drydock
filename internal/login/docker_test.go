@@ -38,21 +38,29 @@ func flagValues(args []string, flag string) []string {
 	return out
 }
 
-// TestRunArgs: the login container mounts the shared volume read-write at
-// the workspaces' own path and nothing else, runs as Drydock's uid with no
+// TestSignInArgs: the sign-in container mounts the shared volume read-write
+// at the workspaces' own path and nothing else, runs as Drydock's uid with no
 // capabilities on a read-only root, carries the login label and never the
-// workspace label, is given its whole environment, and is on a terminal.
-func TestRunArgs(t *testing.T) {
-	args, err := launcher().RunArgs(testImage, loginID)
+// workspace label, is given its whole environment, is on a terminal, and
+// runs plain `claude` in a tmpfs of its own that Drydock's uid owns, so a
+// trust answered at its first run records that folder alone.
+func TestSignInArgs(t *testing.T) {
+	args, err := launcher().SignInArgs(testImage, loginID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if args[0] != "run" || !slices.Contains(args, "--interactive") || !slices.Contains(args, "--tty") || !slices.Contains(args, "--rm") {
 		t.Errorf("not an interactive, terminal, self-removing run: %q", args)
 	}
-	tail := args[len(args)-6:]
-	if strings.Join(tail, " ") != "--entrypoint claude "+testImage+" auth login --claudeai" {
-		t.Errorf("tail %q", tail)
+	tail := args[len(args)-3:]
+	if strings.Join(tail, " ") != "--entrypoint claude "+testImage || slices.Contains(args, "auth") {
+		t.Errorf("not plain claude: tail %q", tail)
+	}
+	if got := flagValues(args, "--workdir"); len(got) != 1 || got[0] != login.SignInDir {
+		t.Errorf("workdir %q", got)
+	}
+	if got := flagValues(args, "--tmpfs"); len(got) != 2 || got[1] != login.SignInDir+":rw,nosuid,nodev,size=1m,mode=0700,uid=1000,gid=1000" {
+		t.Errorf("tmpfs %q; want /tmp and the sign-in folder, Drydock's", got)
 	}
 	if got := flagValues(args, "--mount"); len(got) != 1 || got[0] != "type=volume,source=drydock-claude-config,target=/home/vscode/.claude" {
 		t.Errorf("mounts %q; want the volume alone, read-write, at the workspaces' CLAUDE_CONFIG_DIR", got)
@@ -81,38 +89,6 @@ func TestRunArgs(t *testing.T) {
 	}
 }
 
-// TestSignInArgs: the sign-in terminal's container is the login's in every
-// respect but what it runs and where: plain `claude`, in an empty tmpfs of
-// its own, so a trust answered at its first run records that folder alone.
-// The control is the login's own argv, which differs from it only there.
-func TestSignInArgs(t *testing.T) {
-	loginArgs, err := launcher().RunArgs(testImage, loginID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	args, err := launcher().SignInArgs(testImage, loginID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if args[len(args)-1] != testImage || strings.Join(args[len(args)-3:], " ") != "--entrypoint claude "+testImage {
-		t.Errorf("not plain claude: %q", args[len(args)-4:])
-	}
-	if got := flagValues(args, "--workdir"); len(got) != 1 || got[0] != login.SignInDir {
-		t.Errorf("workdir %q", got)
-	}
-	if got := flagValues(args, "--tmpfs"); len(got) != 2 || !strings.HasPrefix(got[1], login.SignInDir+":") {
-		t.Errorf("tmpfs %q; want /tmp and the sign-in folder", got)
-	}
-	extra := []string{"--tmpfs", login.SignInDir + ":rw,nosuid,nodev,size=1m,mode=0700,uid=1000,gid=1000", "--workdir", login.SignInDir}
-	want := append(append(append([]string(nil), loginArgs[:len(loginArgs)-6]...), extra...), "--entrypoint", "claude", testImage)
-	if !slices.Equal(args, want) {
-		t.Errorf("the sign-in argv is not the login's plus its folder:\n got %q\nwant %q", args, want)
-	}
-	if !slices.Contains(loginArgs, "auth") || slices.Contains(args, "auth") || slices.Contains(args, "--claudeai") {
-		t.Errorf("control: the login runs auth login, the sign-in does not: %q / %q", loginArgs, args)
-	}
-}
-
 func TestRunArgsRefuses(t *testing.T) {
 	for name, mut := range map[string]func(*login.DockerLauncher, *string, *string){
 		"root":          func(d *login.DockerLauncher, _, _ *string) { d.UID = 0 },
@@ -124,12 +100,12 @@ func TestRunArgsRefuses(t *testing.T) {
 	} {
 		d, img, id := launcher(), testImage, loginID
 		mut(&d, &img, &id)
-		if args, err := d.RunArgs(img, id); err == nil {
+		if args, err := d.SignInArgs(img, id); err == nil {
 			t.Errorf("%s: accepted: %q", name, args)
 		}
 	}
 	// Control: the unmutated launcher is accepted.
-	if _, err := launcher().RunArgs(testImage, loginID); err != nil {
+	if _, err := launcher().SignInArgs(testImage, loginID); err != nil {
 		t.Error(err)
 	}
 }
@@ -158,9 +134,8 @@ func (f *fakeRunner) Start(context.Context, subproc.Cmd) (subproc.Process, error
 
 func id64(c byte) string { return strings.Repeat(string(c), 64) }
 
-// TestRemoveAndSweep: by label and full id; a sweep spares the login in
-// progress, and lists by the login label alone.
-func TestRemoveAndSweep(t *testing.T) {
+// TestRemove: by label and full id, the one sign-in's container alone.
+func TestRemove(t *testing.T) {
 	other := "fedcba9876543210fedcba98"
 	f := &fakeRunner{ans: func(a []string) (string, int) {
 		switch a[0] {
@@ -184,36 +159,14 @@ func TestRemoveAndSweep(t *testing.T) {
 	if err := d.Remove(context.Background(), loginID, false); err != nil {
 		t.Fatal(err)
 	}
-	n, err := d.Sweep(context.Background(), loginID)
-	if err != nil || n != 2 {
-		t.Fatalf("sweep: %d %v", n, err)
-	}
 	var rms []string
 	for _, c := range f.calls {
 		if c[1] == "rm" {
 			rms = append(rms, strings.Join(c[1:], " "))
 		}
 	}
-	want := []string{"rm --force --volumes -- " + id64('b'), "rm --force --volumes -- " + id64('a') + " " + id64('c')}
-	if !slices.Equal(rms, want) {
+	if want := []string{"rm --force --volumes -- " + id64('b')}; !slices.Equal(rms, want) {
 		t.Errorf("rm calls %q; want %q", rms, want)
-	}
-
-	// Something that is not a container id is never handed to rm.
-	f.ans = func(a []string) (string, int) {
-		if a[0] == "ps" {
-			return "--all\n", 0
-		}
-		return "", 0
-	}
-	f.calls = nil
-	if _, err := d.Sweep(context.Background(), ""); err == nil {
-		t.Error("a non-id from docker ps was accepted")
-	}
-	for _, c := range f.calls {
-		if c[1] == "rm" {
-			t.Errorf("rm ran: %q", c)
-		}
 	}
 }
 
@@ -236,7 +189,8 @@ func TestLaunchRefusesAForeignOwner(t *testing.T) {
 	d.Run, d.Image = f, images{}
 	d.Volumes = volumes{err: &container.VolumeOwnerError{Owner: "4242", UID: 1000}}
 	d.PTY = subproc.Exec{Resolver: subproc.FixedResolver{}} // no docker for the PTY: must never be reached
-	_, err := d.Launch(context.Background(), loginID, 80, 24)
+	s := login.SignInLauncher{Docker: d}
+	_, err := s.Launch(context.Background(), loginID, "", 80, 24)
 	var le *login.LaunchError
 	if !errors.As(err, &le) || le.Problem != login.ProblemVolumeOwner || !strings.Contains(le.Message, "uid 4242") || !strings.Contains(le.Message, "uid 1000") {
 		t.Fatalf("%v", err)
@@ -245,13 +199,15 @@ func TestLaunchRefusesAForeignOwner(t *testing.T) {
 		t.Errorf("docker ran %d times for a refused volume", len(f.calls))
 	}
 	d.Volumes = volumes{err: errors.New("foreign")}
-	_, err = d.Launch(context.Background(), loginID, 80, 24)
+	s.Docker = d
+	_, err = s.Launch(context.Background(), loginID, "", 80, 24)
 	if !errors.As(err, &le) || le.Problem != login.ProblemVolume || len(f.calls) != 0 {
 		t.Errorf("%v, %d docker calls", err, len(f.calls))
 	}
 	// Control.
 	d.Volumes = volumes{}
-	_, err = d.Launch(context.Background(), loginID, 80, 24)
+	s.Docker = d
+	_, err = s.Launch(context.Background(), loginID, "", 80, 24)
 	if !errors.As(err, &le) || le.Problem != login.ProblemDocker {
 		t.Errorf("control: %v", err)
 	}
@@ -365,5 +321,30 @@ func TestRemoveSettleIsCapped(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Remove waited past MaxRemoveSettle")
+	}
+}
+
+// TestSentence: a LaunchError says the operator's sentence — Message when
+// set, else its problem's — and never its Detail, which is the log's.
+func TestSentence(t *testing.T) {
+	const detail = "docker: exit 125: some subprocess output"
+	for _, c := range []struct {
+		e    login.LaunchError
+		want string
+	}{
+		{login.LaunchError{Problem: login.ProblemDocker, Detail: detail}, "The sign-in could not start: Docker did not answer."},
+		{login.LaunchError{Problem: login.ProblemVolume, Detail: detail}, "The sign-in could not start: Drydock could not create or check the shared Claude volume."},
+		{login.LaunchError{Problem: login.ProblemImage, Detail: detail}, "The sign-in could not start: the image Claude Code runs in could not be built. Its first build needs the network."},
+		{login.LaunchError{Problem: login.ProblemStart, Detail: detail}, "The sign-in container did not start."},
+		{login.LaunchError{Problem: login.ProblemVolumeOwner, Detail: detail, Message: "names both uids"}, "names both uids"},
+		{login.LaunchError{Problem: "unknown", Detail: detail}, "The sign-in could not start."},
+	} {
+		if got := c.e.Sentence(); got != c.want || strings.Contains(got, detail) {
+			t.Errorf("%s: %q; want %q", c.e.Problem, got, c.want)
+		}
+		// Control: the log's string carries the detail the sentence leaves out.
+		if !strings.Contains(c.e.Error(), detail) {
+			t.Errorf("%s: Error() lost the detail", c.e.Problem)
+		}
 	}
 }

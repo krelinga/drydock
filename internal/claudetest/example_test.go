@@ -3,11 +3,11 @@
 package claudetest_test
 
 import (
+	"bytes"
 	"syscall"
 	"testing"
 	"time"
 
-	"github.com/krelinga/drydock/internal/classify"
 	"github.com/krelinga/drydock/internal/claudetest"
 	"github.com/krelinga/drydock/internal/subproc"
 )
@@ -32,7 +32,7 @@ func ExampleInstall_supervisor() {
 	f.NoViolations(t) // nothing typed into the server, no PTY missing
 }
 
-// How the login handshake's tests drive it directly on a PTY of a chosen
+// How a test drives the recorded login directly on a PTY of a chosen
 // width. The script holds the code's hash, never the code, so the canary
 // sweep can run over the fake's own files.
 func ExampleFake_Start_login() {
@@ -43,7 +43,7 @@ func ExampleFake_Start_login() {
 	}})
 	tm := f.Start(t, 80, "auth", "login", "--claudeai")
 	out, _ := tm.WaitFor(10*time.Second, []byte("prompted > "))
-	if v, _ := classify.ClassifyLogin(out); v.Phase == classify.LoginAwaitingCode {
+	if bytes.Contains(out, []byte("https://claude.com/cai/oauth/authorize?")) {
 		tm.Write([]byte(code + "\r")) // one code, one CR
 	}
 	if exited, rc, _ := tm.Wait(10 * time.Second); !exited || rc != 0 {

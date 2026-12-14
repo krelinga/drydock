@@ -1,16 +1,17 @@
 // Package classify turns foreign bytes into Drydock states.
 //
-// Five places in the system read output produced by something Drydock does not
+// Four places in the system read output produced by something Drydock does not
 // control, and every one of them must be callable without the thing that
 // produced the bytes (testing §5.5). That is what converts the most brittle
-// dependencies in the design — two scrapes of Claude Code's TUI, one JSON
+// dependencies in the design — a scrape of Claude Code's TUI, one JSON
 // contract with the `devcontainer` CLI — into table-driven unit tests over a
-// recorded corpus.
+// recorded corpus. (A fifth, the login handshake's URL and verdict scrape,
+// went with the handshake: *Sign in* is read by a human now.)
 //
 // Every function here is `func(input) (state, error)` with no clock, no
 // filesystem, and no process. One classifier per file, deliberately: they are
 // the most parallelizable work in the project, and a shared file would make
-// five independent jobs collide.
+// independent jobs collide.
 //
 // What the corpus proves and does not: it proves the parser handles the
 // recorded bytes, not that the bytes are still what Claude Code emits. Only a

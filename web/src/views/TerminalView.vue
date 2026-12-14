@@ -19,7 +19,7 @@ import { useRoute } from 'vue-router'
 import ActionButton from '../components/ActionButton.vue'
 import * as api from '../api/client'
 import { describeError } from '../core/messages'
-import type { TerminalFrame, TerminalRun } from '../core/types'
+import type { TerminalFrame, TerminalRun, TerminalView } from '../core/types'
 import { fit, KEY_ROW, runStyle, safeHref, SseReader } from '../lib/terminal'
 import { useSessionStore } from '../stores/session'
 import { useStreamStore } from '../stores/stream'
@@ -36,6 +36,10 @@ const frame = ref<TerminalFrame | null>(null)
 const scrollback = ref<TerminalRun[][]>([])
 // Not this device's to see: unknown, ended and gone, or another device's.
 const gone = ref(false)
+// It ended while the stream was down, and its end was not heard.
+const endedUnseen = ref(false)
+// terminal.ended for this terminal, as the event stream carried it.
+const heardEnd = ref<TerminalView | null>(null)
 const line = ref('')
 const refusal = ref<string | null>(null)
 const screenEl = ref<HTMLElement | null>(null)
@@ -43,7 +47,7 @@ const cellEl = ref<HTMLElement | null>(null)
 
 const view = computed(() => frame.value?.terminal ?? null)
 const ended = computed(() => view.value?.state === 'ended')
-const running = computed(() => view.value?.state === 'running')
+const running = computed(() => view.value?.state === 'running' && !endedUnseen.value)
 const otherDevices = computed(() => terminals.open.find((t) => t.terminal_id === id.value && !t.mine) ?? null)
 
 // After a sign-in whose Claude Code exited by itself (an `/exit`), the
@@ -82,7 +86,20 @@ async function attach(): Promise<void> {
   } catch (e) {
     if (ac.signal.aborted || stopped) return
     if (e instanceof api.ApiError && e.status === 404) {
-      gone.value = frame.value === null || !ended.value
+      reconnecting.value = false
+      if (frame.value !== null && !ended.value) {
+        // It ended while the stream was down. Its own end, when this page
+        // heard terminal.ended for it on the event stream, is shown as the
+        // last frame would have been; else a sentence that says so.
+        if (heardEnd.value !== null) {
+          frame.value = { terminal: heardEnd.value, screen: null }
+          scrollback.value = []
+        } else {
+          endedUnseen.value = true
+        }
+      } else if (frame.value === null) {
+        gone.value = true
+      }
       void terminals.load()
       return
     }
@@ -145,7 +162,22 @@ let unregister: (() => void) | null = null
 onMounted(() => {
   void attach()
   window.addEventListener('resize', onResize)
-  unregister = stream.addRefetcher({ refetch: () => terminals.load(), when: isTerminalEvent })
+  unregister = stream.addRefetcher({
+    refetch: () => terminals.load(),
+    // `when` is the stream store's question "is this refetch owed?", asked of
+    // every event; it is used here also to keep one thing off the event
+    // stream — a side effect a predicate does not usually have, deliberately
+    // and alone: the terminal.ended for this terminal, for the one case the
+    // screen stream cannot tell, that it ended while the stream was down (no
+    // last frame reached the page). The answer it returns is unchanged.
+    when: (ev) => {
+      if (ev.kind === 'terminal.ended') {
+        const t = (ev.data ?? {}).terminal as TerminalView | undefined
+        if (t !== undefined && t !== null && t.terminal_id === id.value) heardEnd.value = t
+      }
+      return isTerminalEvent(ev)
+    },
+  })
 })
 onBeforeUnmount(() => {
   stopped = true
@@ -160,6 +192,13 @@ watch(id, () => {
   frame.value = null
   scrollback.value = []
   gone.value = false
+  endedUnseen.value = false
+  heardEnd.value = null
+  // A new terminal starts with no retry owed and no backoff.
+  if (retry !== null) clearTimeout(retry)
+  retry = null
+  backoff = RETRY_MIN
+  reconnecting.value = false
   void attach()
 })
 
@@ -243,7 +282,15 @@ function isCursor(i: number): boolean {
         </div>
       </div>
 
-      <template v-if="ended && view">
+      <template v-if="endedUnseen">
+        <div class="msg warn" role="status" data-test="terminal-ended-unseen">
+          <span class="glyph" aria-hidden="true">!</span>
+          <span>The terminal ended while this page was disconnected, so its last screen was not seen. Settings shows whether the sign-in worked.</span>
+        </div>
+        <RouterLink :to="{ name: 'settings', hash: '#claude' }" class="btn">Back to Settings</RouterLink>
+      </template>
+
+      <template v-else-if="ended && view">
         <div class="msg" role="status" data-test="terminal-ended">
           <span>{{ view.message }}</span>
         </div>

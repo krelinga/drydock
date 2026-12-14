@@ -94,8 +94,9 @@ func TestClaudeIdentityEndToEnd(t *testing.T) {
 	if st, known := srv.Supervisor.Identity(context.Background()); !known || st != "blanked" {
 		t.Errorf("the supervisor sees identity %q (known %v); want blanked", st, known)
 	}
-	if login, ok := body["login"]; !ok || string(login) != "null" {
-		t.Errorf("login = %s (present %v); want null until the handshake exists", login, ok)
+	// The body is the identity alone: signing in is the web terminal's.
+	if _, ok := body["login"]; ok || len(body) != 1 {
+		t.Errorf("body keys %v; want identity alone", body)
 	}
 	var id map[string]json.RawMessage
 	json.Unmarshal(body["identity"], &id)

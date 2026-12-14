@@ -272,6 +272,15 @@ func TestSyntheticFixturesHaveTheRecordedShape(t *testing.T) {
 
 const code = "fixturecodeAAAA#fixturestateBBBB"
 
+// What the recorded login says at each stage, as text in the stream: the
+// authorize URL's start, the refusal and the success (the recordings
+// themselves are compared byte for byte below; these name the stage).
+const (
+	authorizePrefix = "https://claude.com/cai/oauth/authorize?"
+	invalidLine     = "Invalid code"
+	successLine     = "Login successful"
+)
+
 func loginFake(t *testing.T, l claudetest.Login) *claudetest.Fake {
 	return claudetest.Install(t, claudetest.Script{Login: &l})
 }
@@ -300,11 +309,9 @@ func TestLoginInvalidCodeThenSuccess(t *testing.T) {
 			if err != nil || !bytes.Equal(out, prompt) {
 				t.Fatalf("prompt: %v: %s", err, diverges(out, prompt))
 			}
-			v, err := classify.ClassifyLogin(out)
-			if err != nil || v.Phase != classify.LoginAwaitingCode || len(v.AuthorizeURL) < 400 {
-				t.Fatalf("at the prompt: %+v, %v", v, err)
+			if !bytes.Contains(out, []byte(authorizePrefix)) || bytes.Contains(out, []byte(invalidLine)) {
+				t.Fatalf("at the prompt: %q", out)
 			}
-			url := v.AuthorizeURL
 
 			if err := tm.Write([]byte("wrongcode#wrongstate\r")); err != nil {
 				t.Fatal(err)
@@ -317,9 +324,8 @@ func TestLoginInvalidCodeThenSuccess(t *testing.T) {
 			if width == 1000 && !bytes.Equal(out, tr(t, claudetest.FixtureLoginInvalid)) {
 				t.Fatal("at 1000 columns the invalid-code stream is not the recording")
 			}
-			v, err = classify.ClassifyLogin(out)
-			if err != nil || v.Phase != classify.LoginInvalidCode || v.AuthorizeURL != url {
-				t.Fatalf("after a wrong code: %+v, %v", v, err)
+			if !bytes.Contains(out, []byte(invalidLine)) || !bytes.HasPrefix(out, prompt) {
+				t.Fatalf("after a wrong code: %q", out)
 			}
 			// Still at the prompt: no teardown needed (Spike 01).
 			if exited, _, _ := tm.Wait(300 * time.Millisecond); exited {
@@ -334,8 +340,8 @@ func TestLoginInvalidCodeThenSuccess(t *testing.T) {
 			if !exited || rc != 0 || !bytes.Equal(out, want) {
 				t.Fatalf("after the right code: exited %v rc %d\n got %q\nwant %q", exited, rc, out, want)
 			}
-			if v, err := classify.ClassifyLogin(out); err != nil || v.Phase != classify.LoginSuccess {
-				t.Fatalf("after the right code: %+v, %v", v, err)
+			if !bytes.Contains(out, []byte(successLine)) {
+				t.Fatalf("after the right code: %q", out)
 			}
 
 			evs := f.Events(t)
@@ -381,15 +387,14 @@ func TestLoginTimeoutNeverAnswers(t *testing.T) {
 		}
 		tm.Write([]byte(code + "\r"))
 		exited, _, out := tm.Wait(hangWindow)
-		v, _ := classify.ClassifyLogin(out)
 		switch mode {
 		case claudetest.LoginAnswer:
-			if !exited || v.Phase != classify.LoginSuccess {
-				t.Fatalf("control: the answering mode did not answer: %+v", v)
+			if !exited || !bytes.Contains(out, []byte(successLine)) {
+				t.Fatalf("control: the answering mode did not answer: %q", out)
 			}
 		case claudetest.LoginTimeout:
-			if exited || !bytes.Equal(out, prompt) || v.Phase != classify.LoginAwaitingCode {
-				t.Fatalf("timeout mode answered: exited %v, %+v, %q", exited, v, out)
+			if exited || !bytes.Equal(out, prompt) {
+				t.Fatalf("timeout mode answered: exited %v, %q", exited, out)
 			}
 			subs := claudetest.Kind(f.Events(t), claudetest.EventSubmission)
 			if len(subs) != 1 || subs[0].Verdict != "unanswered" {
@@ -979,24 +984,23 @@ func TestUnscriptedCommandIsRefused(t *testing.T) {
 	}
 }
 
-// A PTY read can end anywhere, so the classifiers are run over every prefix
-// a paced stream delivers: the login URL is either absent or complete, never
-// an error and never a fragment, and discovery never reports a truncated id.
-// The control is the end of each stream, where the full verdict must appear.
+// A PTY read can end anywhere, so a paced stream is read at every prefix:
+// the login arrives as a prefix of its recording at every read, and
+// discovery never reports a truncated id. The control is the end of each
+// stream, where the whole recording and the full verdict must appear.
 func TestClassifiersAtEveryReadOfAPacedStream(t *testing.T) {
 	pace := claudetest.Pace{Chunk: 1, Delay: claudetest.Duration(100 * time.Microsecond)}
 
 	f := claudetest.Install(t, claudetest.Script{Pace: pace, Login: &claudetest.Login{Mode: claudetest.LoginTimeout}})
 	tm := f.Start(t, 1000, "auth", "login", "--claudeai")
-	full, _ := classify.ClassifyLogin(tr(t, claudetest.FixtureLoginPrompt))
+	full := tr(t, claudetest.FixtureLoginPrompt)
 	reads := 0
 	if _, err := tm.WaitOutput(settle, func(b []byte) bool {
 		reads++
-		v, err := classify.ClassifyLogin(b)
-		if err != nil || (v.AuthorizeURL != "" && v.AuthorizeURL != full.AuthorizeURL) {
-			t.Fatalf("after %d bytes: %+v, %v", len(b), v, err)
+		if !bytes.HasPrefix(full, b) {
+			t.Fatalf("after %d bytes the stream is not a prefix of the recording", len(b))
 		}
-		return v.Phase == classify.LoginAwaitingCode
+		return bytes.Equal(b, full)
 	}); err != nil {
 		t.Fatal(err)
 	}

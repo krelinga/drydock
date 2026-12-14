@@ -112,9 +112,6 @@ type Server struct {
 	// server (§8). Like the Provisioner's, its exported fields are a test's
 	// seam between New and Serve.
 	Supervisor *supervisor.Manager
-	// Login is the handshake (§7.2). Its Launcher is a test's seam, set
-	// between New and Serve.
-	Login *login.Manager
 	// Terminals is the web terminal's relay (per-workspace-claude design,
 	// stage 1): *Sign in* runs plain `claude` in the login container on
 	// the shared volume. Its Launchers are a test's seam, set between New
@@ -147,9 +144,6 @@ type Server struct {
 	// Serve starts the watch: a test stops it to see the check route refuse
 	// what nothing would answer.
 	identityWork atomic.Pointer[life.Group]
-	// loginWork is the login handshake's group in Serve's work, stored
-	// likewise: a test stops it to see the begin route refuse.
-	loginWork atomic.Pointer[life.Group]
 	// terminalWork is the web terminal's group in Serve's work, stored for
 	// a test's look at it.
 	terminalWork atomic.Pointer[life.Group]
@@ -211,7 +205,7 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 	s.Workspaces = &workspace.Store{DB: db.DB, Events: s.Events, Env: env, Root: cfg.WorkspaceRoot, Cap: cfg.ContainerCap}
 	// Drydock's own uid owns the shared credential volume (§7.1): the dev
 	// container CLI, run as Drydock, gives every workspace's remote user
-	// this uid, and the login handshake writes the credential as it.
+	// this uid, and *Sign in*'s container writes the credential as it.
 	// The docker guard is this binary, run as "docker" from each
 	// workspace's guard directory (design §6, "The docker guard"). A path
 	// that cannot be found leaves Binary empty, and every devcontainer
@@ -386,7 +380,7 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 	// The Claude image is built on first need — the first check that finds
 	// a credential file — and reused; the file itself is read with the
 	// cleanup helper's busybox, so blanked and absent never wait on it.
-	// One builder for the watch and the login, so a first build is never
+	// One builder for the watch and *Sign in*, so a first build is never
 	// run twice at once.
 	claudeImage := &claudeimage.Builder{Run: subproc.Exec{}, Base: cfg.ClaudeBaseImage, Version: classify.ClaudeCodeVersion}
 	s.Identity = &identity.Watch{DB: db.DB, Events: s.Events, Clock: env.Clock,
@@ -424,15 +418,7 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 			fmt.Fprintf(os.Stderr, "drydock: resuming session servers after a sign-in: %v\n", err)
 		}
 	}
-	// The login handshake (§7.2) runs as Drydock's own uid: the dev
-	// container CLI gives every workspace's remote user this uid, so the
-	// credential the login writes is theirs to read.
-	s.Login = &login.Manager{Events: s.Events, Clock: env.Clock, Identity: s.Identity,
-		Launcher: login.DockerLauncher{Run: subproc.Exec{}, Volumes: containers, Image: claudeImage,
-			Volume: cfg.ClaudeVolume, LabelPrefix: cfg.LabelPrefix,
-			UID: os.Getuid(), GID: os.Getgid(), Clock: env.Clock},
-		Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
-	for name, h := range (api.ClaudeRoutes{Watch: s.Identity, Login: s.Login}).Handlers() {
+	for name, h := range (api.ClaudeRoutes{Watch: s.Identity}).Handlers() {
 		handlers[name] = h
 	}
 	// The web terminal (per-workspace-claude design, *Stage 1, as decided*):
@@ -665,12 +651,9 @@ func apiSocketHandler(gate api.Gate, apiMux *http.ServeMux, ui http.Handler) htt
 //   - the identity watch's check, which ends with it too but then removes a
 //     cut-off read's helper container under its own 30-second bound;
 //
-//   - a login in progress, which kills its process, removes its container and
-//     announces its end in about 30 s at worst: one 5 s kill (or an abandoned
-//     launch's docker command winding down within subproc's 5 s WaitDelay),
-//     the 15 s removal plus that WaitDelay for a docker command it cut off,
-//     and the 5 s announcement — counted beside login's killWait,
-//     removeTimeout and emitTimeout.
+//   - a web terminal open, which kills its process, removes its container and
+//     announces its end within terminal.EndBound (30 s at worst), which
+//     terminalFits below holds inside this wait.
 //
 //   - each session supervisor's loop, which closes its terminal at once and
 //     signals no server — its own `devcontainer exec` is SIGTERMed and given
@@ -797,7 +780,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	// life.Group: shutdown stops it and waits for it before the database
 	// closes. Today that is the provisioner's jobs, the session
 	// supervisors, the catalog, port discovery, the identity watch and the
-	// login handshake;
+	// web terminals;
 	// the rest still end on ctx.
 	work := life.NewGroup(ctx)
 	defer work.Stop()
@@ -880,21 +863,12 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 	}
 	// The expiry watch (§7.3): a check at once and every six hours, and
-	// whatever POST /api/auth/claude/check and the login handshake ask for:
+	// whatever POST /api/auth/claude/check and a sign-in's end ask for:
 	// one worker, in work.
 	identityWork := work.Child("identity")
 	s.identityWork.Store(identityWork)
 	if err := s.Identity.Start(identityWork); err != nil {
 		fmt.Fprintf(os.Stderr, "drydock: identity: %v\n", err)
-	}
-	// The login handshake (§7.2): each login, and everything it starts, in
-	// work. A login container an earlier process left — killed mid-login,
-	// or a crash — goes at the next login's start, and in boot's helper
-	// sweep above, which spares a login this process has begun.
-	loginWork := work.Child("login")
-	s.loginWork.Store(loginWork)
-	if err := s.Login.Start(loginWork); err != nil {
-		fmt.Fprintf(os.Stderr, "drydock: login: %v\n", err)
 	}
 	// The web terminal: each relay and its helpers in work, so shutdown
 	// ends every one (kill, remove, terminal.ended) before the database
@@ -941,12 +915,11 @@ func (s *Server) Serve(ctx context.Context) error {
 	// was on, saying Drydock shut down, and writes its workspace.job end
 	// (one that outlasts the wait is left mid-provision for boot
 	// reconciliation to mark failed); the catalog's refreshes; the identity
-	// watch's checks, periodic or asked for; and a login in progress, which
-	// ends failed, saying Drydock shut down, once its process is killed and
-	// its container removed. Nothing asked of them from here on starts — a
-	// route asking for a job answers 503 — and a login's last act, asking
-	// the watch for a check, is refused at once, since the watch is
-	// stopping too. The session supervisors detach: every terminal closes
+	// watch's checks, periodic or asked for; and every web terminal, which
+	// ends saying Drydock shut down once its process is killed and its
+	// container removed. Nothing asked of them from here on starts — a
+	// route asking for a job answers 503 — and a sign-in that ends at
+	// shutdown asks the watch for no check. The session supervisors detach: every terminal closes
 	// and no server is signalled, so the servers keep serving for the next
 	// process to adopt.
 	work.Stop()

@@ -24,7 +24,7 @@ function view(state: IdentityView['state'], over: Partial<IdentityView> = {}): I
   }
 }
 
-const body = (v: IdentityView): ClaudeIdentityBody => ({ identity: v, login: null })
+const body = (v: IdentityView): ClaudeIdentityBody => ({ identity: v })
 
 function ev(id: number, kind: string, data: Record<string, unknown>, message = kind): StreamEvent {
   return { id, kind, message, level: 'info', at: at(id), data }

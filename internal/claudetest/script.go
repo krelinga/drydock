@@ -146,8 +146,7 @@ const (
 	// rejects everything — the invalid-code mode.
 	LoginAnswer LoginMode = "answer"
 	// LoginTimeout: the prompt, then silence whatever is submitted. The
-	// verdict is the caller's clock, never a byte in the stream
-	// (classify.LoginTimedOut).
+	// verdict is the caller's clock, never a byte in the stream.
 	LoginTimeout LoginMode = "timeout"
 )
 

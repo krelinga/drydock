@@ -123,6 +123,9 @@ func StartProc(r subproc.PTYRunner, c subproc.Cmd, cols, rows int) (*Proc, error
 	return p, nil
 }
 
+// Pid is the local process's id.
+func (p *Proc) Pid() int { return p.proc.Pid() }
+
 // Exited is closed when the local process has exited.
 func (p *Proc) Exited() <-chan struct{} { return p.exited }
 
@@ -202,8 +205,10 @@ const (
 	maxInput = MaxInput
 	// killWait is how long a killed process is given to be reaped.
 	killWait = 5 * time.Second
-	// removeTimeout bounds the Launcher's Remove, owed after a shutdown.
-	removeTimeout = 15 * time.Second
+	// RemoveTimeout bounds the Launcher's Remove, owed after a shutdown. A
+	// Launcher's own wait inside Remove must fit it (internal/login's
+	// settleFitsTheRelay).
+	RemoveTimeout = 15 * time.Second
 	// emitTimeout bounds writing one event, owed after a shutdown.
 	emitTimeout = 5 * time.Second
 	// ownerAliveTimeout bounds one OwnerAlive; one that runs out is no
@@ -218,7 +223,7 @@ const (
 // down (subproc's WaitDelay); then the Launcher's Remove, plus a WaitDelay
 // for a docker command still running when its bound fires; then the
 // announcement. OnEnd's own work is the callee's to bound.
-const EndBound = max(killWait, subproc.DefaultWaitDelay) + removeTimeout + subproc.DefaultWaitDelay + emitTimeout
+const EndBound = max(killWait, subproc.DefaultWaitDelay) + RemoveTimeout + subproc.DefaultWaitDelay + emitTimeout
 
 // Keys are the named keys Input accepts: the key row of Spike 11's page.
 // The four arrows are their final byte; Input prefixes ESC [ or, in the
@@ -999,7 +1004,7 @@ func (t *relay) finish(ctx context.Context, p *Proc, why Reason, killed bool) {
 	if wd != nil {
 		<-wd
 	}
-	rctx, cancel := sys.Cleanup(ctx, m.Clock, removeTimeout)
+	rctx, cancel := sys.Cleanup(ctx, m.Clock, RemoveTimeout)
 	if err := t.launcher.Remove(rctx, t.view.ID, killed); err != nil {
 		m.logf("drydock: terminal %s: removing what it started: %v", t.view.ID, err)
 	}

@@ -84,9 +84,6 @@ const SENTENCES: Record<string, string> = {
     'This port is listening on loopback only, which nothing outside the container can reach. Start the dev server with --host 0.0.0.0, then try again.',
   // Design §7.2's refusals. None can say anything about the code itself:
   // the code goes up and nothing about it comes back (frontend §2.5).
-  login_code_invalid: 'That looks like only part of the code. Copy the whole code Claude shows, both sides of the #.',
-  login_not_awaiting_code: 'The login is not waiting for a code right now.',
-  login_ended: 'That login has ended. Start a new one.',
   // 503: Drydock is shutting down, or could not read its credential store
   // just now (a busy database). Neither is "signed out"; both pass.
   unavailable: 'Drydock is busy or shutting down. Try again in a moment.',

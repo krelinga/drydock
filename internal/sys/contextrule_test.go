@@ -58,7 +58,6 @@ var exemptDirs = []string{
 	"internal/sys/",
 	"internal/claudetest/", // fakeclaude, beneath it, included
 	"internal/github/githubtest/",
-	"internal/login/logintest/",
 }
 
 // exempt reports whether a module-relative, slash-separated path is outside
@@ -104,10 +103,8 @@ var allowed = []allowance{
 		"R1 debt: that graceful-shutdown bound's 10 s, on the wall clock"},
 
 	// Processes whose lifetime is not a context's.
-	{use{"internal/login/login.go", "StartProc", "context.Background"}, 0,
-		"a login process is ended by its session (kill, then the container's removal), never by a context SIGTERMing it; the session runs in the login's life.Group, so shutdown still ends it"},
 	{use{"internal/terminal/relay.go", "StartProc", "context.Background"}, 0,
-		"as login.StartProc: a process whose lifetime is not a context's. A terminal's program is ended by its relay (kill, then the Launcher's Remove), never by a context SIGTERMing it; the relay runs in the terminal manager's life.Group, so shutdown still ends it"},
+		"a process whose lifetime is not a context's. A terminal's program is ended by its relay (kill, then the Launcher's Remove), never by a context SIGTERMing it; the relay runs in the terminal manager's life.Group, so shutdown still ends it"},
 	{use{"internal/supervisor/run.go", "sup.runOnce", "context.Background"}, 0,
 		"the session server's `devcontainer exec`: ended by the run that started it (its deferred cancel, after the process has exited or been let go), never by a context — shutdown must leave the server running, and a stop signals it in the container"},
 
@@ -506,16 +503,15 @@ func J[ctx any](x ctx) { tm.Sleep(1) }
 	}
 
 	for rel, want := range map[string]bool{
-		"cmd/drydock/main.go":                  true,
-		"internal/sys/sys.go":                  true,
-		"internal/dockerguard/logprobe.go":     false,
-		"internal/claudetest/fakeclaude/x.go":  true,
-		"internal/github/githubtest/fake.go":   true,
-		"internal/login/logintest/launcher.go": true,
-		"internal/login/login.go":              false,
-		"internal/systest.go":                  false,
-		"internal/latest/x.go":                 false,
-		"internal/login/contest/x.go":          false,
+		"cmd/drydock/main.go":                 true,
+		"internal/sys/sys.go":                 true,
+		"internal/dockerguard/logprobe.go":    false,
+		"internal/claudetest/fakeclaude/x.go": true,
+		"internal/github/githubtest/fake.go":  true,
+		"internal/terminal/relay.go":          false,
+		"internal/systest.go":                 false,
+		"internal/latest/x.go":                false,
+		"internal/login/contest/x.go":         false,
 	} {
 		if exempt(rel) != want {
 			t.Errorf("exempt(%q) = %v; want %v", rel, !want, want)
