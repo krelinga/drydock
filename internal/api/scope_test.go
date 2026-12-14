@@ -74,7 +74,7 @@ func TestEveryAPIRouteDeclaresAScope(t *testing.T) {
 // self belongs to the token's own revocation alone.
 func TestNeverGrantableRoutesAreSession(t *testing.T) {
 	sessionOnly := func(rt Route) bool {
-		for _, p := range []string{"secrets.", "tokens.", "auth.session.", "auth.sessions."} {
+		for _, p := range []string{"secrets.", "tokens.", "auth.session.", "auth.sessions.", "terminals."} {
 			if strings.HasPrefix(rt.Name, p) {
 				return true
 			}
@@ -95,7 +95,8 @@ func TestNeverGrantableRoutesAreSession(t *testing.T) {
 	}
 	// Controls: the list is the one §4.1 names, not an empty match.
 	for _, want := range []string{"secrets.list", "secrets.put", "tokens.create", "tokens.list", "tokens.revoke",
-		"auth.session.read", "auth.session.delete", "auth.sessions.delete", "preview.authorize"} {
+		"auth.session.read", "auth.session.delete", "auth.sessions.delete", "preview.authorize",
+		"terminals.open", "terminals.screen", "terminals.input", "terminals.resize", "terminals.close"} {
 		if !slices.Contains(session, want) {
 			t.Errorf("control: %s is not among the session-only routes found (%v)", want, session)
 		}

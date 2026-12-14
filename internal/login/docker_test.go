@@ -81,6 +81,38 @@ func TestRunArgs(t *testing.T) {
 	}
 }
 
+// TestSignInArgs: the sign-in terminal's container is the login's in every
+// respect but what it runs and where: plain `claude`, in an empty tmpfs of
+// its own, so a trust answered at its first run records that folder alone.
+// The control is the login's own argv, which differs from it only there.
+func TestSignInArgs(t *testing.T) {
+	loginArgs, err := launcher().RunArgs(testImage, loginID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, err := launcher().SignInArgs(testImage, loginID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args[len(args)-1] != testImage || strings.Join(args[len(args)-3:], " ") != "--entrypoint claude "+testImage {
+		t.Errorf("not plain claude: %q", args[len(args)-4:])
+	}
+	if got := flagValues(args, "--workdir"); len(got) != 1 || got[0] != login.SignInDir {
+		t.Errorf("workdir %q", got)
+	}
+	if got := flagValues(args, "--tmpfs"); len(got) != 2 || !strings.HasPrefix(got[1], login.SignInDir+":") {
+		t.Errorf("tmpfs %q; want /tmp and the sign-in folder", got)
+	}
+	extra := []string{"--tmpfs", login.SignInDir + ":rw,nosuid,nodev,size=1m,mode=0700,uid=1000,gid=1000", "--workdir", login.SignInDir}
+	want := append(append(append([]string(nil), loginArgs[:len(loginArgs)-6]...), extra...), "--entrypoint", "claude", testImage)
+	if !slices.Equal(args, want) {
+		t.Errorf("the sign-in argv is not the login's plus its folder:\n got %q\nwant %q", args, want)
+	}
+	if !slices.Contains(loginArgs, "auth") || slices.Contains(args, "auth") || slices.Contains(args, "--claudeai") {
+		t.Errorf("control: the login runs auth login, the sign-in does not: %q / %q", loginArgs, args)
+	}
+}
+
 func TestRunArgsRefuses(t *testing.T) {
 	for name, mut := range map[string]func(*login.DockerLauncher, *string, *string){
 		"root":          func(d *login.DockerLauncher, _, _ *string) { d.UID = 0 },
