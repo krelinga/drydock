@@ -306,6 +306,15 @@ controlled() {
 # milliseconds), NOW the moment of the request (seconds).
 refresh_verdict() {
   local b=$1 a=$2 now=$3 ans=$4
+  # The test means something only if the starting expiry was verifiably past.
+  case $b in ''|0|*[!0123456789]*)
+    echo "inconclusive: the expiry could not be read before the request, so no refresh was forced; answered: $ans"
+    return ;;
+  esac
+  if [ $((b / 1000)) -ge "$now" ]; then
+    echo "inconclusive: setting the expiry into the past failed (it was still in the future), so no refresh was forced; answered: $ans"
+    return
+  fi
   case $a in ''|0|*[!0123456789]*)
     echo "REFRESH FAILED: no expiresAt afterwards (blanked or gone); answered: $ans"
     return ;;
@@ -319,6 +328,16 @@ refresh_verdict() {
   else
     echo "refreshed, but did NOT answer"
   fi
+}
+
+# teleport_fetched GOT SHOWN: y when a --teleport probe fetched the session
+# (its debug log's "Fetched N events" with N > 0, or its own-copy line on
+# screen, in any case), n otherwise.
+teleport_fetched() {
+  case $(printf '%s %s' "$1" "$2" | tr '[:upper:]' '[:lower:]') in
+    *'fetched '[1-9]*|*'own copy'*) echo y ;;
+    *) echo n ;;
+  esac
 }
 
 # scrub: stdin with e-mail addresses, and each line of $S11_SCRUB (the

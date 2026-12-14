@@ -320,6 +320,15 @@ func TestParsers(t *testing.T) {
 		{`refresh_verdict 1000 '' 1797200000 n`, "REFRESH FAILED: no expiresAt afterwards (blanked or gone); answered: n"},
 		{`refresh_verdict 1000 2000 1797200000 n`, "REFRESH FAILED: expiresAt moved but is still past; answered: n"},
 		{`refresh_verdict 1000 1797300000000 1797200000 n`, "refreshed, but did NOT answer"},
+		// The set failed (the starting expiry still in the future, or unread): never "NO REFRESH".
+		{`refresh_verdict 1797300000000 1797300000000 1797200000 y`, "inconclusive: setting the expiry into the past failed (it was still in the future), so no refresh was forced; answered: y"},
+		{`refresh_verdict '' 1797300000000 1797200000 y`, "inconclusive: the expiry could not be read before the request, so no refresh was forced; answered: y"},
+		// A teleport fetched the session: any case, as the screen is gathered.
+		{`teleport_fetched 'Fetched 3 events' ''`, "y"},
+		{`teleport_fetched '' 'This terminal now has its own copy of the session'`, "y"},
+		{`teleport_fetched '' 'THIS TERMINAL NOW HAS ITS OWN COPY'`, "y"},
+		{`teleport_fetched 'Fetched 0 events' 'Error: session not found'`, "n"},
+		{`teleport_fetched '' ''`, "n"},
 		// Pane text is scrubbed of addresses and the account's own names.
 		{`printf 'Welcome back, me@example.com (Acme Org)\n' | S11_SCRUB=$'me@example.com\nAcme Org' scrub`, "Welcome back, <redacted> (<redacted>)"},
 		{`printf 'x a.b+c@d.co.uk y\n' | scrub`, "x <redacted> y"},

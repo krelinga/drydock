@@ -1175,10 +1175,7 @@ teleport_probe() {
   got=$(dx "$c" grep -aoE 'Fetched [0-9]+ events' "$log" 2> /dev/null | tail -n 1)
   shown=$(pane "$c" "probe-$3" | grep -iE 'own copy|not found|error|exit' | head -n 3 | joinl '|')
   tm "$c" kill-session -t "probe-$3" 2> /dev/null
-  case "$got $shown" in
-    *'Fetched '[1-9]*|*'own copy'*) echo "y ${got:-no Fetched line}; ${shown:-nothing shown}" ;;
-    *) echo "n ${got:-no Fetched line}; ${shown:-nothing shown}" ;;
-  esac
+  echo "$(teleport_fetched "$got" "$shown") ${got:-no Fetched line}; ${shown:-nothing shown}"
 }
 
 owner_cross() {
