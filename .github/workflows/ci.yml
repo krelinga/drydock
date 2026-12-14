@@ -243,3 +243,6 @@ jobs:
       # beside a baseline that has to come up. The harness above cannot
       # express a scenario that should fail; see the script's header.
       - run: feature/expect-fail/run.sh
+      # The install's downloads retry (#233): a curl that fails once is
+      # survived, one that always fails still fails the install.
+      - run: feature/retry-test/run.sh

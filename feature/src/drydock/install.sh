@@ -70,6 +70,22 @@ if command -v apk >/dev/null 2>&1; then need="$need libgcc libstdc++"; fi
 # shellcheck disable=SC2086 # word splitting is the point
 [ -z "$need" ] || install_packages $need
 
+# Every download goes through fetch: a transient failure (a dropped HTTP/2
+# stream, a 5xx, a reset) is retried rather than failing the image build, which
+# an operator reads as a fault in their dev container config. -f stays, so an
+# HTTP error is still an error once the retries are spent. --retry-all-errors
+# needs curl 7.71; an older curl keeps --retry alone (transient errors only).
+# The checksum checks after each download are unchanged.
+if curl --help all 2>/dev/null | grep -q -e --retry-all-errors; then
+	CURL_RETRY="--retry 3 --retry-all-errors --retry-delay 2"
+else
+	CURL_RETRY="--retry 3 --retry-delay 2"
+fi
+fetch() {
+	# shellcheck disable=SC2086 # word splitting is the point
+	curl -fsSL $CURL_RETRY "$@"
+}
+
 # gh, the real one the shim execs (design §11). Installed here rather than
 # through dependsOn on ghcr.io/devcontainers/features/github-cli: the dev
 # container CLI writes an injected Feature's dependencies into the
@@ -98,7 +114,7 @@ install_gh() {
 		# shellcheck disable=SC2086 # word splitting is the point
 		[ -z "$need" ] || install_packages $need
 		mkdir -p -m 755 /etc/apt/keyrings
-		curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+		fetch https://cli.github.com/packages/githubcli-archive-keyring.gpg \
 			-o /etc/apt/keyrings/githubcli-archive-keyring.gpg
 		chmod 0644 /etc/apt/keyrings/githubcli-archive-keyring.gpg
 		echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
@@ -109,7 +125,7 @@ install_gh() {
 		apk add --no-cache github-cli
 	elif command -v dnf >/dev/null 2>&1; then
 		command -v curl >/dev/null 2>&1 || dnf install -y curl
-		curl -fsSL https://cli.github.com/packages/rpm/gh-cli.repo -o /etc/yum.repos.d/gh-cli.repo
+		fetch https://cli.github.com/packages/rpm/gh-cli.repo -o /etc/yum.repos.d/gh-cli.repo
 		dnf install -y --repo gh-cli gh
 	else
 		echo "drydock feature: cannot install gh on this image: no apt-get, apk or dnf. gh is part of every Drydock workspace (design §11); use an image with one of them, or with gh already installed." >&2
@@ -163,7 +179,7 @@ install_claude() {
 	platform=linux-$arch
 	if ls /lib/libc.musl-*.so.1 >/dev/null 2>&1; then platform=$platform-musl; fi
 
-	manifest=$(curl -fsSL "$CLAUDE_DOWNLOADS/$v/manifest.json") || {
+	manifest=$(fetch "$CLAUDE_DOWNLOADS/$v/manifest.json") || {
 		echo "drydock feature: could not fetch Claude Code $v's release manifest; is $v a released version?" >&2
 		exit 1
 	}
@@ -184,7 +200,7 @@ install_claude() {
 
 	dest=$PREFIX/claude/$v
 	mkdir -p "$dest"
-	curl -fsSL -o "$dest/claude.download" "$CLAUDE_DOWNLOADS/$v/$platform/claude"
+	fetch -o "$dest/claude.download" "$CLAUDE_DOWNLOADS/$v/$platform/claude"
 	got=$(sha256sum "$dest/claude.download" | cut -d' ' -f1)
 	[ "$got" = "$sha" ] || {
 		rm -f "$dest/claude.download"

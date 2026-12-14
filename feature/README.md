@@ -12,6 +12,9 @@ is not republished.
   drops `containerEnv`'s `PATH`.
 - `gh` itself (GitHub's apt and dnf repositories, Alpine's `github-cli`; an image's own `gh` is
   kept; any other image fails the install).
+- Every download goes through `fetch` (`curl -fsSL --retry 3 --retry-all-errors --retry-delay 2`; an
+  older curl without `--retry-all-errors` keeps `--retry` alone), so one dropped connection does not
+  fail the build. `feature/retry-test/run.sh` pins it with a fake `curl`.
 - System git config (helper, bot identity, `core.hooksPath`) and a `pre-push` guard for the
   `drydock/` prefix that passes every other hook through to the repo's own.
 - `containerEnv` points `CLAUDE_ENV_FILE` at `etc/claude-env.sh`, a shipped file whose whole text
@@ -20,7 +23,7 @@ is not republished.
 **It must never declare `dependsOn`**: the CLI writes an injected Feature's dependencies into every
 repository's `devcontainer-lock.json` (design §6, §11).
 
-### The Claude half (Feature `1.0.1`, major `:1`)
+### The Claude half (Feature `1.0.2`, major `:1`)
 
 - Claude Code at exactly the `claudeCodeVersion` option (default `2.1.289`; Drydock passes
   `classify.ClaudeCodeVersion`), downloaded from `downloads.claude.ai/claude-code-releases` and
