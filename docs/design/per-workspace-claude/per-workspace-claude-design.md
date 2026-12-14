@@ -93,7 +93,7 @@ A **per-instance mode** (one switch) in which:
   | Exit | Meaning | What the wrapper does |
   |---|---|---|
   | `0` | a `/exit` | Ends the session (decision 4) |
-  | `69` | no broker | Ends the session with the prelude's message |
+  | `69` | no broker | Ends the session with the prelude's message. A `claude` that exits `69` for reasons of its own reads as a broker outage too |
   | anything else | a crash | Resumes after a backoff of 2 s, doubling to 60 s |
 
   **The crash budget counts consecutive crashes.** A run that lasts 10 minutes resets the count, and
@@ -114,6 +114,9 @@ A **per-instance mode** (one switch) in which:
   **stored** UUID, so it resumes. A resume after a stop reattached the same app session in Spike 10 #5
   (`--resume <id> --rc`) and Spike 06 #7 (`--continue`). It is a fifth button, for the owner to
   confirm.
+- **A workspace Start or rebuild does not resume the session.** The container comes up without one,
+  and the operator presses *Restart session* (to resume) or *New session*. That fits *never
+  auto-start*. It is for the owner to confirm, alongside the fifth button.
 - **The laptop** runs `tmux attach -t drydock` from VS Code's attached terminal. The card shows the
   command to copy.
 - **The card** shows:
@@ -197,7 +200,9 @@ no longer set.
   secret or removing a grant takes effect at the next Bash command. Under this mode the value stays in
   the session's environment, and in every command it spawns, until *Restart session*. Every grant
   change already rebuilds the broker's snapshot, so the card can say *Restart to apply secret
-  changes* whenever the snapshot is newer than the session's last fetch.
+  changes* whenever the snapshot is newer than the moment Drydock last started or restarted the
+  session. It deliberately does not compare with the session's last secrets fetch, which anything in
+  the container can trigger.
 - **What changes when this is built:** design §10.3's "the environment pulls", the Spike 03 rotation
   row, and CLAUDE.md's two `CLAUDE_ENV_FILE` invariants.
 - **What stays:** `drydock-secrets export` keeps its rule: silent on success, with `exit 69` printed on
