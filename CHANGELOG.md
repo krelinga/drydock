@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.1](https://github.com/krelinga/drydock/compare/v0.22.0...v0.22.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* retry the Feature install's downloads ([#234](https://github.com/krelinga/drydock/issues/234)) ([3cec63a](https://github.com/krelinga/drydock/commit/3cec63a902fe153ddb6e6eaef98812bcf7d2f55b))
+
 ## [0.22.0](https://github.com/krelinga/drydock/compare/v0.21.0...v0.22.0) (2026-12-14)
 
 
