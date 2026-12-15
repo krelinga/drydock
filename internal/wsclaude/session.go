@@ -182,9 +182,18 @@ func (s *Sessions) End(ctx context.Context, id string) error {
 
 // EndForStop is End for a stop, rebuild or delete: the same signal, never
 // failing the action (the container step ends what is left), and saying
-// what happened.
+// what happened. It records `none` whatever the signal did — the container
+// goes next, and the session with it — as a press does (settled, so an
+// observation begun before it never writes `running` back), never reading
+// the session again: a stopped workspace's card shows no live session and
+// no *Restart to apply secret changes*, and the next start's New is not
+// refused for a session that went with the container.
 func (s *Sessions) EndForStop(ctx context.Context, id string) string {
 	err := s.end(ctx, id)
+	none, clear := "none", ""
+	if werr := s.write(ctx, id, workspace.ClaudeUpdate{Session: &none, SessionDetail: &clear}); werr != nil && ctx.Err() == nil {
+		s.logf("drydock: workspace %s: recording the ended session: %v", id, werr)
+	}
 	switch {
 	case err == nil:
 		return "Ended the Claude Code session, SIGTERM first, so its app session is archived."
@@ -281,6 +290,12 @@ func (s *Sessions) settle(ctx context.Context, id string, u *workspace.ClaudeUpd
 	if obs, ok := s.observe(ctx, id); ok {
 		up.Session, up.Version, up.VersionFallback = obs.Session, obs.Version, obs.VersionFallback
 	}
+	return s.write(ctx, id, up)
+}
+
+// write records up, announced, as a press's settling: the counter moves, so
+// an observation begun before it drops what it read.
+func (s *Sessions) write(ctx context.Context, id string, up workspace.ClaudeUpdate) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.Workspaces.UpdateClaude(ctx, id, up, workspace.ClaudeWrite{Always: true})

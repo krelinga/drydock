@@ -240,6 +240,44 @@ func TestAnObservationNeverUndoesAPress(t *testing.T) {
 	})
 }
 
+// TestAStopRecordsTheSessionEnded: EndForStop writes `none` without reading
+// the session — so the stopped card shows no live session and no secrets
+// mark, and the next start's New is allowed — and an observation begun
+// before it never writes `running` back. The control is the state before
+// the stop, which refuses New beside the running session.
+func TestAStopRecordsTheSessionEnded(t *testing.T) {
+	f := newFixture(t)
+	id := f.workspace(t, 1, workspace.Running)
+	s, dir := newSessions(t, f)
+	ctx := context.Background()
+	f.ws.SetClaudeSignIn(ctx, id, "signed_in", f.clock.Now(), false)
+	os.WriteFile(filepath.Join(dir, "obs"), []byte("tmux=up\nstate=running\n"), 0o600)
+	if err := s.New(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Allowed(ctx, id, JobSessionNew); !errors.Is(err, ErrSessionRunning) {
+		t.Fatalf("control: New beside the running session: %v", err)
+	}
+	startSessions(t, s)
+	os.WriteFile(filepath.Join(dir, "hold"), nil, 0o600)
+	waitFor(t, "the interval to be armed", func() bool { return f.clock.WaitingFor(ObserveInterval) > 0 })
+	f.clock.Advance(ObserveInterval)
+	waitFor(t, "the round to read running", func() bool { _, err := os.Stat(filepath.Join(dir, "holding")); return err == nil })
+
+	s.EndForStop(ctx, id)
+	if v, _ := f.ws.View(ctx, id); deref(v.Claude.Session) != "none" {
+		t.Fatalf("after a stop the row says %q", deref(v.Claude.Session))
+	}
+	os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
+	waitFor(t, "the straddling round to end", func() bool { return f.clock.WaitingFor(ObserveInterval) > 0 })
+	if v, _ := f.ws.View(ctx, id); deref(v.Claude.Session) != "none" {
+		t.Fatalf("a round begun before the stop wrote %q back", deref(v.Claude.Session))
+	}
+	if err := s.Allowed(ctx, id, JobSessionNew); err != nil {
+		t.Errorf("New after the stop: %v", err)
+	}
+}
+
 // TestTheSessionNameIsTheCloneFolders: the name the wrapper passes to
 // `claude --remote-control` is the clone's folder name, which never starts
 // with `-` (so it cannot read as an option), whatever the repository is
