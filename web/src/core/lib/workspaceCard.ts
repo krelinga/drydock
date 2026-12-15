@@ -99,6 +99,7 @@ export const STEP_LABEL: Record<string, string> = {
 export const ACTION_STEP_LABEL: Record<string, string> = {
   session_server: 'stopping the session server', container: 'stopping the container',
   containers: 'removing the containers', broker_socket: 'closing GitHub access', files: 'removing the clone',
+  claude_volume: 'removing the Claude Code volume',
 }
 
 /** A sub-step's name for a heading: "Removing the clone". */

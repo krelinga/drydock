@@ -345,7 +345,10 @@ func (r *runState) resolveLockfile(w workspace.Workspace, configFile string) err
 // (container.EnsureClaudeVolume) — Claude Code's
 // refresh lock inside it needs mkdir to be atomic, which NFS and CIFS do not
 // give (Spike 00).
-func (r *runState) credentialVolume(ctx context.Context, _ workspace.Workspace) error {
+func (r *runState) credentialVolume(ctx context.Context, w workspace.Workspace) error {
+	if r.p.PerWorkspaceClaude {
+		return r.workspaceVolume(ctx, w)
+	}
 	name := r.p.ClaudeVolume
 	if name == "" {
 		return workspace.Public("No shared Claude credential volume is configured.",
@@ -370,6 +373,44 @@ func (r *runState) credentialVolume(ctx context.Context, _ workspace.Workspace) 
 		return workspace.Note(fmt.Sprintf("Created the shared Claude credential volume %s.", name))
 	}
 	return workspace.Note(fmt.Sprintf("The shared Claude credential volume %s is there.", name))
+}
+
+// workspaceVolume is step 4 in the per-workspace mode (per-workspace-claude
+// design, *Operations*): the workspace's own config volume,
+// <prefix>-claude-<id>, made if absent with the shared volume's rules — the
+// local driver, Drydock's uid as owner, a network filesystem refused, since
+// Claude Code's mkdir locks still run inside it — and labelled with the
+// workspace's id (container.EnsureWorkspaceClaudeVolume). A rebuild keeps it;
+// a delete removes it.
+func (r *runState) workspaceVolume(ctx context.Context, w workspace.Workspace) error {
+	name, created, err := r.p.Containers.EnsureWorkspaceClaudeVolume(ctx, w.ID)
+	switch {
+	case errors.Is(err, container.ErrForeignVolume):
+		return workspace.Public(fmt.Sprintf("A Docker volume named %s exists but was not made by this Drydock for this workspace, so it is not used as the workspace's Claude Code volume.", name), err)
+	case errors.Is(err, container.ErrVolumeOwner):
+		owner := "another uid"
+		var oe *container.VolumeOwnerError
+		if errors.As(err, &oe) {
+			owner = oe.OwnerName()
+		}
+		return workspace.Public(fmt.Sprintf("The workspace's Claude Code volume %s holds files that belong to %s, not to Drydock's uid, so the workspace could not read its own login. Drydock does not re-own a volume on its own.", name, owner), err)
+	case errors.Is(err, container.ErrVolumeNotLocal):
+		return workspace.Public(fmt.Sprintf("The workspace's Claude Code volume %s is not a plain local Docker volume. It must be: Claude Code's locks are not safe on a network filesystem.", name), err)
+	case err != nil:
+		return workspace.Public("Drydock could not create or check the workspace's Claude Code volume.", err)
+	case created:
+		return workspace.Note(fmt.Sprintf("Created the workspace's Claude Code volume %s.", name))
+	}
+	return workspace.Note(fmt.Sprintf("The workspace's Claude Code volume %s is there.", name))
+}
+
+// claudeVolume is the volume up mounts at the Feature's CLAUDE_CONFIG_DIR:
+// the shared one, or in the per-workspace mode the workspace's own.
+func (r *runState) claudeVolume(w workspace.Workspace) (string, error) {
+	if !r.p.PerWorkspaceClaude {
+		return r.p.ClaudeVolume, nil
+	}
+	return r.p.Containers.WorkspaceClaudeVolume(w.ID)
 }
 
 // errLegacyMount is the journal's half of LegacyMountSentence.
@@ -410,6 +451,10 @@ func (r *runState) up(ctx context.Context, w workspace.Workspace) error {
 			return workspace.Public(LegacyMountSentence, errLegacyMount)
 		}
 	}
+	volume, err := r.claudeVolume(w)
+	if err != nil {
+		return workspace.Public("Drydock could not name the workspace's Claude Code volume.", err)
+	}
 	before := snapshotLockfile(r.lockPath)
 	// A TMPDIR of the workspace's own, beside the clone: the CLI stages
 	// Features under $TMPDIR in a folder named by the millisecond, which
@@ -424,7 +469,7 @@ func (r *runState) up(ctx context.Context, w workspace.Workspace) error {
 		WorkspaceID: w.ID, RepositoryID: w.RepositoryID, FullName: fullName, Branch: w.Branch,
 		Folder:         w.HostPath,
 		BrokerDir:      r.p.Broker.SocketDir(w.ID),
-		ClaudeVolume:   r.p.ClaudeVolume,
+		ClaudeVolume:   volume,
 		Features:       map[string]map[string]any{r.p.Feature: r.p.FeatureOptions},
 		RemoteEnv:      r.remoteEnv(w, fullName),
 		OverrideConfig: r.override,

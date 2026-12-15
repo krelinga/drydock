@@ -36,6 +36,7 @@ const (
 	SubContainers    = "containers"     // delete: docker rm, every one with the label
 	SubBrokerSocket  = "broker_socket"  // close the socket: GitHub access ends here
 	SubFiles         = "files"          // delete: /srv/drydock/ws/<id>/
+	SubClaudeVolume  = "claude_volume"  // delete, per-workspace mode: the workspace's own config volume
 )
 
 var (
@@ -290,6 +291,16 @@ func (p *Provisioner) deleteJob(ctx context.Context, id string) error {
 		// The socket and its directory: the containers are gone, so no mount
 		// names the directory any more.
 		{SubBrokerSocket, func(context.Context) error { return p.removeSocket(id) }},
+	}
+	if p.PerWorkspaceClaude {
+		// The workspace's own config volume, its login and conversation
+		// history with it (per-workspace-claude design, decision 2): no
+		// container uses it any more. Never the shared volume. After the
+		// broker socket, so a volume that cannot go never holds GitHub
+		// access open.
+		steps = append(steps, subStep{SubClaudeVolume, func(ctx context.Context) error { return p.removeClaudeVolume(ctx, id) }})
+	}
+	steps = append(steps, []subStep{
 		{SubFiles, func(ctx context.Context) error {
 			helped, err := removeWorkspaceDir(ctx, p.Workspaces.Root, w, p.Containers.RemoveContents)
 			switch {
@@ -311,7 +322,7 @@ func (p *Provisioner) deleteJob(ctx context.Context, id string) error {
 			}
 			return nil
 		}},
-	}
+	}...)
 	if err := p.subSteps(ctx, ActDelete, id, steps); err != nil {
 		var pub workspace.PublicError
 		detail := "The delete stopped part-way; delete again to retry."
@@ -337,6 +348,26 @@ func (p *Provisioner) deleteJob(ctx context.Context, id string) error {
 		p.ForgetSupervisor(id)
 	}
 	return nil
+}
+
+// removeClaudeVolume is the delete's claude_volume sub-step in the
+// per-workspace mode: the workspace's own config volume, found by its name and
+// its <prefix>.claude-config=<id> label, and nothing else
+// (container.RemoveWorkspaceClaudeVolume). A volume of that name labelled
+// for anything else is kept, and the delete stops there, naming it.
+func (p *Provisioner) removeClaudeVolume(ctx context.Context, id string) error {
+	removed, err := p.Containers.RemoveWorkspaceClaudeVolume(ctx, id)
+	switch {
+	case errors.Is(err, container.ErrForeignVolume):
+		name, _ := p.Containers.WorkspaceClaudeVolume(id)
+		return workspace.Public(fmt.Sprintf("The Docker volume %s has this workspace's Claude Code volume's name but is not labelled as this workspace's, so Drydock left it alone. "+
+			"Check what made it (docker volume inspect %s: another Drydock's label prefix, or a hand); once you are sure it is not another Drydock's, remove it with docker volume rm %s, then delete the workspace again.", name, name, name), err)
+	case err != nil:
+		return workspace.Public("docker could not remove the workspace's Claude Code volume.", err)
+	case !removed:
+		return workspace.Note("No Claude Code volume to remove.")
+	}
+	return workspace.Note("Removed the workspace's Claude Code volume, with its login and conversation history.")
 }
 
 // removeBuiltImages removes the images `up` built for the workspace once its

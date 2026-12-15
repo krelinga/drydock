@@ -464,7 +464,7 @@ func TestAReadRemovesItsHelperHoweverItEnds(t *testing.T) {
 			if c.Args[1] == "ls" {
 				io.WriteString(c.Stdout, "drydock-claude-config\n")
 			} else {
-				io.WriteString(c.Stdout, `{"drydock.test.claude-config":"1"}`)
+				io.WriteString(c.Stdout, `{"drydock.test.claude-config":"true"}`)
 			}
 		case "run":
 			<-ctx.Done()
@@ -500,7 +500,7 @@ func TestAReadRemovesItsHelperHoweverItEnds(t *testing.T) {
 	// nothing to remove.
 	r := &scripted{answers: map[string]func(subproc.Cmd) subproc.Result{
 		"volume ls":      write("drydock-claude-config\n", 0),
-		"volume inspect": write(`{"drydock.test.claude-config":"1"}`, 0),
+		"volume inspect": write(`{"drydock.test.claude-config":"true"}`, 0),
 		"run sh":         write("{}", 0)}}
 	if _, err := newSource(r, nil).Credentials(context.Background()); err != nil {
 		t.Fatal(err)

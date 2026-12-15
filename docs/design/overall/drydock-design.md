@@ -151,11 +151,15 @@ Nineteen tables: the fifteen below, and `config_approval`, `forwarded_port`, `pr
 ```bash
 -- Exactly one row, written at first run. The workspace label prefix this
 -- database's containers carry; a later start with another one is refused
--- (§6, §13.5), since adoption and deletion are by label.
+-- (§6, §13.5), since adoption and deletion are by label. Its Claude Code
+-- mode likewise: recorded at first run, a boot under the other refused, and
+-- changed only by `drydock claude-mode` while no workspace exists
+-- (per-workspace-claude design, *Operations*).
 instance(
   id INTEGER PRIMARY KEY CHECK (id = 1),
   label_prefix TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  claude_mode TEXT NOT NULL DEFAULT 'shared'   -- shared | per-workspace
 )
 
 -- Exactly one row. Set by the `drydock passwd` CLI, never by an HTTP route.

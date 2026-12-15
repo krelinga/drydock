@@ -180,8 +180,10 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 		return nil, err
 	}
 	// Before anything can touch a container: whose containers these are is
-	// decided by the prefix the database was created with (§6).
-	if err := db.ClaimLabelPrefix(ctx, cfg.LabelPrefix, env.Clock.Now()); err != nil {
+	// decided by the prefix the database was created with (§6), and what
+	// they were built for by its Claude Code mode (per-workspace-claude
+	// design, *Operations*).
+	if err := db.ClaimInstance(ctx, cfg.LabelPrefix, string(cfg.ClaudeMode), env.Clock.Now()); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -244,7 +246,7 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 	s.Provisioner = &provision.Provisioner{Workspaces: s.Workspaces, Events: s.Events, Containers: containers,
 		Feature: cfg.Feature, FeatureOptions: feature, Timeout: cfg.ProvisionTimeout,
 		Disk: env.Disk, DiskLimitPercent: cfg.DiskLimitPercent,
-		ClaudeVolume: cfg.ClaudeVolume, ClaudeCodeVersion: classify.ClaudeCodeVersion,
+		ClaudeVolume: cfg.ClaudeVolume, PerWorkspaceClaude: cfg.ClaudeMode.PerWorkspace(), ClaudeCodeVersion: classify.ClaudeCodeVersion,
 		Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
 	// The session supervisor (§8): started at step 8, at boot for every
 	// running workspace, and from POST …/supervisor; stopped, SIGTERM first,

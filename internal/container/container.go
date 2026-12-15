@@ -156,7 +156,9 @@
 // image a container still uses.
 //
 // EnsureClaudeVolume (§6 step 4, and the login's first act, so the two never
-// disagree) makes the shared credential volume local and labelled, refuses a
+// disagree) makes the shared credential volume local and labelled
+// <prefix>.claude-config=true (exactly that value: a workspace's own volume
+// carries its id there, and is never taken for the shared one), refuses a
 // foreign or non-local one, and then runs the **owner helper**
 // (volumeowner.go: the pinned busybox as root with only CHOWN, FOWNER and
 // DAC_OVERRIDE, --network none, the volume alone, label
@@ -169,6 +171,13 @@
 // another uid owns is ErrVolumeOwner naming it. The CLI's --mount cannot say
 // volume-nocopy. feature/prepare-test-volumes.sh carries the same line for the
 // Feature's tests, compared by a Go test.
+//
+// In the per-workspace mode, EnsureWorkspaceClaudeVolume does the same for a
+// workspace's own volume, WorkspaceClaudeVolume (<prefix>-claude-<id>,
+// labelled <prefix>.claude-config=<id>), refusing one whose label names
+// another workspace or is the shared volume's; RemoveWorkspaceClaudeVolume,
+// the delete's, removes only that name carrying that label, and confirms by a
+// listing that it is gone. Nothing removes the shared volume.
 //
 // Address (address.go) is the preview proxy's resolution, per dial: docker ps
 // for exactly one *running* container with the workspace's label (none is

@@ -322,4 +322,13 @@ CREATE TABLE api_token (
   CHECK (scope_read + scope_lifecycle + scope_approve > 0)
 );
 `,
+
+	// 10 — the instance's Claude Code mode (per-workspace-claude design,
+	// *Operations*): recorded at first run, like the label prefix, and
+	// changed only by `drydock claude-mode` while no workspace exists. A
+	// database from before the mode existed ran the shared layout.
+	`
+ALTER TABLE instance ADD COLUMN claude_mode TEXT NOT NULL DEFAULT 'shared'
+  CHECK (claude_mode IN ('shared','per-workspace'));
+`,
 }

@@ -489,9 +489,13 @@ has a shell in every workspace through the app.
   Nothing reads the pane's text.
 - **The instance mode** is recorded at first run, like `LabelPrefix`, and a boot with a mismatched flag
   is refused. Switching either way is the same clean slate: every workspace is deleted, and a delete
-  removes its clone, so **push first**. The recorded mode is then changed on the host, as
-  `drydock passwd` changes the password, and the change is refused while any workspace exists. There
-  is no in-place switch in either direction.
+  removes its clone, so **push first**. The recorded mode is then changed on the host by `drydock
+  claude-mode`, a command like `drydock passwd` with one difference: it takes the instance lock, so it
+  is refused while Drydock runs (`passwd` deliberately works on a running server). A server keeps
+  the mode it booted in, in memory, so one still running after the change would go on creating
+  workspaces in the old mode, which no count of workspaces taken before the write can prevent. The
+  change is also refused while any workspace exists. There is no in-place switch in either
+  direction.
 - **Capacity.** There is nothing to count. The container cap stays Drydock's only knob.
 
 **Invariants and design text this mode changes**, all to be rewritten when it is built:
