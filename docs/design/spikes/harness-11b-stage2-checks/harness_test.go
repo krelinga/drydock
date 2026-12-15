@@ -312,7 +312,8 @@ func TestClaudeimageIsDrydocks(t *testing.T) {
 	if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	got := runSh(t, `ensure_ci && echo "$CI_IMAGE"`, "PATH="+filepath.Dir(stub)+":"+os.Getenv("PATH"))
+	// go's own stderr (a first run's "go: downloading …") goes elsewhere.
+	got := runSh(t, `ensure_ci 2> /dev/null && echo "$CI_IMAGE"`, "PATH="+filepath.Dir(stub)+":"+os.Getenv("PATH"))
 	if want := "dd-spike-11b-claudeimage:" + strings.TrimPrefix(tag, "drydock-claude:") + "\n"; got != want {
 		t.Fatalf("run.sh's claudeimage tag %q, want %q", got, want)
 	}
