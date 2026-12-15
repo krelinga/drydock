@@ -13,7 +13,7 @@ import { WORKSPACE_STEPS } from '../../web/src/core/types'
 import { capacity } from '../../web/src/core/lib/capacity'
 import { cardStatus, stepTitle } from '../../web/src/core/lib/workspaceCard'
 import { repoHeld, runSteps, vscodeSSHHost, workspaceForRepo, type Entities, type Workspace } from '../../web/src/core/reducer'
-import { atCap, pickText } from './hub'
+import { atCap, perWorkspaceCard, pickText } from './hub'
 
 export interface TreeNode {
   /** Stable across renders. */
@@ -33,12 +33,13 @@ const nameOf = (w: Workspace, e: Entities) =>
 
 const STEP_ICON: Record<string, string> = { started: 'loading~spin', done: 'pass', failed: 'error', needs_approval: 'shield' }
 
-export function workspaceNodes(e: Entities): TreeNode[] {
+/** `perWorkspace` is the instance's Claude Code mode (`Live.perWorkspace`). */
+export function workspaceNodes(e: Entities, perWorkspace = false): TreeNode[] {
   return Object.values(e.workspaces)
     .filter((w) => w.state !== null && e.gone[w.id] === undefined)
     .sort((a, b) => Number(b.state === 'running') - Number(a.state === 'running') || nameOf(a, e).localeCompare(nameOf(b, e)))
     .map((w) => {
-      const s = cardStatus(w)
+      const s = cardStatus(w, null, perWorkspaceCard(w, perWorkspace))
       const running = w.state === 'running'
       const host = vscodeSSHHost(w.vscode?.url ?? null)
       const steps = runSteps(w)

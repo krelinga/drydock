@@ -21,7 +21,7 @@ import * as api from '../api/client'
 import type { StreamEvent, WorkspaceDetail, WorkspaceList } from '../core/types'
 import type { Entities } from '../core/reducer'
 import {
-  OVER, cloneOverIn, overIn, settlesApprove, settlesBy, settlesClaudeCheck, settlesClone, settlesDecline, settlesDelete,
+  OVER, claudeCheckOverIn, cloneOverIn, overIn, settlesApprove, settlesBy, settlesClaudeCheck, settlesClone, settlesDecline, settlesDelete,
   settlesJobOr, settlesRebuild, settlesSession, settlesStart, settlesStop, type JobKind,
 } from '../core/settle'
 import { useStreamStore } from './stream'
@@ -193,14 +193,21 @@ export const useWorkspacesStore = defineStore('workspaces', {
         `/api/workspaces/${encodeURIComponent(id)}/session/restart`)
     },
 
-    /** POST /api/workspaces/:id/claude/check: *Check now*, settled by its verdict or claude_checked. */
+    /**
+     * POST /api/workspaces/:id/claude/check: *Check now*, settled by its
+     * verdict or claude_checked, or by a snapshot showing the check over
+     * (`claudeCheckOverIn`) when that event fell in a resync gap or a
+     * restart left the check unanswered.
+     */
     async checkClaude(id: string): Promise<void> {
       const stream = useStreamStore()
       const key = claudeCheckKey(id)
       if (key in stream.inFlight) return
-      stream.begin(key, settlesClaudeCheck(id, stream.lastEventId))
+      const before = stream.entities.workspaces[id]?.claude?.signinCheckedAt ?? null
+      stream.begin(key, settlesClaudeCheck(id, stream.lastEventId), claudeCheckOverIn(id, before))
       try {
         await api.send('POST', `/api/workspaces/${encodeURIComponent(id)}/claude/check`)
+        stream.accepted(key)
       } catch (e) {
         stream.end(key)
         throw e

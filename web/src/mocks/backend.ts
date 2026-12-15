@@ -773,11 +773,13 @@ export interface MockTerminal {
   cols: number
   rows: number
   lines: string[]
+  /** The per-workspace mode's: the workspace whose sign-in this is. */
+  workspace_id?: string
 }
 
 function terminalView(t: MockTerminal, ended?: { reason: string; exit: number | null; message: string }) {
   return {
-    terminal_id: t.id, kind: 'signin', workspace_id: null,
+    terminal_id: t.id, kind: 'signin', workspace_id: t.workspace_id ?? null,
     state: ended ? 'ended' : 'running', started_at: t.started_at,
     ended_at: ended ? new Date().toISOString() : null,
     reason: ended?.reason ?? null, exit_code: ended?.exit ?? null,
@@ -798,9 +800,10 @@ function terminalFrame(t: MockTerminal) {
 }
 
 /** Opens the mock's sign-in terminal, as POST /api/terminals does. */
-export function openMockTerminal(b: MockBackend, mine = true): MockTerminal {
+export function openMockTerminal(b: MockBackend, mine = true, workspaceId?: string): MockTerminal {
   const t: MockTerminal = {
     id: Math.random().toString(16).slice(2, 14).padEnd(12, '0') + '000000000000', mine,
+    ...(workspaceId !== undefined ? { workspace_id: workspaceId } : {}),
     started_at: new Date().toISOString(), cols: 80, rows: 24,
     lines: ['[mock] Choose the text style, then press Enter', '❯ 1. Dark mode', '  2. Light mode'],
   }
@@ -819,6 +822,9 @@ export function endMockTerminal(b: MockBackend, reason: string, exit: number | n
   for (const f of b.terminalStreams) f({ terminal: view, screen: null })
   b.terminalStreams.clear()
   emit(b, 'terminal.ended', { message, data: { terminal: view } })
+  // A workspace's sign-in is checked by that workspace's own check: the
+  // spec plays its events.
+  if (t.workspace_id !== undefined) return
   const running = b.identityCheck !== null
   startIdentityCheck(b, true)
   if (!running && b.identityCheckMode === 'auto') scheduleIdentityCheck(b)

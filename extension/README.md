@@ -60,7 +60,10 @@ action is Connect (`drydock.connectWhenReady` connects without asking). Connect 
 rewrites only the scheme of the server's own link, checks Remote - SSH and Dev Containers, and
 hands VS Code `vscode.openFolder` in a new window. The status bar (`src/status.ts`) is the running
 count, the stream's phase, and the one thing to act on: a token near expiry or a version mismatch.
-`test/fakeDrydock.ts` is a Drydock in memory for these flows' specs.
+`test/fakeDrydock.ts` is a Drydock in memory for these flows' specs. The hub, the tree and a
+follow word a card as the web UI does in either Claude Code mode: per-workspace when `GET
+/api/meta`'s `claude_mode` says so (`Live.perWorkspace`) or the workspace's view carries its
+`claude` (`perWorkspaceCard`), so a running workspace there never reads *Container up, no session*.
 
 (5) Host-access approvals (`src/review.ts`): *Review Host Access…* opens a read-only
 `drydock-approval:/<id>` document with exactly the web card's content (core's `lib/approval.ts`);

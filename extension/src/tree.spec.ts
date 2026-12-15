@@ -29,6 +29,17 @@ describe('the tree views', () => {
     expect(nodes[0]!.tooltip).toContain('Connects over SSH to devbox')
   })
 
+  it("in the per-workspace mode a running workspace reads as running, not as one with no session server", async () => {
+    const w = flowWorld()
+    w.server.claudeMode = 'per-workspace'
+    w.server.workspaces[0] = { ...w.server.workspaces[0]!, supervisor: null } as WorkspaceView
+    const release = await w.live.hold()
+    // The shared mode's card for the same entity is the control.
+    expect(workspaceNodes(w.live.entities)[0]!.description).toBe('Container up, no session')
+    expect(workspaceNodes(w.live.entities, w.live.perWorkspace)[0]!.description).toBe('Running')
+    release()
+  })
+
   it("a workspace's children are its steps, in order, as the timeline", async () => {
     const w = flowWorld()
     const release = await w.live.hold()

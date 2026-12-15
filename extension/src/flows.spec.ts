@@ -87,6 +87,49 @@ describe('the hub', () => {
   })
 })
 
+describe("the per-workspace mode's cards", () => {
+  // In the per-workspace mode no workspace has a session server, so every
+  // running one's view carries `supervisor: null`: read as a shared-mode card,
+  // it says "Container up, no session" whatever its own session is doing.
+  /** A world whose running workspace's view says what this server's does: no session server. */
+  const noServer = (w: FlowWorld) => {
+    w.server.workspaces[0] = { ...w.server.workspaces[0]!, supervisor: null } as WorkspaceView
+    return w
+  }
+
+  it('a running workspace reads as running, not as one with no session server; the shared mode is unchanged', async () => {
+    const shared = noServer(flowWorld())
+    shared.prompter.pickAnswers = [undefined]
+    await go(shared)
+    expect(shared.live.perWorkspace).toBe(false)
+    expect(shared.prompter.picks[0]!.items[0]!.description).toBe('Container up, no session')
+
+    const w = noServer(flowWorld())
+    w.server.claudeMode = 'per-workspace'
+    w.prompter.pickAnswers = [undefined]
+    await go(w)
+    expect(w.live.perWorkspace).toBe(true)
+    expect(w.prompter.picks[0]!.items[0]).toMatchObject({ label: '$(vm-running) krelinga/drydock', description: 'Running' })
+  })
+
+  it("a workspace whose view carries its claude is the per-workspace mode's even when the meta does not say", async () => {
+    const w = noServer(flowWorld())
+    w.server.workspaces[0] = { ...w.server.workspaces[0]!, claude: {
+      signin: 'signed_in', signin_checked_at: null, session: null, session_started_at: null, session_detail: null,
+      version: null, version_fallback: false, secrets_changed: false,
+    } } as WorkspaceView
+    const release = await opened(w)
+    expect(w.live.perWorkspace).toBe(false)
+    expect(hubItems(w.live.entities)[0]!.description).toBe('Running')
+    release()
+    // The control: the same workspace without its claude is the shared mode's.
+    const shared = noServer(flowWorld())
+    const r2 = await opened(shared)
+    expect(hubItems(shared.live.entities)[0]!.description).toBe('Container up, no session')
+    r2()
+  })
+})
+
 describe('clone and follow', () => {
   function cloning(w: FlowWorld) {
     // After the create's own event, the steps and the move to running.

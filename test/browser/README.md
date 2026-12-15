@@ -41,7 +41,10 @@ switched back after. A running workspace is seeded with each Claude state in tur
 px: Sign in while signed out, no fleet banner and Settings' per-workspace note; a running session's
 presses, version and attach line, with a secret written after its start marking *Restart to apply
 secret changes* from the stream alone; *New session* settling on its job with the card saying why
-the stand-in's start failed; a parked session's sentence.
+the stand-in's start failed; a parked session's sentence. Each switch goes through
+`withDrydockStopped`, which starts Drydock again even when the switch is refused, so a refusal fails
+this file and not every spec after it; the last spec makes `drydock claude-mode` refuse for real (a
+workspace row exists) and reads the card from the Drydock that came back.
 
 A spec that only needs a document on a preview origin loads `PREVIEW_PAGE` (`/.drydock/denied`),
 since a preview root starts the handshake.

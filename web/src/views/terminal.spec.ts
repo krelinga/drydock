@@ -6,8 +6,10 @@
 import { describe, expect, it } from 'vitest'
 import { nextTick } from 'vue'
 import {
-  dropMockTerminalStreams, endMockTerminal, failMockTerminal, finishIdentityCheck, identityView, openMockTerminal,
+  dropMockTerminalStreams, emit, endMockTerminal, failMockTerminal, finishIdentityCheck, identityView, openMockTerminal,
+  WS_FAILED, WS_RUNNING,
 } from '../mocks/backend'
+import { useStreamStore } from '../stores/stream'
 import { fit, KEY_ROW, safeHref, SseReader } from '../lib/terminal'
 import { freshBackend, mountApp, settle, useMockApi } from '../test/setup'
 import { FakeEventSource } from '../test/fakeEventSource'
@@ -169,6 +171,65 @@ describe('how a sign-in ends', () => {
     await until('the failure', () => wrapper.find('[data-test="signin-check-failed"]').exists())
     expect(wrapper.find(S6).exists()).toBe(false)
     expect(wrapper.find('[data-test="signin-ok"]').exists()).toBe(false)
+  })
+})
+
+// The per-workspace mode's sign-in: its verdict is the workspace's own check,
+// which may record none — the workspace stopped or paused meanwhile
+// (workspace.claude_checked), or it is no longer running — and then
+// "Checking the sign-in…" must end, saying why, rather than spin.
+describe("how a workspace's sign-in ends", () => {
+  const CHECKING = '[data-test="signin-checking"]'
+  const SKIPPED = '[data-test="signin-check-skipped"]'
+
+  async function exitedSignIn() {
+    const b = freshBackend({ signedIn: true })
+    const t = openMockTerminal(b, true, WS_RUNNING)
+    const { wrapper } = await mountApp(`/terminal/${t.id}`)
+    FakeEventSource.latest().open().pipe(b)
+    await until('the first frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
+    await until('the workspace', () => useStreamStore().entities.workspaces[WS_RUNNING]?.state === 'running')
+    endMockTerminal(b, 'exited', 0)
+    await until('checking', () => wrapper.find(CHECKING).exists())
+    expect(wrapper.find('[data-test="terminal-back"]').text()).toBe('Back to the workspace')
+    return { b, wrapper }
+  }
+
+  it("ends on the check's claude_checked, saying the server's sentence", async () => {
+    const { b, wrapper } = await exitedSignIn()
+    // Another workspace's says nothing about this one.
+    emit(b, 'workspace.claude_checked', { workspace_id: WS_FAILED, message: 'Drydock did not check Claude Code\'s sign-in: the workspace is not running.', data: { reason: 'not_running' } })
+    for (let i = 0; i < 5; i++) await settle()
+    expect(wrapper.find(CHECKING).exists()).toBe(true)
+    emit(b, 'workspace.claude_checked', {
+      workspace_id: WS_RUNNING, message: "Drydock did not check Claude Code's sign-in: the workspace's container is paused.", data: { reason: 'paused' },
+    })
+    await until('the sentence', () => wrapper.find(SKIPPED).exists())
+    expect(wrapper.find(SKIPPED).text()).toContain('container is paused')
+    expect(wrapper.find(CHECKING).exists()).toBe(false)
+    expect(wrapper.find('[data-test="signin-ok"]').exists()).toBe(false)
+  })
+
+  it('ends when the workspace stops, since no check of it will answer', async () => {
+    const { b, wrapper } = await exitedSignIn()
+    emit(b, 'workspace.state', { workspace_id: WS_RUNNING, message: 'Stopped.', data: { state: 'stopped', from: 'running' } })
+    await until('the sentence', () => wrapper.find(SKIPPED).exists())
+    expect(wrapper.find(SKIPPED).text()).toContain('no longer running')
+    expect(wrapper.find(CHECKING).exists()).toBe(false)
+  })
+
+  it('the control: a verdict recorded after the end says signed in', async () => {
+    const { b, wrapper } = await exitedSignIn()
+    emit(b, 'workspace.claude', {
+      workspace_id: WS_RUNNING, message: 'Claude Code is signed in.', data: {
+        claude: {
+          signin: 'signed_in', signin_checked_at: new Date(Date.now() + 1000).toISOString(), session: null, session_started_at: null,
+          session_detail: null, version: null, version_fallback: false, secrets_changed: false,
+        },
+      },
+    })
+    await until('the verdict', () => wrapper.find('[data-test="signin-ok"]').exists())
+    expect(wrapper.find(SKIPPED).exists()).toBe(false)
   })
 })
 

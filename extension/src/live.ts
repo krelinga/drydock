@@ -98,6 +98,11 @@ export class Live {
     return () => this.#listeners.delete(fn)
   }
 
+  /** Whether the instance runs Claude Code per workspace (GET /api/meta's `claude_mode`). */
+  get perWorkspace(): boolean {
+    return this.meta?.claude_mode === 'per-workspace'
+  }
+
   /** The skew between this extension and the server, or null before a handshake. */
   skew(): Skew | null {
     return this.meta === null ? null : skew(this.meta.api)
