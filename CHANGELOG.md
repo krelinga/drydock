@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.23.0](https://github.com/krelinga/drydock/compare/v0.22.1...v0.23.0) (2026-12-15)
+
+
+### Features
+
+* the Claude Code mode switch and per-workspace config volumes ([#246](https://github.com/krelinga/drydock/issues/246)) ([0d7414f](https://github.com/krelinga/drydock/commit/0d7414f5fbfccb0878e3aeacb3e7eace8c9ac0f5))
+* the Feature's per-workspace mode: the claude shim, drydock-session and tmux ([#248](https://github.com/krelinga/drydock/issues/248)) ([5c5524d](https://github.com/krelinga/drydock/commit/5c5524d25f89e70349682bfb8596090ead155901))
+* the installer's --claude-mode, and the per-workspace mode's runbook ([#255](https://github.com/krelinga/drydock/issues/255)) ([14a5100](https://github.com/krelinga/drydock/commit/14a51008c98c2c7e687bae30a490ef3ab2e6c42e))
+* the per-workspace mode's card, and the mode is no longer gated ([#253](https://github.com/krelinga/drydock/issues/253)) ([4df2ecb](https://github.com/krelinga/drydock/commit/4df2ecb91e2fc387b5a9cc9de062a326b5eac27a))
+* the per-workspace mode's delete logs out first ([#252](https://github.com/krelinga/drydock/issues/252)) ([d994ee2](https://github.com/krelinga/drydock/commit/d994ee2078c249b6f459b421f1e5ae75f0fd67cb))
+* the per-workspace mode's sign-in: its check, its terminal, and step 7's look at the Feature ([#249](https://github.com/krelinga/drydock/issues/249)) ([4b9f853](https://github.com/krelinga/drydock/commit/4b9f85362ba6986228206b61ee246520250033c6))
+* the per-workspace session: New, View, End and Restart, its observation, and Restart to apply secret changes ([#250](https://github.com/krelinga/drydock/issues/250)) ([ea85d14](https://github.com/krelinga/drydock/commit/ea85d149470fafffe51136c468d7ab1424deb6ec))
+
+
+### Bug Fixes
+
+* the per-workspace mode's card in the extension, Check now and the sign-in page settle, and the browser tier's mode switch ([#254](https://github.com/krelinga/drydock/issues/254)) ([31a8d21](https://github.com/krelinga/drydock/commit/31a8d21e452a67ae8f1cc8a135ca93bd031647dd))
+* the per-workspace session's observation never undoes a press, and its name and tmux answer are held ([#251](https://github.com/krelinga/drydock/issues/251)) ([656d386](https://github.com/krelinga/drydock/commit/656d3868b60e069b96dbdb441fb8e7d47a047606))
+
 ## [0.22.1](https://github.com/krelinga/drydock/compare/v0.22.0...v0.22.1) (2026-12-14)
 
 
