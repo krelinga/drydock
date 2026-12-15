@@ -10,6 +10,44 @@ import (
 // ErrNoSupervisor: no session supervisor is configured.
 var ErrNoSupervisor = errors.New("provision: no session supervisor is configured")
 
+// ErrNotRunning: a session press on a workspace that is not running.
+var ErrNotRunning = errors.New("provision: the workspace is not running")
+
+// SessionJob runs a per-workspace session press — New, End or Restart
+// session (per-workspace-claude design, stage 2) — as a job of kind, under
+// the same one-door ownership as every other change to a workspace, so a
+// press never races a stop, a rebuild or a delete, and ends, as every job
+// does, with its workspace.job event. Refused with workspace.ErrInProgress
+// while another job holds the workspace and ErrNotRunning unless it is
+// running.
+func (p *Provisioner) SessionJob(ctx context.Context, id, kind string, body func(ctx context.Context, id string) error) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	a, err := p.admit(kind + " " + id)
+	if err != nil {
+		return err
+	}
+	defer a.abandon()
+	w, err := p.Workspaces.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if p.active[id] != nil {
+		return workspace.ErrInProgress
+	}
+	if w.State != workspace.Running {
+		return ErrNotRunning
+	}
+	a.launch(id, kind, func(ctx context.Context) error {
+		if err := body(ctx, id); err != nil {
+			p.logf("drydock: workspace %s: %s: %v", id, kind, err)
+			return err
+		}
+		return nil
+	})
+	return nil
+}
+
 // RestartSupervisor is POST /api/workspaces/{id}/supervisor: start the
 // workspace's session server, or restart it (SIGTERM first), as a job under
 // the same one-per-workspace ownership as a stop or a rebuild — so a stop or

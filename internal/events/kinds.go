@@ -46,13 +46,16 @@ const (
 	// {repository_id, hash}. read.
 	KindConfigApproved Kind = "config.approved"
 	// internal/workspace: in the per-workspace mode, the workspace's own
-	// Claude Code state changed — a sign-in check's result. data: {claude:
-	// {signin, signin_checked_at}}. read.
+	// Claude Code state changed — a sign-in check's result, a session press,
+	// or an observation of the session that changed it. data: {claude:
+	// workspace.ClaudeView, source?} (source: "periodic" on what nobody
+	// asked for). read.
 	KindWorkspaceClaude Kind = "workspace.claude"
 	// internal/wsclaude: a sign-in check someone asked for recorded
-	// nothing — the container was paused, or the workspace stopped before
-	// the check could run — so the ask is settled without a verdict. No row
-	// changes. data: {reason: paused|not_running}. read.
+	// nothing — the container was paused, the workspace stopped before the
+	// check could run, or the database refused the write — so the ask is
+	// settled without a verdict. No row changes. data: {reason:
+	// paused|not_running|not_recorded}. read.
 	KindWorkspaceClaudeChecked Kind = "workspace.claude_checked"
 
 	// internal/supervisor: the session server's process state. data:

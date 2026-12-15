@@ -474,6 +474,33 @@ var Table = []Route{
 		Auth: AuthRequired, Mutating: true, Scope: auth.ScopeLifecycle,
 		Name: "workspaces.claude.check", Doc: "POST /api/workspaces/:id/claude/check",
 	},
+	// ---- the per-workspace mode's session (per-workspace-claude design) --
+	//
+	// One conversation per workspace in tmux, started, ended and restarted
+	// by these presses, each a provisioner job (202, settled by
+	// workspace.job; the session's state is workspace.claude). View session
+	// is the web terminal's `session` kind. 409 claude_shared in the shared
+	// mode.
+	{
+		Method: "POST", Pattern: "/api/workspaces/{id}/session", Mux: MuxAPI,
+		// New session: refused unless signed in (409 not_signed_in), and
+		// beside a live session (409 in_progress).
+		Auth: AuthRequired, Mutating: true, Scope: auth.ScopeLifecycle,
+		Name: "workspaces.session.new", Doc: "POST /api/workspaces/:id/session",
+	},
+	{
+		Method: "DELETE", Pattern: "/api/workspaces/{id}/session", Mux: MuxAPI,
+		// End session: SIGTERM to the wrapper, then the tmux session.
+		Auth: AuthRequired, Mutating: true, Scope: auth.ScopeLifecycle,
+		Name: "workspaces.session.end", Doc: "DELETE /api/workspaces/:id/session",
+	},
+	{
+		Method: "POST", Pattern: "/api/workspaces/{id}/session/restart", Mux: MuxAPI,
+		// Restart session: End, then the wrapper again, resuming the newest
+		// conversation in the folder; 409 no_session before any New.
+		Auth: AuthRequired, Mutating: true, Scope: auth.ScopeLifecycle,
+		Name: "workspaces.session.restart", Doc: "POST /api/workspaces/:id/session/restart",
+	},
 
 	// ---- the web terminal (per-workspace-claude design, stage 1) -------
 	//

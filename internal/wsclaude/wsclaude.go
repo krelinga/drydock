@@ -34,6 +34,7 @@
 //     each one's, so a row reconciliation is about to mark stopped is never
 //     checked first. The container could fake its own answer, which harms
 //     only its own card.
+//
 //   - **Sign in** (SignInLauncher), the web terminal's signin kind for a
 //     workspace: `devcontainer exec` on the relay's PTY running `tmux
 //     new-session -A -s signin claude` — plain interactive `claude` in the
@@ -44,8 +45,32 @@
 //     out, the workspace stopping, shutdown) kills the tmux session too; an
 //     /exit has ended it already. Only a running workspace's.
 //
-// No secret is in any argv here: the sign-in runs no prelude, and the check
-// runs `claude auth status` alone.
+//   - **The session** (Sessions; session.go): one conversation per
+//     workspace, the Feature's drydock-session wrapper in the tmux session
+//     drydock. New session stores a fresh lowercase uuid on the row and runs
+//     `tmux new-session -d -s drydock -- drydock-session <uuid> <name>` by
+//     devcontainer exec — argv only, no shell, no -e; the wrapper fetches the
+//     secrets inside the pane. End sends the wrapper SIGTERM (container's
+//     EndSession: it forwards it to claude, which archives its app session),
+//     waits, then kills the tmux session; Restart is End then the stored
+//     uuid again (the wrapper resumes the newest conversation once that
+//     uuid's transcript exists). Each press is a provisioner job
+//     (provision.SessionJob: one door per workspace), refused first unless
+//     signed in (New, Restart), with no live session (New) or a uuid to
+//     resume (Restart); each ends by reading the session and announcing it,
+//     with Drydock's sentence when it did not do what was asked. A stop,
+//     rebuild or delete ends the session as End does (EndForStop), never
+//     failing the action. Every ObserveInterval (15 s) every running,
+//     unpaused workspace's session is read by one docker exec (tmux
+//     has-session and the wrapper's state and version files) and recorded
+//     when it changed, marked periodic. View session (ViewLauncher) is the
+//     terminal's session kind, `tmux attach-session -t =drydock`; its end
+//     detaches and never ends the conversation. *Restart to apply secret
+//     changes* is the view's secrets_changed (workspace.ClaudeView).
+//
+// No secret is in any argv here: the sign-in and View session run no
+// prelude, the check runs `claude auth status` alone, and the session's
+// argv carries its uuid and name.
 package wsclaude
 
 import (
@@ -197,8 +222,11 @@ func (c *Checker) skipped(ctx context.Context, id, why string) {
 		return
 	}
 	msg := "Drydock did not check Claude Code's sign-in: the workspace is not running."
-	if why == "paused" {
+	switch why {
+	case "paused":
 		msg = "Drydock did not check Claude Code's sign-in: the workspace's container is paused."
+	case "not_recorded":
+		msg = "Drydock checked Claude Code's sign-in but could not record the check."
 	}
 	if _, err := c.Events.Emit(ctx, id, events.Info, events.KindWorkspaceClaudeChecked, msg, map[string]any{"reason": why}); err != nil {
 		c.logf("drydock: workspace %s: settling its sign-in check: %v", id, err)
@@ -206,8 +234,8 @@ func (c *Checker) skipped(ctx context.Context, id, why string) {
 }
 
 // checkOne runs one workspace's check and records it. It returns "" once
-// it has recorded a verdict, else why not: paused, not_running, or
-// shutdown.
+// it has recorded a verdict, else why not: paused, not_running,
+// not_recorded (the database refused the write), or shutdown.
 func (c *Checker) checkOne(ctx context.Context, id string, periodic bool) string {
 	d := c.Timeout
 	if d <= 0 {
@@ -259,10 +287,11 @@ func (c *Checker) checkOne(ctx context.Context, id string, periodic bool) string
 		}
 	}
 	if err := c.Workspaces.SetClaudeSignIn(ctx, id, state, c.Clock.Now(), periodic); err != nil {
-		if !errors.Is(err, workspace.ErrNotFound) {
-			c.logf("drydock: workspace %s: recording its sign-in: %v", id, err)
+		if errors.Is(err, workspace.ErrNotFound) {
+			return "not_running"
 		}
-		return "not_running"
+		c.logf("drydock: workspace %s: recording its sign-in: %v", id, err)
+		return "not_recorded"
 	}
 	return ""
 }

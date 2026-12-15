@@ -73,16 +73,6 @@ type View struct {
 	Claude *ClaudeView `json:"claude"`
 }
 
-// ClaudeView is a workspace's own Claude Code state in the per-workspace
-// mode: SignIn is the latest sign-in check (signed_in, signed_out,
-// no_organization, unknown), and SignInCheckedAt when it ran, so a stopped
-// workspace shows its last state, dated. The workspace.claude event carries
-// the same object.
-type ClaudeView struct {
-	SignIn          string    `json:"signin"`
-	SignInCheckedAt time.Time `json:"signin_checked_at"`
-}
-
 // VSCodeLink is a view's *Open in VS Code* state. Configured is whether the
 // server was given the SSH host VS Code reaches it at (`serve
 // --vscode-ssh-host`); URL is the vscode:// link to the workspace's running
@@ -150,7 +140,7 @@ type StepOutcome struct {
 
 const viewColumns = `w.id, w.repository_id, coalesce(r.full_name, ''), w.branch, w.host_path, w.state,
 	w.state_detail, w.container_id, coalesce(w.created_at, ''), w.environment_id, w.pending_approval,
-	w.claude_signin, w.claude_signin_at`
+	` + claudeColumns
 
 // Views reads every workspace with a row, deleting ones included, newest
 // first (ids are ULIDs, so id order is creation order).
@@ -181,10 +171,11 @@ func (s *Store) views(ctx context.Context, q string, args ...any) ([]View, error
 	index := map[string]int{}
 	for rows.Next() {
 		var v View
-		var detail, container, env, pending, signin, signinAt sql.NullString
+		var detail, container, env, pending sql.NullString
 		var created string
-		if err := rows.Scan(&v.ID, &v.RepositoryID, &v.FullName, &v.Branch, &v.HostPath, &v.State,
-			&detail, &container, &created, &env, &pending, &signin, &signinAt); err != nil {
+		var cr claudeRow
+		if err := rows.Scan(append([]any{&v.ID, &v.RepositoryID, &v.FullName, &v.Branch, &v.HostPath, &v.State,
+			&detail, &container, &created, &env, &pending}, cr.dests()...)...); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -206,13 +197,9 @@ func (s *Store) views(ctx context.Context, q string, args ...any) ([]View, error
 			a := p.view()
 			v.Approval = &a
 		}
-		if signin.Valid && signinAt.Valid {
-			at, err := time.Parse(time.RFC3339Nano, signinAt.String)
-			if err != nil {
-				rows.Close()
-				return nil, fmt.Errorf("workspace %s claude_signin_at: %w", v.ID, err)
-			}
-			v.Claude = &ClaudeView{SignIn: signin.String, SignInCheckedAt: at}
+		if v.Claude, err = cr.view(); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("workspace %s: %w", v.ID, err)
 		}
 		if created != "" {
 			if v.CreatedAt, err = time.Parse(time.RFC3339Nano, created); err != nil {
@@ -230,6 +217,9 @@ func (s *Store) views(ctx context.Context, q string, args ...any) ([]View, error
 	}
 	if len(out) == 0 {
 		return out, nil
+	}
+	if err := markSecretsChanged(ctx, s.DB, out); err != nil {
+		return nil, err
 	}
 	return out, s.fillSteps(ctx, out, index, args...)
 }

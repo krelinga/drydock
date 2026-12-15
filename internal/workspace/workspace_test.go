@@ -710,7 +710,7 @@ func TestSetClaudeSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.Claude == nil || v.Claude.SignIn != "signed_in" || !v.Claude.SignInCheckedAt.Equal(at) {
+	if v.Claude == nil || deref(v.Claude.SignIn) != "signed_in" || !v.Claude.SignInCheckedAt.Equal(at) {
 		t.Fatalf("view's claude %+v", v.Claude)
 	}
 	if o, _ := f.store.View(ctx, other.ID); o.Claude != nil {
@@ -719,7 +719,7 @@ func TestSetClaudeSignIn(t *testing.T) {
 	all, _ := f.events.Since(ctx, 0)
 	last := all[len(all)-1]
 	if last.Kind != events.KindWorkspaceClaude || last.WorkspaceID != w.ID ||
-		string(last.Data) != `{"claude":{"signin":"signed_in","signin_checked_at":"2026-12-15T08:30:00Z"}}` {
+		string(last.Data) != `{"claude":{"signin":"signed_in","signin_checked_at":"2026-12-15T08:30:00Z","session":null,"session_started_at":null,"session_detail":null,"version":null,"version_fallback":false,"secrets_changed":false}}` {
 		t.Errorf("last event %s %s", last.Kind, last.Data)
 	}
 	n := len(all)
@@ -735,7 +735,7 @@ func TestSetClaudeSignIn(t *testing.T) {
 	if err := f.store.SetClaudeSignIn(ctx, w.ID, "unknown", at.Add(time.Hour), true); err != nil {
 		t.Fatal(err)
 	}
-	if v, _ := f.store.View(ctx, w.ID); v.Claude.SignIn != "unknown" {
+	if v, _ := f.store.View(ctx, w.ID); deref(v.Claude.SignIn) != "unknown" {
 		t.Errorf("the second check read back as %+v", v.Claude)
 	}
 	// The second check was periodic: its event carries the source, and the
@@ -761,6 +761,50 @@ func TestSetClaudeSignIn(t *testing.T) {
 	}
 	if a, p := claudeIn(all2); a != 1 || p != 1 {
 		t.Errorf("every-kind read: %d asked and %d periodic; want 1 and 1", a, p)
+	}
+}
+
+// TestSecretsChangedSinceTheSessionStarted: *Restart to apply secret
+// changes* is a secret created, rotated, re-granted or deleted after
+// Drydock last started the live session. The controls: the same change
+// before the start, a session that is not live, and a secret change that is
+// prose only (secret.updated), each false.
+func TestSecretsChangedSinceTheSessionStarted(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	w := f.create(t, 1)
+	clock := f.store.Env.Clock.(*sys.FakeClock)
+	live := func() bool {
+		v, err := f.store.View(ctx, w.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.Claude.SecretsChanged
+	}
+	running, none := "running", "none"
+	f.events.Emit(ctx, "", events.Info, events.KindSecretRotated, "rotated", map[string]any{"secret": "A"})
+	clock.Advance(time.Second)
+	started := clock.Now()
+	if _, err := f.store.UpdateClaude(ctx, w.ID, ClaudeUpdate{Session: &running, SessionStartedAt: &started}, ClaudeWrite{}); err != nil {
+		t.Fatal(err)
+	}
+	if live() {
+		t.Error("control: a change before the start reads as one after it")
+	}
+	clock.Advance(time.Second)
+	f.events.Emit(ctx, "", events.Info, events.KindSecretUpdated, "prose", map[string]any{"secret": "A"})
+	if live() {
+		t.Error("control: a change of a secret's prose reads as a change of its value")
+	}
+	f.events.Emit(ctx, "", events.Info, events.KindSecretGrants, "grants", map[string]any{"secret": "A"})
+	if !live() {
+		t.Error("a re-grant after the start does not ask for a restart")
+	}
+	if _, err := f.store.UpdateClaude(ctx, w.ID, ClaudeUpdate{Session: &none}, ClaudeWrite{}); err != nil {
+		t.Fatal(err)
+	}
+	if live() {
+		t.Error("control: no live session, nothing to restart")
 	}
 }
 
@@ -1019,4 +1063,12 @@ func TestViewsReadOnlyLiveHistoryAndSkipAMalformedEvent(t *testing.T) {
 	if n == 0 || clones != 1 {
 		t.Errorf("the query returned %d rows with %d clone step events; want rows, and the newest clone event alone", n, clones)
 	}
+}
+
+// deref reads an optional string, "" when absent.
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }

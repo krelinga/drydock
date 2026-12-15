@@ -71,6 +71,6 @@
 // its Launcher (internal/wsclaude) execs `tmux new-session -A -s signin
 // claude` in that workspace's container, keyed by the workspace, and
 // CloseWorkspace ends a workspace's relays when it stops or goes (reason
-// workspace). The `session` kind (`tmux attach -t drydock`) comes with the
-// session routes, on the same relay.
+// workspace). KindSession is View session: `tmux attach-session -t
+// =drydock` in a workspace's container, whose end only detaches.
 package terminal

@@ -172,6 +172,13 @@
 // volume-nocopy. feature/prepare-test-volumes.sh carries the same line for the
 // Feature's tests, compared by a Go test.
 //
+// The per-workspace mode's session (session.go): ObserveSession and
+// EndSession run constant scripts by `docker exec -u <ClaudeUID>` in the
+// workspace's one running container — tmux has-session and the wrapper's
+// files; SIGTERM to the pane's process, a bounded wait, kill-session — with
+// every tmux target exact (=drydock, and =drydock: where a window is
+// expected, since a bare session name there matches drydock-other too).
+//
 // ExecCmd builds a `devcontainer exec` of a given argv in a workspace's
 // container, through the docker guard, for a caller that runs it itself (the
 // per-workspace mode's terminals and checks); ExecIn runs one.

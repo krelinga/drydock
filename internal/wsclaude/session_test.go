@@ -1,0 +1,227 @@
+package wsclaude
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/krelinga/drydock/internal/container"
+	"github.com/krelinga/drydock/internal/life"
+	"github.com/krelinga/drydock/internal/subproc"
+	"github.com/krelinga/drydock/internal/workspace"
+)
+
+// sessionFakes is a devcontainer that records its argv (exit from
+// dir/dc-exit) and a docker whose ps lists one container and whose exec
+// answers the observation from dir/obs and End from dir/end-exit; every call
+// is a line of dir/calls.
+func sessionFakes(t *testing.T) (subproc.Runner, string) {
+	t.Helper()
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	dc := "#!/bin/sh\necho \"devcontainer $*\" >> '" + calls + "'\n[ -e '" + dir + "/dc-exit' ] && exit \"$(cat '" + dir + "/dc-exit')\"\nexit 0\n"
+	dk := "#!/bin/sh\ncase \"$1\" in\nps) echo 2d6aa4580d9140d295314c8214f67e4a4f4429cf53ac2324379b6d8ff595f7e3 ;;\n" +
+		"exec) case \"$*\" in\n" +
+		"  *list-panes*) echo \"docker end $*\" >> '" + calls + "'; exit \"$(cat '" + dir + "/end-exit' 2>/dev/null || echo 0)\" ;;\n" +
+		"  *has-session*) echo \"docker observe\" >> '" + calls + "'; cat '" + dir + "/obs' 2>/dev/null || echo tmux=down ;;\n" +
+		"  esac ;;\n*) exit 64 ;;\nesac\n"
+	for name, body := range map[string]string{"devcontainer": dc, "docker": dk} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return subproc.Exec{Resolver: subproc.FixedResolver{"devcontainer": filepath.Join(dir, "devcontainer"), "docker": filepath.Join(dir, "docker")}}, dir
+}
+
+func newSessions(t *testing.T, f *fixture) (*Sessions, string) {
+	run, dir := sessionFakes(t)
+	return &Sessions{Workspaces: f.ws, Clock: f.clock, Random: rand.Reader,
+		Containers: &container.Manager{Run: run, LabelPrefix: "drydock.test.wss", ClaudeUID: 1000},
+		Spec: func(ctx context.Context, id string) (container.SessionSpec, error) {
+			return container.SessionSpec{WorkspaceID: id, Folder: "/srv/drydock/ws/" + id + "/alpha",
+				RemoteEnv: map[string]string{"DRYDOCK_REPO": "krelinga/alpha", "DRYDOCK_WORKSPACE": id}}, nil
+		}}, dir
+}
+
+func read(p string) string { b, _ := os.ReadFile(p); return string(b) }
+
+var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+// TestSessionPresses: New stores a fresh lowercase uuid and starts the
+// wrapper by argv alone — `tmux new-session -d -s drydock -- drydock-session
+// <uuid> alpha`, no shell, no -e — then reads the session and announces it;
+// Restart ends it and starts the same uuid again; End ends it. The gate:
+// New and Restart only once signed in, New never beside a live session,
+// Restart only with a uuid to resume — each refusal beside the press it
+// allows. A failed start says why on the card and fails its job.
+func TestSessionPresses(t *testing.T) {
+	f := newFixture(t)
+	id := f.workspace(t, 1, workspace.Running)
+	s, dir := newSessions(t, f)
+	ctx := context.Background()
+	calls := filepath.Join(dir, "calls")
+
+	for _, k := range []string{JobSessionNew, JobSessionRestart} {
+		if err := s.Allowed(ctx, id, k); !errors.Is(err, ErrNotSignedIn) {
+			t.Errorf("%s before a sign-in: %v", k, err)
+		}
+	}
+	if err := s.Allowed(ctx, id, JobSessionEnd); err != nil {
+		t.Errorf("End is always allowed: %v", err)
+	}
+	f.ws.SetClaudeSignIn(ctx, id, "signed_in", f.clock.Now(), false)
+	if err := s.Allowed(ctx, id, JobSessionRestart); !errors.Is(err, ErrNoSession) {
+		t.Errorf("Restart before any New: %v", err)
+	}
+	if err := s.Allowed(ctx, id, JobSessionNew); err != nil {
+		t.Fatalf("control: New, signed in: %v", err)
+	}
+
+	os.WriteFile(filepath.Join(dir, "obs"), []byte("tmux=up\nstate=running\nversion=2.1.400 (Claude Code)\nwhich=fallback 2.1.289 /usr/local/drydock/claude/2.1.289/claude (no version in the volume yet)\n"), 0o600)
+	if err := s.New(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	sid, _ := f.ws.ClaudeSessionID(ctx, id)
+	if !uuidPattern.MatchString(sid) {
+		t.Fatalf("session id %q", sid)
+	}
+	want := "-- tmux new-session -d -s drydock -- drydock-session " + sid + " alpha"
+	got := strings.Split(strings.TrimSpace(read(calls)), "\n")
+	if len(got) < 1 || !strings.HasPrefix(got[0], "devcontainer exec ") || !strings.HasSuffix(got[0], want) ||
+		!strings.Contains(got[0], "--id-label drydock.test.wss.workspace="+id) || strings.Contains(got[0], " -e ") {
+		t.Fatalf("calls %q; want a devcontainer exec ending %q", got, want)
+	}
+	v, _ := f.ws.View(ctx, id)
+	c := v.Claude
+	if deref(c.Session) != "running" || deref(c.Version) != "2.1.400 (Claude Code)" || !c.VersionFallback ||
+		c.SessionStartedAt == nil || c.SessionDetail != nil {
+		t.Errorf("after New: %+v", c)
+	}
+	if err := s.Allowed(ctx, id, JobSessionNew); !errors.Is(err, ErrSessionRunning) {
+		t.Errorf("New beside a live session: %v", err)
+	}
+
+	f.clock.Advance(time.Minute)
+	if err := s.Restart(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	got = strings.Split(strings.TrimSpace(read(calls)), "\n")
+	var ends, starts int
+	for _, l := range got {
+		if strings.HasPrefix(l, "docker end ") {
+			ends++
+		}
+		if strings.HasSuffix(l, want) {
+			starts++
+		}
+	}
+	if ends != 1 || starts != 2 {
+		t.Errorf("after Restart: %d ends, %d starts of the same uuid: %q", ends, starts, got)
+	}
+	if v, _ := f.ws.View(ctx, id); !v.Claude.SessionStartedAt.Equal(f.clock.Now()) {
+		t.Errorf("Restart did not move the start: %+v", v.Claude)
+	}
+
+	os.WriteFile(filepath.Join(dir, "obs"), []byte("tmux=down\n"), 0o600)
+	if err := s.End(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := f.ws.View(ctx, id); deref(v.Claude.Session) != "none" {
+		t.Errorf("after End: %+v", v.Claude)
+	}
+
+	os.WriteFile(filepath.Join(dir, "dc-exit"), []byte("1"), 0o600)
+	if err := s.New(ctx, id); err == nil {
+		t.Error("a start that failed reported none")
+	}
+	if v, _ := f.ws.View(ctx, id); !strings.Contains(deref(v.Claude.SessionDetail), "could not start the session") {
+		t.Errorf("the card does not say why: %+v", v.Claude)
+	}
+	os.Remove(filepath.Join(dir, "dc-exit"))
+	os.WriteFile(filepath.Join(dir, "obs"), []byte("tmux=up\nstate=running\n"), 0o600)
+	if err := s.New(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := f.ws.View(ctx, id); v.Claude.SessionDetail != nil {
+		t.Errorf("control: a start that worked left the detail %q", deref(v.Claude.SessionDetail))
+	}
+}
+
+// TestTheSessionIsObservedEveryFifteenSeconds: unasked, every running
+// workspace's session is read each ObserveInterval and recorded only when
+// it changed, marked periodic (out of the activity feed); a stopped one is
+// never read. The control for "only when changed" is the round after the
+// state moves, which records it.
+func TestTheSessionIsObservedEveryFifteenSeconds(t *testing.T) {
+	f := newFixture(t)
+	id := f.workspace(t, 1, workspace.Running)
+	f.workspace(t, 2, workspace.Stopped)
+	s, dir := newSessions(t, f)
+	os.WriteFile(filepath.Join(dir, "obs"), []byte("tmux=up\nstate=running\n"), 0o600)
+	startSessions(t, s)
+	round := func() {
+		t.Helper()
+		n := strings.Count(read(filepath.Join(dir, "calls")), "docker observe")
+		waitFor(t, "the interval to be armed", func() bool { return f.clock.WaitingFor(ObserveInterval) > 0 })
+		f.clock.Advance(ObserveInterval)
+		waitFor(t, "a round", func() bool { return strings.Count(read(filepath.Join(dir, "calls")), "docker observe") > n })
+		waitFor(t, "the round to end", func() bool { return f.clock.WaitingFor(ObserveInterval) > 0 })
+	}
+	round()
+	round()
+	if got := f.kinds(t, id); !slices.Equal(got, []string{"workspace.claude/periodic"}) {
+		t.Errorf("two rounds of one state: %v; want one periodic event", got)
+	}
+	if n := strings.Count(read(filepath.Join(dir, "calls")), "docker observe"); n != 2 {
+		t.Errorf("%d observations in two rounds of one running workspace", n)
+	}
+	os.WriteFile(filepath.Join(dir, "obs"), []byte("tmux=up\nstate=parked\n"), 0o600)
+	round()
+	if got := f.kinds(t, id); len(got) != 2 {
+		t.Errorf("control: the parked round wrote %v", got)
+	}
+	if v, _ := f.ws.View(context.Background(), id); deref(v.Claude.Session) != "parked" {
+		t.Errorf("view %+v", v.Claude)
+	}
+}
+
+func startSessions(t *testing.T, s *Sessions) {
+	t.Helper()
+	g := life.NewGroup(context.Background())
+	if err := s.Start(g); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { g.Wait(nil) })
+}
+
+// TestFromObservation: the container's bytes are its own card's only, and
+// nothing out of shape is kept: an unknown word reads as unknown, a long or
+// unprintable version as none; with tmux down the session is none whatever
+// the stale state file says.
+func TestFromObservation(t *testing.T) {
+	for _, c := range []struct {
+		o       container.SessionObservation
+		session string
+		version string
+		fb      bool
+	}{
+		{container.SessionObservation{Up: true, State: "running", Version: "2.1.400 (Claude Code)", Which: "volume 2.1.400 /x"}, "running", "2.1.400 (Claude Code)", false},
+		{container.SessionObservation{Up: true, State: "parked", Version: "2.1.289 (Claude Code)", Which: "fallback 2.1.289 /p (why)"}, "parked", "2.1.289 (Claude Code)", true},
+		{container.SessionObservation{Up: false, State: "running"}, "none", "", false},
+		{container.SessionObservation{Up: true, State: "ended"}, "unknown", "", false},
+		{container.SessionObservation{Up: true, State: "running", Version: "x\x1b[31m"}, "running", "", false},
+		{container.SessionObservation{Up: true, State: "running", Version: strings.Repeat("v", 200)}, "running", "", false},
+	} {
+		u := fromObservation(c.o)
+		if deref(u.Session) != c.session || deref(u.Version) != c.version || (u.VersionFallback != nil && *u.VersionFallback) != c.fb {
+			t.Errorf("%+v: session %q version %q fallback %v", c.o, deref(u.Session), deref(u.Version), u.VersionFallback)
+		}
+	}
+}
