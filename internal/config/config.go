@@ -303,7 +303,7 @@ func ParseClaudeMode(s string) (ClaudeMode, error) {
 // a per-workspace instance would give each workspace an empty config volume
 // while *Sign in* and the identity watch still use the shared one, so no
 // session could ever run, and the only way back is the clean slate.
-var ErrClaudeModeNotBuilt = errors.New("config: the per-workspace Claude Code mode is not built yet")
+var ErrClaudeModeNotBuilt = errors.New("the per-workspace Claude Code mode is not built yet")
 
 // perWorkspaceAllowed is the gate's test-only override
 // (AllowUnbuiltPerWorkspaceForTests). Nothing an operator passes reaches it.

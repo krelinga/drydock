@@ -43,7 +43,9 @@
 // while any workspace exists, since the switch is a clean slate, and — unlike
 // passwd — it takes the instance lock, so it is refused while Drydock runs: a
 // running server would go on creating workspaces in the mode it booted in.
-// The next serve must then pass the same --claude-mode.
+// The next serve must then pass the same --claude-mode. A --db that does not
+// exist is refused rather than created (store.Open would create, migrate and
+// lock one, root's under sudo).
 //
 // check-preview-domain --ui-host H --preview-domain D exits 0 only when
 // config.CrossSite passes, 1 naming why, 2 on a malformed call;

@@ -25,6 +25,22 @@ func TestClaudeModeCommand(t *testing.T) {
 		return rc, out.String(), errOut.String()
 	}
 
+	// No database at the path: refused, printing or setting, and nothing is
+	// created there — no database, no lock file.
+	for _, args := range [][]string{nil, {"shared"}} {
+		if rc, _, errOut := run(args...); rc != 1 || !strings.Contains(errOut, "there is no database at "+path) {
+			t.Errorf("claude-mode %v with no database = %d %q, want a refusal", args, rc, errOut)
+		}
+	}
+	if left, _ := filepath.Glob(path + "*"); len(left) != 0 {
+		t.Fatalf("a refused claude-mode left %v", left)
+	}
+	// Control: a database that exists, never started on, is read.
+	fresh, err := store.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh.Close()
 	if rc, out, _ := run(); rc != 0 || !strings.Contains(out, "No mode is recorded yet") {
 		t.Fatalf("before the first boot = %d %q", rc, out)
 	}

@@ -2,8 +2,11 @@ package config
 
 import (
 	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -44,45 +47,68 @@ func TestThePerWorkspaceModeIsGated(t *testing.T) {
 	}
 }
 
-// TestTheGateIsTestOnly: no non-test Go file in the module calls the
-// override, so nothing an operator runs can lift the gate. Its control is
-// this test file itself, which the same walk must find calling it.
+// TestTheGateIsTestOnly: no non-test Go file in the module refers to the
+// override at all — called, aliased into a variable or passed as a value,
+// any identifier or selector naming it counts, found by go/ast rather than
+// by text — and the flag it sets, perWorkspaceAllowed, is referred to only in
+// config.go. So nothing an operator runs can lift the gate. Its controls: the
+// same walk must find this package's test referring to the override, and
+// config.go referring to the flag.
 func TestTheGateIsTestOnly(t *testing.T) {
 	root := filepath.Join("..", "..")
-	const name = "AllowUnbuiltPerWorkspaceForTests("
-	var inTests bool
+	const override, flag = "AllowUnbuiltPerWorkspaceForTests", "perWorkspaceAllowed"
+	var inTests, flagInConfig bool
+	fset := token.NewFileSet()
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() && (d.Name() == "node_modules" || d.Name() == ".git") {
+		if d.IsDir() && (d.Name() == "node_modules" || d.Name() == ".git" || d.Name() == "testdata") {
 			return filepath.SkipDir
 		}
 		if d.IsDir() || !strings.HasSuffix(p, ".go") {
 			return nil
 		}
-		b, err := os.ReadFile(p)
+		f, err := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution)
 		if err != nil {
-			return err
+			return fmt.Errorf("%s: %w", p, err)
 		}
-		s := string(b)
-		switch {
-		case strings.HasSuffix(p, "_test.go"):
-			inTests = inTests || strings.Contains(s, name)
-		case filepath.Base(p) == "config.go" && filepath.Base(filepath.Dir(p)) == "config":
-			// The definition.
-			if strings.Count(s, name) != 1 {
-				t.Errorf("%s names the override %d times; want only its definition", p, strings.Count(s, name))
+		isTest := strings.HasSuffix(p, "_test.go")
+		isConfig := filepath.Base(p) == "config.go" && filepath.Base(filepath.Dir(p)) == "config"
+		var defs int
+		ast.Inspect(f, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			if !ok {
+				return true // a selector's Sel is an *ast.Ident, visited below it
 			}
-		case strings.Contains(s, name):
-			t.Errorf("%s calls %s outside a test", p, name)
+			switch id.Name {
+			case override:
+				switch {
+				case isTest:
+					inTests = true
+				case isConfig:
+					defs++
+				default:
+					t.Errorf("%s: refers to %s outside a test", fset.Position(id.Pos()), override)
+				}
+			case flag:
+				if isConfig {
+					flagInConfig = true
+				} else {
+					t.Errorf("%s: refers to %s outside config.go", fset.Position(id.Pos()), flag)
+				}
+			}
+			return true
+		})
+		if isConfig && defs != 1 {
+			t.Errorf("%s names %s %d times; want only its definition", p, override, defs)
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !inTests {
-		t.Error("control: the walk found no test calling the override, so it would find no other call either")
+	if !inTests || !flagInConfig {
+		t.Errorf("control: the walk found the override in a test %v, the flag in config.go %v; it would find nothing else either", inTests, flagInConfig)
 	}
 }
