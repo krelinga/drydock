@@ -155,7 +155,7 @@ func TestCheckRecordsEachRunningWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "a's check", func() bool { return f.signin(t, a) != nil })
-	if s := f.signin(t, a); s.SignIn != "signed_in" || !s.SignInCheckedAt.Equal(f.clock.Now()) {
+	if s := f.signin(t, a); deref(s.SignIn) != "signed_in" || !s.SignInCheckedAt.Equal(f.clock.Now()) {
 		t.Errorf("a: %+v", s)
 	}
 	if got := x.called(); !slices.Equal(got, []string{a}) {
@@ -174,11 +174,11 @@ func TestCheckRecordsEachRunningWorkspace(t *testing.T) {
 		return f.signin(t, b) != nil && f.signin(t, c) != nil && f.signin(t, d) != nil
 	})
 	for id, want := range map[string]string{b: "signed_out", c: "unknown", d: "unknown"} {
-		if s := f.signin(t, id); s.SignIn != want {
+		if s := f.signin(t, id); deref(s.SignIn) != want {
 			t.Errorf("%s: %+v, want %s", id, s, want)
 		}
 	}
-	if s := f.signin(t, stopped); s.SignIn != "signed_in" || s.SignInCheckedAt.Equal(f.clock.Now()) {
+	if s := f.signin(t, stopped); deref(s.SignIn) != "signed_in" || s.SignInCheckedAt.Equal(f.clock.Now()) {
 		t.Errorf("a stopped workspace was checked again: %+v", s)
 	}
 	if n := slices.Index(x.called(), stopped); slices.Contains(x.called()[n+1:], stopped) {
@@ -204,7 +204,7 @@ func TestACheckIsBoundedAndSaysNothingOfAStoppedWorkspace(t *testing.T) {
 	waitFor(t, "the bound to be armed", func() bool { return f.clock.WaitingFor(30*time.Second) > 0 })
 	f.clock.Advance(30 * time.Second)
 	waitFor(t, "the hung check's verdict", func() bool { return f.signin(t, hung) != nil })
-	if s := f.signin(t, hung); s.SignIn != "unknown" {
+	if s := f.signin(t, hung); deref(s.SignIn) != "unknown" {
 		t.Errorf("hung: %+v", s)
 	}
 
@@ -228,8 +228,8 @@ func TestACheckIsBoundedAndSaysNothingOfAStoppedWorkspace(t *testing.T) {
 	x.mu.Unlock()
 	ch.Check(hung)
 	<-x.started
-	waitFor(t, "the later check", func() bool { return f.signin(t, hung).SignIn == "signed_in" })
-	if s := f.signin(t, going); s == nil || s.SignIn != "signed_in" {
+	waitFor(t, "the later check", func() bool { return deref(f.signin(t, hung).SignIn) == "signed_in" })
+	if s := f.signin(t, going); s == nil || deref(s.SignIn) != "signed_in" {
 		t.Errorf("a workspace that stopped mid-check: %+v", s)
 	}
 }
@@ -343,6 +343,33 @@ func TestAnAskedCheckDoesNotPostponeTheSweep(t *testing.T) {
 // workspace.claude_checked saying why: a paused container, or a workspace no
 // longer running when the run reached it. The control is the running,
 // unpaused workspace, which gets its verdict and no claude_checked.
+// TestAnUnrecordedCheckSettlesSayingSo: a check whose verdict the database
+// refuses settles with workspace.claude_checked, reason not_recorded — never
+// not_running, which would misstate a running workspace. The control is the
+// same check once the database takes it, which records the verdict.
+func TestAnUnrecordedCheckSettlesSayingSo(t *testing.T) {
+	f := newFixture(t)
+	id := f.workspace(t, 1, workspace.Running)
+	if _, err := f.db.ExecContext(context.Background(), `CREATE TRIGGER refuse BEFORE UPDATE OF claude_signin ON workspace
+		BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`); err != nil {
+		t.Fatal(err)
+	}
+	x := &fakeExec{answers: map[string]string{id: signedIn}}
+	ch := &Checker{Workspaces: f.ws, Events: f.log, Clock: f.clock, Exec: x.exec}
+	start(t, ch)
+	ch.Check(id)
+	waitFor(t, "the settling event", func() bool { return len(f.kinds(t, id)) > 0 })
+	evs, _ := f.log.ForWorkspace(context.Background(), id, 5)
+	if got := f.kinds(t, id); !slices.Equal(got, []string{"workspace.claude_checked"}) || !strings.Contains(string(evs[0].Data), `"reason":"not_recorded"`) {
+		t.Fatalf("events %v: %s", got, evs[0].Data)
+	}
+	if _, err := f.db.ExecContext(context.Background(), `DROP TRIGGER refuse`); err != nil {
+		t.Fatal(err)
+	}
+	ch.Check(id)
+	waitFor(t, "control: the verdict", func() bool { return f.signin(t, id) != nil })
+}
+
 func TestAnAskedCheckAlwaysSettles(t *testing.T) {
 	f := newFixture(t)
 	ok := f.workspace(t, 1, workspace.Running)
@@ -398,7 +425,7 @@ func TestThePauseProbeIsBounded(t *testing.T) {
 	waitFor(t, "the bound to be armed", func() bool { return f.clock.WaitingFor(30*time.Second) > 0 })
 	f.clock.Advance(30 * time.Second)
 	waitFor(t, "the wedged check's verdict", func() bool { return f.signin(t, wedged) != nil })
-	if s := f.signin(t, wedged); s.SignIn != "unknown" {
+	if s := f.signin(t, wedged); deref(s.SignIn) != "unknown" {
 		t.Errorf("wedged: %+v", s)
 	}
 	ch.Check(later)
@@ -406,3 +433,11 @@ func TestThePauseProbeIsBounded(t *testing.T) {
 }
 
 func TestMain(m *testing.M) { os.Exit(m.Run()) }
+
+// deref reads an optional string, "" when absent.
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}

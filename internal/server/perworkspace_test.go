@@ -16,6 +16,9 @@ import (
 	"github.com/krelinga/drydock/internal/sys"
 )
 
+// canary is the session test's secret value: it must reach no argv.
+const canary = "DDSESSIONCANARYq7Zp3"
+
 // perWorkspaceFakes is a devcontainer and a docker for the per-workspace
 // mode: the recorded read-configuration and up, a probe that passes, the
 // Feature's per-workspace record, `claude auth status` signed in, and a
@@ -40,6 +43,7 @@ func perWorkspaceFakes(t *testing.T, origin string) (subproc.Runner, string) {
 		"  *\" cat /usr/local/drydock/etc/feature.env \"*) printf 'REQUIRE_BROKER=true\\nCLAUDE_MODE=per-workspace\\n' ;;\n" +
 		"  *\" claude --version \"*) echo '2.1.400 (Claude Code)' ;;\n" +
 		"  *\" claude auth status --json \"*) cat <<'EOF'\n" + read("authstatus/valid.json") + "\nEOF\n;;\n" +
+		"  *\" tmux new-session -d -s drydock \"*) touch '" + dir + "/session' ;;\n" +
 		"  *\" tmux new-session \"*) exec sleep 60 ;;\n" +
 		"  esac ;;\n" +
 		"*) exit 64 ;;\nesac\n"
@@ -50,7 +54,16 @@ func perWorkspaceFakes(t *testing.T, origin string) (subproc.Runner, string) {
 	d := filepath.Join(dir, "docker")
 	if err := os.WriteFile(d, []byte(`#!/bin/sh
 v=$(dirname "$0")/vols; mkdir -p "$v"
-case "$1" in ps|stop|rm|run) exit 0 ;; esac
+d=$(dirname "$0")
+echo "docker $*" >> "$d/calls"
+case "$1" in
+ps) case "$*" in *status=running*) [ -e "$d/session-container" ] && echo 2d6aa4580d9140d295314c8214f67e4a4f4429cf53ac2324379b6d8ff595f7e3 ;; esac; exit 0 ;;
+exec) case "$*" in
+  *list-panes*) [ -e "$d/session" ] || exit 3; rm -f "$d/session"; exit 0 ;;
+  *has-session*) if [ -e "$d/session" ]; then printf 'tmux=up\nstate=running\nversion=2.1.400 (Claude Code)\nwhich=volume 2.1.400 /h/.local/share/claude/versions/2.1.400\n'; else echo tmux=down; fi; exit 0 ;;
+  esac; exit 64 ;;
+stop|rm|run) exit 0 ;;
+esac
 case "$1 $2" in
 "volume ls") ls "$v" | sed 's/\.json$//' ;;
 "volume create")
@@ -96,6 +109,10 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 	keyPath := filepath.Join(dir, "app.pem")
 	os.WriteFile(keyPath, githubtest.KeyPEM(t), 0o400)
 	cfg.GitHubAppID, cfg.GitHubAppKey, cfg.GitHubAPI = 5189455, keyPath, f.URL
+	cfg.SecretsKey = filepath.Join(dir, "secrets.key")
+	if err := os.WriteFile(cfg.SecretsKey, []byte(strings.Repeat("k", 32)), 0o400); err != nil {
+		t.Fatal(err)
+	}
 	srv, err := New(context.Background(), cfg, sys.Production())
 	if err != nil {
 		t.Fatal(err)
@@ -220,9 +237,99 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 		t.Errorf("terminals: %s", listed())
 	}
 
+	// ---- the session (PR 3b) -------------------------------------------
+	// The container is up for docker exec from here on.
+	os.WriteFile(filepath.Join(filepath.Dir(calls), "session-container"), nil, 0o600)
+	ctxb := context.Background()
+	if _, err := srv.Secrets.Put(ctxb, "DD_SESSION_CANARY", canary, "nothing: a test value", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Secrets.SetGrants(ctxb, "DD_SESSION_CANARY", []int64{1}, false); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := srv.Secrets.Resolve(ctxb, 1)
+	if err != nil || len(entries) != 1 || entries[0].Value != canary {
+		t.Fatalf("control: the canary is not the repository's secret: %+v, %v", entries, err)
+	}
+	type claudeView struct {
+		State  string
+		Claude *struct {
+			Session        *string    `json:"session"`
+			StartedAt      *time.Time `json:"session_started_at"`
+			Version        *string    `json:"version"`
+			Fallback       bool       `json:"version_fallback"`
+			SecretsChanged bool       `json:"secrets_changed"`
+		}
+	}
+	cv := func() (v claudeView) {
+		json.Unmarshal([]byte(do("GET", "/api/workspaces/"+id.ID, "").body), &v)
+		return v
+	}
+	session := func() string {
+		if c := cv().Claude; c != nil && c.Session != nil {
+			return *c.Session
+		}
+		return ""
+	}
+	if got := do("POST", "/api/workspaces/"+id.ID+"/session/restart", ""); got.status != 409 || !strings.Contains(got.body, api.CodeNoSession) {
+		t.Errorf("Restart before any New: %+v", got)
+	}
+	if got := do("POST", "/api/workspaces/"+id.ID+"/session", ""); got.status != 202 {
+		t.Fatalf("New session: %+v", got)
+	}
+	waitUntil("the session running", func() bool { return session() == "running" })
+	if c := cv().Claude; c.StartedAt == nil || c.Version == nil || *c.Version != "2.1.400 (Claude Code)" || c.Fallback || c.SecretsChanged {
+		t.Errorf("after New: %+v", c)
+	}
+	if got := do("POST", "/api/workspaces/"+id.ID+"/session", ""); got.status != 409 || !strings.Contains(got.body, api.CodeInProgress) {
+		t.Errorf("a second New: %+v", got)
+	}
+	if _, err := srv.Secrets.Put(ctxb, "DD_SESSION_CANARY", canary+"2", "nothing: a test value", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil("Restart to apply secret changes", func() bool { return cv().Claude.SecretsChanged })
+	time.Sleep(10 * time.Millisecond) // the restart's start must come after the rotation, to the nanosecond
+	if got := do("POST", "/api/workspaces/"+id.ID+"/session/restart", ""); got.status != 202 {
+		t.Fatalf("Restart session: %+v", got)
+	}
+	waitUntil("the restart to apply the secrets", func() bool { return !cv().Claude.SecretsChanged && session() == "running" })
+	if n := strings.Count(callsNow(), "-- tmux new-session -d -s drydock -- drydock-session "); n != 2 || !strings.Contains(callsNow(), "list-panes") {
+		t.Errorf("after Restart: %d starts\n%s", n, callsNow())
+	}
+	if got := do("DELETE", "/api/workspaces/"+id.ID+"/session", ""); got.status != 202 {
+		t.Fatalf("End session: %+v", got)
+	}
+	waitUntil("the session ended", func() bool { return session() == "none" })
+	if got := do("POST", "/api/workspaces/"+id.ID+"/session", ""); got.status != 202 {
+		t.Fatalf("New again: %+v", got)
+	}
+	waitUntil("the second session", func() bool { return session() == "running" })
+	// View session: the web terminal attached to the conversation, in the
+	// workspace's container; the shared kind refuses no kind here.
+	if got := do("POST", "/api/terminals", `{"kind":"session","workspace_id":"`+id.ID+`","cols":80,"rows":24}`); got.status != 202 {
+		t.Fatalf("View session: %+v", got)
+	}
+	waitUntil("the view's exec", func() bool { return strings.Contains(callsNow(), "-- tmux attach-session -t =drydock") })
+	if session() != "running" {
+		t.Error("viewing the session changed it")
+	}
+	ends := strings.Count(callsNow(), "list-panes")
+	// No secret in any argv Drydock gave docker or the dev container CLI —
+	// tmux's included, which carries no -e — though the canary is the
+	// repository's secret (the control above).
+	for _, l := range strings.Split(callsNow(), "\n") {
+		if strings.Contains(l, canary) {
+			t.Errorf("an argv carries the secret: %s", l)
+		}
+		if strings.Contains(l, "tmux new-session -d") && strings.Contains(l, " -e ") {
+			t.Errorf("tmux was given an environment: %s", l)
+		}
+	}
+
 	if got := do("POST", "/api/workspaces/"+id.ID+"/stop", ""); got.status != 202 {
 		t.Fatalf("stop: %+v", got)
 	}
+	waitUntil("the stop ending the session as End does", func() bool { return strings.Count(callsNow(), "list-panes") > ends })
 	waitUntil("the terminal closed by the stop", func() bool { return !strings.Contains(listed(), term.ID) })
 	waitUntil("the tmux session killed", func() bool { return strings.Contains(callsNow(), "-- tmux kill-session -t signin") })
 }

@@ -342,4 +342,22 @@ ALTER TABLE workspace ADD COLUMN claude_signin TEXT
   CHECK (claude_signin IN ('signed_in','signed_out','no_organization','unknown'));
 ALTER TABLE workspace ADD COLUMN claude_signin_at TEXT;
 `,
+
+	// 12 — a workspace's own Claude Code session, in the per-workspace mode
+	// (per-workspace-claude design, stage 2): the uuid New session named its
+	// conversation with (decision 12: used until its transcript exists),
+	// when Drydock last started or restarted it (what a secret change is
+	// compared with), the latest observation of its tmux session and the
+	// wrapper's state, the version it started with and whether that was the
+	// Feature's fallback, and Drydock's sentence when the last New, End or
+	// Restart did not do what was asked.
+	`
+ALTER TABLE workspace ADD COLUMN claude_session_id TEXT;
+ALTER TABLE workspace ADD COLUMN claude_session_started_at TEXT;
+ALTER TABLE workspace ADD COLUMN claude_session TEXT
+  CHECK (claude_session IN ('none','running','backoff','parked','unknown'));
+ALTER TABLE workspace ADD COLUMN claude_session_detail TEXT;
+ALTER TABLE workspace ADD COLUMN claude_version TEXT;
+ALTER TABLE workspace ADD COLUMN claude_version_fallback INTEGER CHECK (claude_version_fallback IN (0,1));
+`,
 }

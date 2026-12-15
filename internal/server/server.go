@@ -118,6 +118,10 @@ type Server struct {
 	// each running workspace's own `claude auth status`. Nil in the shared
 	// mode, whose login is the identity watch's.
 	SignIns *wsclaude.Checker
+	// Sessions is the per-workspace mode's sessions: the presses' job
+	// bodies, View session, and the 15-second observation. Nil in the
+	// shared mode.
+	Sessions *wsclaude.Sessions
 	// Terminals is the web terminal's relay (per-workspace-claude design,
 	// stage 1): *Sign in* runs plain `claude` in the login container on
 	// the shared volume. Its Launchers are a test's seam, set between New
@@ -290,21 +294,30 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 		// workspaces, ask for the workspace's sign-in check instead; a stop,
 		// rebuild or delete closes the workspace's terminals. The supervisor
 		// is never handed a workspace.
+		// Docker does not exec into a paused container: a check or an
+		// observation skips it, and it keeps its last state.
+		paused := func(ctx context.Context, id string) (bool, error) {
+			ids, err := s.Provisioner.Containers.Paused(ctx, id)
+			return len(ids) > 0, err
+		}
 		s.SignIns = &wsclaude.Checker{Workspaces: s.Workspaces, Events: s.Events, Clock: env.Clock,
-			Interval: cfg.IdentityInterval, Exec: s.workspaceExec,
-			// Docker does not exec into a paused container: skip it, and it
-			// keeps its last state.
-			Paused: func(ctx context.Context, id string) (bool, error) {
-				ids, err := s.Provisioner.Containers.Paused(ctx, id)
-				return len(ids) > 0, err
-			},
+			Interval: cfg.IdentityInterval, Exec: s.workspaceExec, Paused: paused,
 			Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
 		s.Provisioner.StartSupervisor = func(ctx context.Context, w workspace.Workspace) error {
 			return s.SignIns.Check(w.ID)
 		}
+		// The session: its presses are provisioner jobs (SessionJob), and
+		// every running workspace's is observed every 15 s.
+		s.Sessions = &wsclaude.Sessions{Workspaces: s.Workspaces, Clock: env.Clock, Random: env.Random,
+			Spec: s.Provisioner.SessionSpec, Containers: &s.Provisioner.Containers, Paused: paused,
+			Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
+		// A stop, rebuild or delete ends the session as End does — SIGTERM
+		// to the wrapper, so claude archives its app session — and closes
+		// the workspace's terminals; it never fails the action, whose
+		// container step ends whatever is left.
 		s.Provisioner.StopSupervisor = func(ctx context.Context, w workspace.Workspace) error {
 			s.Terminals.CloseWorkspace(w.ID)
-			return workspace.Note("No session server runs in the per-workspace mode; the workspace's terminals were closed.")
+			return workspace.Note(s.Sessions.EndForStop(ctx, w.ID) + " The workspace's terminals were closed.")
 		}
 		s.Provisioner.ParkSupervisor = nil
 		s.Provisioner.SupervisorRestart = nil
@@ -466,7 +479,7 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 	}
 	wsRoutes := api.WorkspaceClaudeRoutes{Workspaces: s.Workspaces}
 	if s.SignIns != nil {
-		wsRoutes.Checker = s.SignIns
+		wsRoutes.Checker, wsRoutes.Sessions, wsRoutes.Jobs = s.SignIns, s.Sessions, s.Provisioner
 	}
 	for name, h := range wsRoutes.Handlers() {
 		handlers[name] = h
@@ -486,8 +499,15 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 		signIn = &wsclaude.SignInLauncher{Workspaces: s.Workspaces, Spec: s.Provisioner.SessionSpec,
 			Containers: &s.Provisioner.Containers}
 	}
+	launchers := map[terminal.Kind]terminal.Launcher{terminal.KindSignIn: signIn}
+	if perWorkspace {
+		// View session: attached to the workspace's conversation, never
+		// ending it.
+		launchers[terminal.KindSession] = &wsclaude.ViewLauncher{Workspaces: s.Workspaces,
+			Spec: s.Provisioner.SessionSpec, Containers: &s.Provisioner.Containers}
+	}
 	s.Terminals = &terminal.Manager{Events: s.Events, Clock: env.Clock,
-		Launchers: map[terminal.Kind]terminal.Launcher{terminal.KindSignIn: signIn},
+		Launchers: launchers,
 		Logf:      func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) },
 		// A session ended some way the sign-out route never sees —
 		// `drydock passwd`, an expiry — ends its terminals at the next
@@ -876,6 +896,9 @@ func (s *Server) Serve(ctx context.Context) error {
 	if s.SignIns != nil {
 		if err := s.SignIns.Start(identityWork); err != nil {
 			fmt.Fprintf(os.Stderr, "drydock: sign-in checks: %v\n", err)
+		}
+		if err := s.Sessions.Start(identityWork); err != nil {
+			fmt.Fprintf(os.Stderr, "drydock: session observations: %v\n", err)
 		}
 	}
 	// Reconcile once at boot, beside serving rather than before it: a slow

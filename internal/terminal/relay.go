@@ -30,6 +30,10 @@ const (
 	// (per-workspace-claude design, *What the operator does*). Under the
 	// shared layout it is fleet-wide: one login covers every workspace.
 	KindSignIn Kind = "signin"
+	// KindSession is *View session* (the per-workspace mode): attached to a
+	// workspace's conversation in tmux. Ending the terminal detaches; it
+	// never ends the session.
+	KindSession Kind = "session"
 )
 
 // State is where a relay has got to.
@@ -743,13 +747,19 @@ func (m *Manager) emit(ctx context.Context, kind events.Kind, v View) {
 // message is the sentence for a relay's state. Never built from the stream.
 func message(k Kind, s State, r Reason) string {
 	what := "The terminal"
-	if k == KindSignIn {
+	switch k {
+	case KindSignIn:
 		what = "The sign-in terminal"
+	case KindSession:
+		what = "The session view"
 	}
 	switch s {
 	case Starting:
-		if k == KindSignIn {
+		switch k {
+		case KindSignIn:
 			return "Starting Claude Code to sign in. Follow its prompts, then type /exit."
+		case KindSession:
+			return "Attaching to the Claude Code session."
 		}
 		return "Starting the terminal."
 	case Running:
@@ -757,6 +767,9 @@ func message(k Kind, s State, r Reason) string {
 	}
 	switch r {
 	case ReasonExited:
+		if k == KindSession {
+			return what + " ended: the session is gone, or there was none."
+		}
 		return what + " ended: Claude Code exited."
 	case ReasonClosed:
 		return what + " was closed."

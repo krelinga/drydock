@@ -84,6 +84,12 @@
 // is a job under the same ownership, and ResumeSupervisors is boot adoption's
 // half.
 //
+// SessionJob runs the per-workspace mode's session presses (New, End and
+// Restart session) as jobs under the same ownership, so a press never races
+// a stop, a rebuild or a delete; ErrNotRunning refuses one on a workspace
+// that is not running. In that mode StopSupervisor ends the session and
+// says so, and stopSupervisor unpauses nothing.
+//
 // **One door per workspace**: every change to a workspace's session server
 // after a sign-in is a job too. ResumeAwaitingLogin — called by the identity
 // watch's OnChange when a live login is stored, never from an event

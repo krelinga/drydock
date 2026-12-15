@@ -243,5 +243,6 @@ CREATE TABLE workspace (
   created_at     TEXT,
   last_active_at TEXT
 , pending_approval TEXT, claude_signin TEXT
-  CHECK (claude_signin IN ('signed_in','signed_out','no_organization','unknown')), claude_signin_at TEXT);
+  CHECK (claude_signin IN ('signed_in','signed_out','no_organization','unknown')), claude_signin_at TEXT, claude_session_id TEXT, claude_session_started_at TEXT, claude_session TEXT
+  CHECK (claude_session IN ('none','running','backoff','parked','unknown')), claude_session_detail TEXT, claude_version TEXT, claude_version_fallback INTEGER CHECK (claude_version_fallback IN (0,1)));
 

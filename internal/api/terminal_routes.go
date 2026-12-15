@@ -119,7 +119,14 @@ func (tr TerminalRoutes) open(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, `The body must be {"kind": "signin", "cols": n, "rows": n}.`, "")
 		return
 	}
-	if req.Kind != string(terminal.KindSignIn) {
+	kind := terminal.Kind(req.Kind)
+	switch {
+	case kind == terminal.KindSignIn:
+	case kind == terminal.KindSession && tr.PerWorkspace:
+	case tr.PerWorkspace:
+		WriteError(w, http.StatusBadRequest, CodeBadRequest, `A terminal is "signin" or "session".`, "")
+		return
+	default:
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, `The only terminal is "signin".`, "")
 		return
 	}
@@ -127,17 +134,17 @@ func (tr TerminalRoutes) open(w http.ResponseWriter, r *http.Request) {
 	// workspace's, in its own container.
 	switch {
 	case tr.PerWorkspace && !workspace.ValidID(req.WorkspaceID):
-		WriteError(w, http.StatusBadRequest, CodeBadRequest, `Sign in is per workspace in this mode: give its "workspace_id".`, "")
+		WriteError(w, http.StatusBadRequest, CodeBadRequest, `Terminals are per workspace in this mode: give its "workspace_id".`, "")
 		return
 	case !tr.PerWorkspace && req.WorkspaceID != "":
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, "Sign in is fleet-wide in this mode: it takes no workspace.", "")
 		return
 	}
-	v, err := tr.Terminals.Open(r.Context(), terminal.OpenRequest{Owner: who, Kind: terminal.KindSignIn, WorkspaceID: req.WorkspaceID,
+	v, err := tr.Terminals.Open(r.Context(), terminal.OpenRequest{Owner: who, Kind: kind, WorkspaceID: req.WorkspaceID,
 		Cols: req.Cols, Rows: req.Rows})
 	switch {
 	case errors.Is(err, terminal.ErrInProgress):
-		WriteError(w, http.StatusConflict, CodeInProgress, "A sign-in terminal is already open.", v.ID)
+		WriteError(w, http.StatusConflict, CodeInProgress, "That terminal is already open.", v.ID)
 	case errors.Is(err, terminal.ErrTooMany):
 		WriteError(w, http.StatusConflict, CodeTooManyTerminals, "This device has too many terminals open. End one first.", "")
 	case errors.Is(err, terminal.ErrBadSize):

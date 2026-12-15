@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strconv"
@@ -217,6 +218,134 @@ func (m Manager) ExecCmd(s SessionSpec, argv []string) (subproc.Cmd, error) {
 		return subproc.Cmd{}, err
 	}
 	return subproc.Cmd{Name: "devcontainer", Args: withDockerPath(args, dp)}, nil
+}
+
+// The per-workspace mode's session (per-workspace-claude design, stage 2):
+// the Feature's drydock-session wrapper in a tmux session named drydock,
+// started by devcontainer exec (ExecCmd), and observed and ended by `docker
+// exec` as the remote user's uid (ClaudeUID, which the dev container CLI
+// gives every remote user), like SignalSession. Each script is a constant;
+// its only parameters are integers given as positional arguments.
+
+// TmuxSession is the session's tmux session name; its targets use the exact
+// form, =drydock, never a prefix match.
+const TmuxSession = "drydock"
+
+// SessionStateDir is where the wrapper writes its state and version files
+// (the Feature's drydock-session, DRYDOCK_SESSION_DIR's default).
+const SessionStateDir = "/tmp/drydock-session"
+
+// observeScript prints four lines: tmux=up|down, state=<the state file's
+// first line>, version=<the version file's first line>, which=<its second>,
+// each read bounded.
+const observeScript = `d=` + SessionStateDir + `; ` +
+	`if tmux has-session -t =` + TmuxSession + ` 2>/dev/null; then echo tmux=up; else echo tmux=down; fi; ` +
+	`printf 'state=%s\n' "$(head -c 64 "$d/state" 2>/dev/null | head -n 1)"; ` +
+	`printf 'version=%s\n' "$(head -c 512 "$d/version" 2>/dev/null | sed -n 1p)"; ` +
+	`printf 'which=%s\n' "$(head -c 1024 "$d/version" 2>/dev/null | sed -n 2p)"`
+
+// endScript is End session: SIGTERM to the pane's process — the wrapper,
+// which stops looping and forwards it to claude, which archives its app
+// session — then up to $1 seconds for the session to end by itself, then
+// kill-session. Exit 3: there was no session.
+const endScript = `p=$(tmux list-panes -s -t =` + TmuxSession + `: -F '#{pane_pid}' 2>/dev/null | head -n 1); ` +
+	`[ -n "$p" ] || exit 3; kill -TERM "$p" 2>/dev/null; i=0; ` +
+	`while tmux has-session -t =` + TmuxSession + ` 2>/dev/null && [ "$i" -lt "$1" ]; do sleep 1; i=$((i+1)); done; ` +
+	`tmux kill-session -t =` + TmuxSession + ` 2>/dev/null; exit 0`
+
+// SessionObservation is what one observation read.
+type SessionObservation struct {
+	// Up is whether the tmux session exists.
+	Up bool
+	// State is the wrapper's state file's word, as read.
+	State string
+	// Version is the first line of the wrapper's version file (claude
+	// --version), and Which its second (drydock-claude-which).
+	Version, Which string
+}
+
+// ErrNoSession: End found no session to end.
+var ErrNoSession = errors.New("container: no session is running")
+
+// sessionExec runs a constant script by docker exec as the remote user's uid
+// in the workspace's one running container.
+func (m Manager) sessionExec(ctx context.Context, workspaceID, script string, stdout io.Writer, args ...string) (subproc.Result, error) {
+	if !workspaceIDPattern.MatchString(workspaceID) {
+		return subproc.Result{}, fmt.Errorf("container: %q is not a workspace id", workspaceID)
+	}
+	if m.ClaudeUID <= 0 {
+		return subproc.Result{}, errors.New("container: no remote user uid")
+	}
+	ids, err := m.findRunning(ctx, workspaceID)
+	if err != nil {
+		return subproc.Result{}, err
+	}
+	switch len(ids) {
+	case 0:
+		return subproc.Result{}, ErrNotRunning
+	case 1:
+	default:
+		return subproc.Result{}, ErrAmbiguous
+	}
+	var stderr bytes.Buffer
+	argv := append([]string{"exec", "-u", strconv.Itoa(m.ClaudeUID), "--", ids[0], "sh", "-c", script, "sh"}, args...)
+	res := m.Run.Run(ctx, subproc.Cmd{Name: "docker", Args: argv, Stdout: stdout, Stderr: limit(&stderr, 16<<10)})
+	if res.Err != nil {
+		return res, fmt.Errorf("docker exec: %w", res.Err)
+	}
+	return res, nil
+}
+
+// ObserveSession reads the session's tmux and the wrapper's files: one exec.
+// The container's answer is its own to forge, which harms only its card.
+func (m Manager) ObserveSession(ctx context.Context, workspaceID string) (SessionObservation, error) {
+	var out bytes.Buffer
+	res, err := m.sessionExec(ctx, workspaceID, observeScript, limit(&out, 4<<10))
+	if err != nil {
+		return SessionObservation{}, err
+	}
+	if res.ExitCode != 0 {
+		return SessionObservation{}, fmt.Errorf("docker exec: the session observation exited %d", res.ExitCode)
+	}
+	var o SessionObservation
+	seen := false
+	for _, line := range strings.Split(out.String(), "\n") {
+		k, v, _ := strings.Cut(line, "=")
+		v = strings.TrimSpace(v)
+		switch k {
+		case "tmux":
+			o.Up, seen = v == "up", true
+		case "state":
+			o.State = v
+		case "version":
+			o.Version = v
+		case "which":
+			o.Which = v
+		}
+	}
+	if !seen {
+		return SessionObservation{}, errors.New("container: the session observation printed nothing")
+	}
+	return o, nil
+}
+
+// EndSession is End session: the wrapper is sent SIGTERM and given wait
+// seconds to end its session, then the tmux session is killed.
+// ErrNoSession when none was running.
+func (m Manager) EndSession(ctx context.Context, workspaceID string, wait int) error {
+	if wait < 0 || wait > 120 {
+		return fmt.Errorf("container: wait %d is out of range", wait)
+	}
+	res, err := m.sessionExec(ctx, workspaceID, endScript, io.Discard, strconv.Itoa(wait))
+	switch {
+	case err != nil:
+		return err
+	case res.ExitCode == 3:
+		return ErrNoSession
+	case res.ExitCode != 0:
+		return fmt.Errorf("docker exec: ending the session exited %d", res.ExitCode)
+	}
+	return nil
 }
 
 // SessionSignal names the signals SignalSession sends. Alive sends none and

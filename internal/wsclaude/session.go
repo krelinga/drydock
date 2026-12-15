@@ -1,0 +1,433 @@
+package wsclaude
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/krelinga/drydock/internal/container"
+	"github.com/krelinga/drydock/internal/life"
+	"github.com/krelinga/drydock/internal/subproc"
+	"github.com/krelinga/drydock/internal/sys"
+	"github.com/krelinga/drydock/internal/terminal"
+	"github.com/krelinga/drydock/internal/workspace"
+)
+
+// The session (per-workspace-claude design, *What the operator does*): one
+// conversation per workspace, the Feature's drydock-session wrapper in the
+// tmux session drydock, started, ended and restarted by the operator's
+// presses — each a provisioner job — and observed every ObserveInterval.
+
+// Bounds, on the injected clock.
+const (
+	// ObserveInterval is how often every running workspace's session is
+	// read (*Operations*: every 15 s).
+	ObserveInterval = 15 * time.Second
+	// ObserveTimeout bounds one observation's exec.
+	ObserveTimeout = 20 * time.Second
+	// StartTimeout bounds New's and Restart's tmux new-session.
+	StartTimeout = time.Minute
+	// EndWait is how long End gives the wrapper, after its SIGTERM, to end
+	// its session — claude archiving its app session — before the tmux
+	// session is killed; EndTimeout bounds End's exec as a whole.
+	EndWait    = 15
+	EndTimeout = 45 * time.Second
+)
+
+// Refusals of a session press, made before a job is admitted.
+var (
+	// ErrNotSignedIn: New and Restart need `auth status` to have said
+	// signed_in — loggedIn with an orgId — or --remote-control would be
+	// ignored silently (Spike 06 #8).
+	ErrNotSignedIn = errors.New("wsclaude: the workspace's Claude Code is not signed in")
+	// ErrSessionRunning: New while a session is running, backing off or
+	// parked: one at a time.
+	ErrSessionRunning = errors.New("wsclaude: a session is already running")
+	// ErrNoSession: Restart of a workspace that never had a New session.
+	ErrNoSession = errors.New("wsclaude: the workspace has no session to restart")
+)
+
+// Session kinds, as the provisioner's job kinds name them.
+const (
+	JobSessionNew     = "session_new"
+	JobSessionEnd     = "session_end"
+	JobSessionRestart = "session_restart"
+)
+
+// Sessions runs the session presses' bodies and observes every running
+// workspace's session. Set the fields, then Start it.
+type Sessions struct {
+	Workspaces *workspace.Store
+	Clock      sys.Clock
+	Random     io.Reader
+	// Spec is how to exec into the workspace's container (provision's
+	// SessionSpec). Containers is read per call (a test's seam).
+	Spec       func(ctx context.Context, id string) (container.SessionSpec, error)
+	Containers *container.Manager
+	// Paused reports whether the workspace's container is paused, before an
+	// observation; nil observes every running workspace.
+	Paused func(ctx context.Context, id string) (bool, error)
+	Logf   func(string, ...any)
+
+	c life.Coalescer[struct{}, struct{}]
+}
+
+func (s *Sessions) logf(f string, a ...any) {
+	if s.Logf != nil {
+		s.Logf(f, a...)
+	}
+}
+
+// Start runs the observation worker under g: every ObserveInterval, every
+// running workspace. Call it once.
+func (s *Sessions) Start(g *life.Group) error {
+	s.c.Work = s.sweep
+	s.c.Clock = s.Clock
+	s.c.Interval = ObserveInterval
+	return s.c.Start(g, "claude session observations")
+}
+
+// Allowed is a press's refusal, if any, read before its job: New and
+// Restart need the workspace signed in; New, no session live; Restart, a
+// session it can resume. End is always allowed (it ends nothing when there
+// is nothing).
+func (s *Sessions) Allowed(ctx context.Context, id, kind string) error {
+	if kind == JobSessionEnd {
+		return nil
+	}
+	v, err := s.Workspaces.View(ctx, id)
+	if err != nil {
+		return err
+	}
+	c := v.Claude
+	if c == nil || c.SignIn == nil || *c.SignIn != "signed_in" {
+		return ErrNotSignedIn
+	}
+	live := c.Session != nil && (*c.Session == "running" || *c.Session == "backoff" || *c.Session == "parked")
+	switch kind {
+	case JobSessionNew:
+		if live {
+			return ErrSessionRunning
+		}
+	case JobSessionRestart:
+		sid, err := s.Workspaces.ClaudeSessionID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if sid == "" {
+			return ErrNoSession
+		}
+	default:
+		return fmt.Errorf("wsclaude: %q is not a session press", kind)
+	}
+	return nil
+}
+
+// Body is the job a press runs, by kind.
+func (s *Sessions) Body(kind string) func(ctx context.Context, id string) error {
+	switch kind {
+	case JobSessionNew:
+		return s.New
+	case JobSessionEnd:
+		return s.End
+	case JobSessionRestart:
+		return s.Restart
+	}
+	return nil
+}
+
+// New starts a new conversation: a fresh uuid stored on the row, then the
+// wrapper in tmux by argv — `tmux new-session -d -s drydock --
+// drydock-session <uuid> <name>` — with no secret in its argv or any tmux
+// -e: the wrapper fetches them inside the pane. The name is the
+// repository's, which the app lists the session under.
+func (s *Sessions) New(ctx context.Context, id string) error {
+	uuid, err := newUUID(s.Random)
+	if err != nil {
+		return s.fail(ctx, id, "Drydock could not make the session's id.", err)
+	}
+	return s.start(ctx, id, &uuid)
+}
+
+// Restart is End, then the wrapper started again with the stored uuid: it
+// resumes the newest conversation in the folder once that uuid's transcript
+// exists (decision 12). What puts an update or a secret change into effect.
+func (s *Sessions) Restart(ctx context.Context, id string) error {
+	if err := s.end(ctx, id); err != nil && !errors.Is(err, container.ErrNoSession) {
+		return s.fail(ctx, id, "Drydock could not end the session, so it did not start it again.", err)
+	}
+	return s.start(ctx, id, nil)
+}
+
+// End ends the session: SIGTERM to the wrapper, which forwards it to claude
+// (archiving the app session cleanly), then the tmux session.
+func (s *Sessions) End(ctx context.Context, id string) error {
+	if err := s.end(ctx, id); err != nil && !errors.Is(err, container.ErrNoSession) {
+		return s.fail(ctx, id, "Drydock could not end the session.", err)
+	}
+	return s.settle(ctx, id, nil)
+}
+
+// EndForStop is End for a stop, rebuild or delete: the same signal, never
+// failing the action (the container step ends what is left), and saying
+// what happened.
+func (s *Sessions) EndForStop(ctx context.Context, id string) string {
+	err := s.end(ctx, id)
+	switch {
+	case err == nil:
+		return "Ended the Claude Code session, SIGTERM first, so its app session is archived."
+	case errors.Is(err, container.ErrNoSession), errors.Is(err, container.ErrNotRunning):
+		return "No Claude Code session was running."
+	}
+	s.logf("drydock: workspace %s: ending the session: %v", id, err)
+	return "The Claude Code session could not be ended cleanly, so it ends with the container."
+}
+
+func (s *Sessions) end(ctx context.Context, id string) error {
+	ectx, cancel := sys.WithTimeout(ctx, s.Clock, EndTimeout)
+	defer cancel()
+	return s.Containers.EndSession(ectx, id, EndWait)
+}
+
+// start runs the wrapper in tmux; uuid nil reuses the stored one.
+func (s *Sessions) start(ctx context.Context, id string, uuid *string) error {
+	if uuid == nil {
+		sid, err := s.Workspaces.ClaudeSessionID(ctx, id)
+		if err != nil || sid == "" {
+			return s.fail(ctx, id, "The workspace has no session to restart: press New session.", err)
+		}
+		uuid = &sid
+	}
+	spec, err := s.Spec(ctx, id)
+	if err != nil {
+		return s.fail(ctx, id, "Drydock could not read the workspace.", err)
+	}
+	cmd, err := s.Containers.ExecCmd(spec, StartArgv(*uuid, sessionName(spec)))
+	if err != nil {
+		return s.fail(ctx, id, "Drydock could not start the session.", err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = io.Discard, &capWriter{b: &stderr, n: 4 << 10}
+	sctx, cancel := sys.WithTimeout(ctx, s.Clock, StartTimeout)
+	res := s.Containers.Run.Run(sctx, cmd)
+	cancel()
+	if res.Err != nil || res.ExitCode != 0 {
+		s.logf("drydock: workspace %s: tmux new-session exited %d: %v: %s", id, res.ExitCode, res.Err, strings.TrimSpace(stderr.String()))
+		return s.fail(ctx, id, "Drydock could not start the session in the workspace's container.",
+			fmt.Errorf("tmux new-session exited %d: %v", res.ExitCode, res.Err))
+	}
+	now := s.Clock.Now()
+	return s.settle(ctx, id, &workspace.ClaudeUpdate{SessionID: uuid, SessionStartedAt: &now})
+}
+
+// StartArgv is the session's tmux argv: no shell, no -e, no secret.
+func StartArgv(uuid, name string) []string {
+	return []string{"tmux", "new-session", "-d", "-s", container.TmuxSession, "--", "drydock-session", uuid, name}
+}
+
+// sessionName is the repository's short name, from the spec's remote env.
+func sessionName(spec container.SessionSpec) string {
+	full := spec.RemoteEnv["DRYDOCK_REPO"]
+	name := full[strings.LastIndex(full, "/")+1:]
+	if name == "" {
+		name = "workspace"
+	}
+	return name
+}
+
+// fail records the press's sentence and returns its error, so the job ends
+// failed and the card says why.
+func (s *Sessions) fail(ctx context.Context, id, sentence string, err error) error {
+	if err == nil {
+		err = errors.New(sentence)
+	}
+	s.settle(ctx, id, &workspace.ClaudeUpdate{SessionDetail: &sentence})
+	return fmt.Errorf("%s: %w", sentence, err)
+}
+
+// settle observes the session now and records it, announced whether or not
+// it changed, with u's changes and the detail cleared unless u sets one.
+func (s *Sessions) settle(ctx context.Context, id string, u *workspace.ClaudeUpdate) error {
+	up := workspace.ClaudeUpdate{}
+	if u != nil {
+		up = *u
+	}
+	if up.SessionDetail == nil {
+		clear := ""
+		up.SessionDetail = &clear
+	}
+	if obs, ok := s.observe(ctx, id); ok {
+		up.Session, up.Version, up.VersionFallback = obs.Session, obs.Version, obs.VersionFallback
+	}
+	_, err := s.Workspaces.UpdateClaude(ctx, id, up, workspace.ClaudeWrite{Always: true})
+	return err
+}
+
+// observe reads the session, bounded; ok false when it could not.
+func (s *Sessions) observe(ctx context.Context, id string) (workspace.ClaudeUpdate, bool) {
+	octx, cancel := sys.WithTimeout(ctx, s.Clock, ObserveTimeout)
+	defer cancel()
+	if s.Paused != nil {
+		if p, err := s.Paused(octx, id); err != nil || p {
+			return workspace.ClaudeUpdate{}, false
+		}
+	}
+	o, err := s.Containers.ObserveSession(octx, id)
+	if err != nil {
+		if ctx.Err() == nil && !errors.Is(err, container.ErrNotRunning) {
+			s.logf("drydock: workspace %s: observing the session: %v", id, err)
+		}
+		return workspace.ClaudeUpdate{}, false
+	}
+	return fromObservation(o), true
+}
+
+// fromObservation reads an observation into the row's terms. The container
+// wrote every byte, so nothing is trusted beyond its own card: an unknown
+// state is unknown, a version is kept only as a short printable line.
+func fromObservation(o container.SessionObservation) workspace.ClaudeUpdate {
+	state := "none"
+	if o.Up {
+		state = "unknown"
+		switch o.State {
+		case "running", "backoff", "parked":
+			state = o.State
+		}
+	}
+	u := workspace.ClaudeUpdate{Session: &state}
+	if v := printable(o.Version, 128); v != "" && v != "unknown" {
+		u.Version = &v
+		fallback := strings.HasPrefix(o.Which, "fallback ")
+		u.VersionFallback = &fallback
+	}
+	return u
+}
+
+func printable(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if len(s) > n {
+		return ""
+	}
+	for _, r := range s {
+		if !unicode.IsPrint(r) {
+			return ""
+		}
+	}
+	return s
+}
+
+// sweep is one observation round: every running workspace, a few at once,
+// each recorded only when it changed, marked periodic.
+func (s *Sessions) sweep(ctx context.Context, _ []struct{}) (struct{}, error) {
+	ws, err := s.Workspaces.List(ctx)
+	if err != nil {
+		return struct{}{}, err
+	}
+	slots := make(chan struct{}, DefaultParallel)
+	var wg sync.WaitGroup
+	for _, w := range ws {
+		if ctx.Err() != nil {
+			break
+		}
+		if w.State != workspace.Running {
+			continue
+		}
+		slots <- struct{}{}
+		wg.Add(1)
+		go func(id string) {
+			defer func() { <-slots; wg.Done() }()
+			u, ok := s.observe(ctx, id)
+			if !ok || ctx.Err() != nil {
+				return
+			}
+			if _, err := s.Workspaces.UpdateClaude(ctx, id, u, workspace.ClaudeWrite{Periodic: true}); err != nil && !errors.Is(err, workspace.ErrNotFound) {
+				s.logf("drydock: workspace %s: recording its session: %v", id, err)
+			}
+		}(w.ID)
+	}
+	wg.Wait()
+	return struct{}{}, nil
+}
+
+// newUUID is a random (version 4) UUID, lowercase, as the wrapper requires.
+func newUUID(r io.Reader) (string, error) {
+	var b [16]byte
+	if _, err := io.ReadFull(r, b[:]); err != nil {
+		return "", err
+	}
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+type capWriter struct {
+	b *bytes.Buffer
+	n int
+}
+
+func (w *capWriter) Write(p []byte) (int, error) {
+	if room := w.n - w.b.Len(); room > 0 {
+		if len(p) > room {
+			w.b.Write(p[:room])
+		} else {
+			w.b.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+// ViewArgv is *View session*: the web terminal attached to the session.
+var ViewArgv = []string{"tmux", "attach-session", "-t", "=" + container.TmuxSession}
+
+var _ terminal.Launcher = (*ViewLauncher)(nil)
+
+// ViewLauncher is the terminal.KindSession launcher: `tmux attach-session
+// -t =drydock` by devcontainer exec in the workspace's running container.
+// Its end never touches the session: a viewer leaving, idle or signed out,
+// detaches; only End session ends the conversation.
+type ViewLauncher struct {
+	Workspaces *workspace.Store
+	Spec       func(ctx context.Context, id string) (container.SessionSpec, error)
+	Containers *container.Manager
+}
+
+// Launch implements terminal.Launcher.
+func (l *ViewLauncher) Launch(ctx context.Context, id, workspaceID string, cols, rows int) (*terminal.Proc, error) {
+	if workspaceID == "" {
+		return nil, &LaunchError{Message: "View session is a workspace's: open it from its card.", Detail: "no workspace"}
+	}
+	w, err := l.Workspaces.Get(ctx, workspaceID)
+	if err != nil {
+		return nil, &LaunchError{Message: "The workspace is gone.", Detail: err.Error()}
+	}
+	if w.State != workspace.Running {
+		return nil, &LaunchError{Message: "The session runs in the workspace's container, and the workspace is not running.", Detail: errNotRunning.Error()}
+	}
+	spec, err := l.Spec(ctx, workspaceID)
+	if err != nil {
+		return nil, &LaunchError{Message: "Drydock could not read the workspace.", Detail: err.Error()}
+	}
+	cmd, err := l.Containers.ExecCmd(spec, ViewArgv)
+	if err != nil {
+		return nil, &LaunchError{Message: "The session could not be opened.", Detail: err.Error()}
+	}
+	pty, ok := subproc.Underlying(l.Containers.Run).(subproc.PTYRunner)
+	if !ok {
+		return nil, &LaunchError{Message: "The session could not be opened.", Detail: "the runner cannot start a terminal"}
+	}
+	p, err := terminal.StartProc(pty, cmd, cols, rows)
+	if err != nil {
+		return nil, &LaunchError{Message: "The session could not be opened: Drydock could not run devcontainer exec.", Detail: err.Error()}
+	}
+	return p, nil
+}
+
+// Remove implements terminal.Launcher: nothing — the conversation outlives
+// every viewer.
+func (l *ViewLauncher) Remove(context.Context, string, bool) error { return nil }
