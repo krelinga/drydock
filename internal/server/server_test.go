@@ -859,6 +859,7 @@ func TestRefusesAChangedLabelPrefix(t *testing.T) {
 // workspace was built for the recorded layout (per-workspace-claude design,
 // *Operations*). The mode on a fresh database is the flag's.
 func TestRefusesAChangedClaudeMode(t *testing.T) {
+	t.Cleanup(config.AllowUnbuiltPerWorkspaceForTests())
 	dir := t.TempDir()
 	cfg := testConfig(t, dir)
 	cfg.ClaudeMode = config.ClaudePerWorkspace

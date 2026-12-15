@@ -29,6 +29,12 @@ const ClaudeConfigMountPoint = "/home/vscode/.claude"
 // shared: every workspace's login lives in it.
 const LabelClaudeConfig = "claude-config"
 
+// SharedVolumeLabelValue is the shared volume's LabelClaudeConfig value. A
+// workspace's own volume (the per-workspace mode) carries its id there
+// instead, so the shared volume is recognised by this exact value, never by
+// the key alone. identity.DockerSource holds the watch to the same value.
+const SharedVolumeLabelValue = "true"
+
 var (
 	// ErrForeignVolume: a volume of the configured name exists, and this
 	// Drydock did not make it.
@@ -63,7 +69,7 @@ func (m Manager) EnsureClaudeVolume(ctx context.Context, name string) (created b
 		var stderr bytes.Buffer
 		res := m.Run.Run(ctx, subproc.Cmd{Name: "docker",
 			Args: []string{"volume", "create", "--driver", "local",
-				"--label", m.key(LabelClaudeConfig) + "=true", "--", name},
+				"--label", m.key(LabelClaudeConfig) + "=" + SharedVolumeLabelValue, "--", name},
 			Stdout: limit(&bytes.Buffer{}, 64<<10), Stderr: limit(&stderr, 64<<10)})
 		if err := failed("docker volume create", res, &stderr); err != nil {
 			return false, err
@@ -235,6 +241,11 @@ func (m Manager) checkVolume(v volumeInspect, owner string) error {
 	}
 	if owner != "" && got != owner {
 		return fmt.Errorf("%w: %q is labelled %s=%q, not this workspace's id", ErrForeignVolume, name, m.key(LabelClaudeConfig), got)
+	}
+	// The shared volume's label is exactly "true": a workspace's own volume
+	// carries the same key valued with its id, and is never the shared one.
+	if owner == "" && got != SharedVolumeLabelValue {
+		return fmt.Errorf("%w: %q is labelled %s=%q, a workspace's own volume, not the shared one", ErrForeignVolume, name, m.key(LabelClaudeConfig), got)
 	}
 	if v.Driver != "local" {
 		return fmt.Errorf("%w: %q uses the %q driver", ErrVolumeNotLocal, name, v.Driver)

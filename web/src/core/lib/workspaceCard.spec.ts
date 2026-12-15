@@ -6,9 +6,9 @@ import { emptyEntities, reduce, reduceAll, type Repo, type Workspace } from '../
 import type { StreamEvent } from '../types'
 import {
   CLONE_FAILS_AT_UP, CLONE_OK, DELETE_RESUMED, DELETE_STUCK, STOP_FAILED_DETAIL, STOP_FAILS, STOP_OK, STUCK_DETAIL, WS,
-  WS2, listBody, stateEvent, ws2View, wsView,
+  WS2, actionEvent, listBody, stateEvent, ws2View, wsView,
 } from '../reducer.fixtures'
-import { cardStatus, rowAction, stoppable, withRoom } from './workspaceCard'
+import { actionStepTitle, cardStatus, rowAction, stoppable, withRoom } from './workspaceCard'
 
 const at = (n: number) => reduceAll(emptyEntities(), CLONE_OK.slice(0, n).map((event) => ({ type: 'event' as const, event }))).workspaces[WS]!
 
@@ -110,6 +110,16 @@ describe('the card while a stop or a delete runs (Phase 6)', () => {
     })
     // Control: a plain deleting with no annotation is just Deleting….
     expect(cardStatus(listed(withState('deleting')))).toMatchObject({ line: 'Deleting…', action: null })
+  })
+
+  it('the per-workspace mode\'s claude_volume sub-step reads as words, never its name', () => {
+    const volume = [...DELETE_STUCK.slice(0, 7), actionEvent(97, WS, 'delete', 'claude_volume', 'started')]
+    expect(cardStatus(listed(wsAfter(volume)))).toMatchObject({
+      line: 'Deleting · removing the Claude Code volume…', action: null,
+    })
+    expect(actionStepTitle('claude_volume')).toBe('Removing the Claude Code volume')
+    // Control: a name with no label is shown as it came.
+    expect(actionStepTitle('something_new')).toBe('Something_new')
   })
 
   it('the row of a stuck delete offers Delete again too, and never Clone', () => {

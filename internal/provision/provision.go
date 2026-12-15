@@ -66,8 +66,10 @@
 // volume instead, <prefix>-claude-<id> labelled <prefix>.claude-config=<id>,
 // by the same rules (container.EnsureWorkspaceClaudeVolume), up mounts that,
 // a rebuild keeps it, and a delete removes it in a claude_volume sub-step
-// after its containers — refusing, and keeping, one labelled for anything
-// else; the shared volume is never made, mounted or removed. Step 7
+// after its broker socket closes — refusing, and keeping, one labelled for
+// anything else. Provisioning then never makes, mounts or removes the shared
+// volume (Sign in and the identity watch still use it until stage 2 moves
+// them into the workspace's container). Step 7
 // also runs `claude --version` and requires classify.ClaudeCodeVersion. Step 8
 // hands the running workspace to the supervisor (StartSupervisor) and does not
 // wait for serving; SessionSpec is how the supervisor execs in (the override
@@ -346,8 +348,9 @@ type Provisioner struct {
 	// per-workspace-claude design): step 4 makes the workspace's own config
 	// volume (container.EnsureWorkspaceClaudeVolume) in place of the shared
 	// one, up mounts that at the same CLAUDE_CONFIG_DIR, and a delete removes
-	// it (SubClaudeVolume). ClaudeVolume, the shared volume, is then never
-	// made, mounted or removed.
+	// it (SubClaudeVolume). Provisioning then never makes, mounts or removes
+	// ClaudeVolume, the shared volume; Sign in and the identity watch, which
+	// are not provisioning, still use it until stage 2 moves them.
 	PerWorkspaceClaude bool
 	// ClaudeCodeVersion is the Claude Code version step 7 requires `claude
 	// --version` to report: classify.ClaudeCodeVersion, the version whose

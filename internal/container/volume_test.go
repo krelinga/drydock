@@ -124,6 +124,9 @@ func TestEnsureClaudeVolumeRefusesForeignAndNetworkVolumes(t *testing.T) {
 		{"accepted with empty options", `{"Name":"v1","Driver":"local",` + label + `,"Options":{}}`, nil},
 		{"no label", `{"Name":"v1","Driver":"local","Labels":null}`, ErrForeignVolume},
 		{"another prefix", `{"Name":"v1","Driver":"local","Labels":{"drydock.test.other.claude-config":"true"}}`, ErrForeignVolume},
+		// A workspace's own volume (the per-workspace mode): our key, its id.
+		{"a workspace's own volume", `{"Name":"v1","Driver":"local","Labels":{"drydock.claude-config":"01J00000000000000000000001"}}`, ErrForeignVolume},
+		{"an empty value", `{"Name":"v1","Driver":"local","Labels":{"drydock.claude-config":""}}`, ErrForeignVolume},
 		{"nfs through the local driver", `{"Name":"v1","Driver":"local",` + label + `,"Options":{"type":"nfs","o":"addr=10.0.0.2,rw","device":":/export/claude"}}`, ErrVolumeNotLocal},
 		{"cifs through the local driver", `{"Name":"v1","Driver":"local",` + label + `,"Options":{"type":"cifs","device":"//nas/claude"}}`, ErrVolumeNotLocal},
 		{"another driver", `{"Name":"v1","Driver":"rclone",` + label + `}`, ErrVolumeNotLocal},

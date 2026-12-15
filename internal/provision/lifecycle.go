@@ -288,17 +288,19 @@ func (p *Provisioner) deleteJob(ctx context.Context, id string) error {
 			}
 			return workspace.Note(said + " " + p.removeBuiltImages(ctx, w))
 		}},
+		// The socket and its directory: the containers are gone, so no mount
+		// names the directory any more.
+		{SubBrokerSocket, func(context.Context) error { return p.removeSocket(id) }},
 	}
 	if p.PerWorkspaceClaude {
 		// The workspace's own config volume, its login and conversation
 		// history with it (per-workspace-claude design, decision 2): no
-		// container uses it any more. Never the shared volume.
+		// container uses it any more. Never the shared volume. After the
+		// broker socket, so a volume that cannot go never holds GitHub
+		// access open.
 		steps = append(steps, subStep{SubClaudeVolume, func(ctx context.Context) error { return p.removeClaudeVolume(ctx, id) }})
 	}
 	steps = append(steps, []subStep{
-		// The socket and its directory: the containers are gone, so no mount
-		// names the directory any more.
-		{SubBrokerSocket, func(context.Context) error { return p.removeSocket(id) }},
 		{SubFiles, func(ctx context.Context) error {
 			helped, err := removeWorkspaceDir(ctx, p.Workspaces.Root, w, p.Containers.RemoveContents)
 			switch {
@@ -357,7 +359,9 @@ func (p *Provisioner) removeClaudeVolume(ctx context.Context, id string) error {
 	removed, err := p.Containers.RemoveWorkspaceClaudeVolume(ctx, id)
 	switch {
 	case errors.Is(err, container.ErrForeignVolume):
-		return workspace.Public("A Docker volume with this workspace's Claude Code volume's name is not labelled as this workspace's, so Drydock left it alone.", err)
+		name, _ := p.Containers.WorkspaceClaudeVolume(id)
+		return workspace.Public(fmt.Sprintf("The Docker volume %s has this workspace's Claude Code volume's name but is not labelled as this workspace's, so Drydock left it alone. "+
+			"Check what made it (docker volume inspect %s: another Drydock's label prefix, or a hand); once you are sure it is not another Drydock's, remove it with docker volume rm %s, then delete the workspace again.", name, name, name), err)
 	case err != nil:
 		return workspace.Public("docker could not remove the workspace's Claude Code volume.", err)
 	case !removed:

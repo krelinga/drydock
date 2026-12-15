@@ -156,7 +156,9 @@
 // image a container still uses.
 //
 // EnsureClaudeVolume (§6 step 4, and the login's first act, so the two never
-// disagree) makes the shared credential volume local and labelled, refuses a
+// disagree) makes the shared credential volume local and labelled
+// <prefix>.claude-config=true (exactly that value: a workspace's own volume
+// carries its id there, and is never taken for the shared one), refuses a
 // foreign or non-local one, and then runs the **owner helper**
 // (volumeowner.go: the pinned busybox as root with only CHOWN, FOWNER and
 // DAC_OVERRIDE, --network none, the volume alone, label

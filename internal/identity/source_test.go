@@ -245,6 +245,9 @@ func TestAForeignVolumeIsNotRead(t *testing.T) {
 		{"no labels", "null\n"},
 		{"other labels", `{"com.example":"x"}` + "\n"},
 		{"another Drydock's", `{"drydock.other.claude-config":"true"}` + "\n"},
+		// A workspace's own volume (the per-workspace mode): our key, its id.
+		{"a workspace's own", `{"drydock.test.claude-config":"01J00000000000000000000001"}` + "\n"},
+		{"an empty value", `{"drydock.test.claude-config":""}` + "\n"},
 	} {
 		r := &scripted{answers: map[string]func(subproc.Cmd) subproc.Result{
 			"volume ls":      write("drydock-claude-config\n", 0),

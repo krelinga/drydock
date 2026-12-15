@@ -312,8 +312,14 @@ func (d DockerSource) checkLabel(ctx context.Context) error {
 		return &ReadError{Problem: ProblemDocker, Detail: "docker volume inspect: the labels are not a JSON object"}
 	}
 	key := d.LabelPrefix + "." + LabelVolume
-	if _, ok := labels[key]; !ok {
+	v, ok := labels[key]
+	if !ok {
 		return &ReadError{Problem: ProblemForeign, Detail: fmt.Sprintf("volume %q has no %s label", d.Volume, key)}
+	}
+	// Exactly the shared volume's value: a workspace's own volume carries
+	// the same key valued with its id (container.SharedVolumeLabelValue).
+	if v != container.SharedVolumeLabelValue {
+		return &ReadError{Problem: ProblemForeign, Detail: fmt.Sprintf("volume %q is labelled %s=%q, a workspace's own volume, not the shared one", d.Volume, key, v)}
 	}
 	return nil
 }

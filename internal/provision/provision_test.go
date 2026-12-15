@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -647,7 +648,7 @@ esac`
 	if _, err := e.p.Workspaces.Get(ctx, first.ID); !errors.Is(err, workspace.ErrNotFound) {
 		t.Fatalf("the row survived: %v; actions %v", err, e.actions(t, first.ID))
 	}
-	seq := sequence(ActDelete, SubSessionServer, SubContainers, SubClaudeVolume, SubBrokerSocket, SubFiles)
+	seq := sequence(ActDelete, SubSessionServer, SubContainers, SubBrokerSocket, SubClaudeVolume, SubFiles)
 	if got := e.actions(t, first.ID); strings.Join(got, " ") != strings.Join(seq, " ") {
 		t.Errorf("actions\n got %v\nwant %v", got, seq)
 	}
@@ -669,11 +670,18 @@ esac`
 		t.Fatal(err)
 	}
 	e.p.idle()
-	if v := e.view(t, third.ID); v.State != workspace.Deleting || !strings.Contains(deref(v.StateDetail), "not labelled as this workspace's") {
+	if v := e.view(t, third.ID); v.State != workspace.Deleting || !strings.Contains(deref(v.StateDetail), "not labelled as this workspace's") || !strings.Contains(deref(v.StateDetail), "docker volume rm "+vol(third.ID)) {
 		t.Errorf("a foreign volume: %s (%s)", v.State, deref(v.StateDetail))
 	}
 	if !exists(vol(third.ID)) {
 		t.Error("a volume labelled for another workspace was removed")
+	}
+	// The halt comes after GitHub access closed, never before.
+	e.broker.mu.Lock()
+	removedSocket := slices.Contains(e.broker.removed, third.ID)
+	e.broker.mu.Unlock()
+	if !removedSocket {
+		t.Error("a delete halted on the volume left the workspace's broker socket in place")
 	}
 
 	// Control: the shared mode deletes with no claude_volume sub-step.

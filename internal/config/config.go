@@ -27,11 +27,13 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/publicsuffix"
@@ -295,6 +297,36 @@ func ParseClaudeMode(s string) (ClaudeMode, error) {
 	return "", fmt.Errorf("claude mode %q must be %q or %q", s, ClaudeShared, ClaudePerWorkspace)
 }
 
+// ErrClaudeModeNotBuilt: the per-workspace mode is refused until it works.
+// Stage 2 lands in several PRs; until the one that brings the wrapper, the
+// shim and the per-workspace sign-in gate (stage 2's PR 5, which lifts this),
+// a per-workspace instance would give each workspace an empty config volume
+// while *Sign in* and the identity watch still use the shared one, so no
+// session could ever run, and the only way back is the clean slate.
+var ErrClaudeModeNotBuilt = errors.New("config: the per-workspace Claude Code mode is not built yet")
+
+// perWorkspaceAllowed is the gate's test-only override
+// (AllowUnbuiltPerWorkspaceForTests). Nothing an operator passes reaches it.
+var perWorkspaceAllowed atomic.Bool
+
+// CheckClaudeModeBuilt refuses the per-workspace mode while it is not built
+// (ErrClaudeModeNotBuilt). Validate and `drydock claude-mode` ask it.
+func CheckClaudeModeBuilt(m ClaudeMode) error {
+	if m == ClaudePerWorkspace && !perWorkspaceAllowed.Load() {
+		return fmt.Errorf("%w: --claude-mode per-workspace arrives with stage 2 of the per-workspace-claude design; use shared", ErrClaudeModeNotBuilt)
+	}
+	return nil
+}
+
+// AllowUnbuiltPerWorkspaceForTests lifts the gate for a test, which restores
+// it with the returned function (t.Cleanup). No non-test file may call it:
+// TestTheGateIsTestOnly reads every one. It goes with the gate, in stage 2's
+// PR 5.
+func AllowUnbuiltPerWorkspaceForTests() (restore func()) {
+	was := perWorkspaceAllowed.Swap(true)
+	return func() { perWorkspaceAllowed.Store(was) }
+}
+
 // String is the flag's spelling.
 func (m ClaudeMode) String() string { return string(m) }
 
@@ -453,6 +485,9 @@ func (c Config) Validate() error {
 		return fmt.Errorf("cleanup image %q must be pinned by digest (name@sha256:<64 hex>): it runs as root with a host directory mounted", c.CleanupImage)
 	}
 	if _, err := ParseClaudeMode(string(c.ClaudeMode)); err != nil {
+		return err
+	}
+	if err := CheckClaudeModeBuilt(c.ClaudeMode); err != nil {
 		return err
 	}
 	// Without the shared volume every workspace would need its own login,
