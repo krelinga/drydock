@@ -692,6 +692,54 @@ func TestAnnotateSetsTheDetailWithoutMoving(t *testing.T) {
 	}
 }
 
+// TestSetClaudeSignIn: a per-workspace sign-in check is the row and its
+// workspace.claude event in one commit, read back by the view as the event
+// says it; a state that is not one, or a workspace that is not there, writes
+// nothing. The control for the view: a workspace never checked has no Claude
+// state, as every workspace in the shared mode.
+func TestSetClaudeSignIn(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	w := f.create(t, 1)
+	other := f.create(t, 2)
+	at := time.Date(2026, 12, 15, 9, 30, 0, 0, time.FixedZone("x", 3600))
+	if err := f.store.SetClaudeSignIn(ctx, w.ID, "signed_in", at); err != nil {
+		t.Fatal(err)
+	}
+	v, err := f.store.View(ctx, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Claude == nil || v.Claude.SignIn != "signed_in" || !v.Claude.SignInCheckedAt.Equal(at) {
+		t.Fatalf("view's claude %+v", v.Claude)
+	}
+	if o, _ := f.store.View(ctx, other.ID); o.Claude != nil {
+		t.Errorf("control: a workspace never checked has %+v", o.Claude)
+	}
+	all, _ := f.events.Since(ctx, 0)
+	last := all[len(all)-1]
+	if last.Kind != events.KindWorkspaceClaude || last.WorkspaceID != w.ID ||
+		string(last.Data) != `{"claude":{"signin":"signed_in","signin_checked_at":"2026-12-15T08:30:00Z"}}` {
+		t.Errorf("last event %s %s", last.Kind, last.Data)
+	}
+	n := len(all)
+	if err := f.store.SetClaudeSignIn(ctx, w.ID, "maybe", at); err == nil {
+		t.Error("a state that is not one was recorded")
+	}
+	if err := f.store.SetClaudeSignIn(ctx, "01JABCDEFGHJKMNPQRSTVWXYZ0", "signed_out", at); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no such workspace: %v", err)
+	}
+	if all, _ := f.events.Since(ctx, 0); len(all) != n {
+		t.Errorf("a refused write wrote %d events", len(all)-n)
+	}
+	if err := f.store.SetClaudeSignIn(ctx, w.ID, "unknown", at.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := f.store.View(ctx, w.ID); v.Claude.SignIn != "unknown" {
+		t.Errorf("the second check read back as %+v", v.Claude)
+	}
+}
+
 // TestClearDetailOnlyWhenThereIsOne: a retry's clear writes a state event
 // with the same state and no detail, and only when there was a detail to
 // clear in the state named — so a resume of a delete that never stuck, or a

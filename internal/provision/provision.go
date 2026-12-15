@@ -70,9 +70,15 @@
 // anything else. Provisioning then never makes, mounts or removes the shared
 // volume (Sign in and the identity watch still use it until stage 2 moves
 // them into the workspace's container). Step 7
-// also runs `claude --version` and requires classify.ClaudeCodeVersion. Step 8
-// hands the running workspace to the supervisor (StartSupervisor) and does not
-// wait for serving; SessionSpec is how the supervisor execs in (the override
+// also reads the Feature's own record of its options (FeatureEnvPath),
+// refusing requireBroker false and a claudeMode other than Drydock's — a
+// repository can declare the Drydock Feature and set its options itself —
+// then runs `claude --version` and requires ClaudeCodeVersion (empty in the
+// per-workspace mode, whose pin is only the fallback). Step 8 hands the
+// running workspace to the supervisor (StartSupervisor) and does not wait
+// for serving; in the per-workspace mode StartSupervisor asks for the
+// workspace's sign-in check instead, and the step's note says no session
+// starts on its own (decision 10); SessionSpec is how the supervisor execs in (the override
 // decided as step 3 decides it, the remote env passed again, the session-name
 // prefix the repository's short name). RestartSupervisor (POST …/supervisor)
 // is a job under the same ownership, and ResumeSupervisors is boot adoption's

@@ -39,6 +39,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -80,6 +81,7 @@ import (
 	"github.com/krelinga/drydock/internal/vscode"
 	"github.com/krelinga/drydock/internal/web"
 	"github.com/krelinga/drydock/internal/workspace"
+	"github.com/krelinga/drydock/internal/wsclaude"
 )
 
 // Server is a running front door.
@@ -112,6 +114,10 @@ type Server struct {
 	// server (§8). Like the Provisioner's, its exported fields are a test's
 	// seam between New and Serve.
 	Supervisor *supervisor.Manager
+	// SignIns is the per-workspace mode's sign-in checker (internal/wsclaude):
+	// each running workspace's own `claude auth status`. Nil in the shared
+	// mode, whose login is the identity watch's.
+	SignIns *wsclaude.Checker
 	// Terminals is the web terminal's relay (per-workspace-claude design,
 	// stage 1): *Sign in* runs plain `claude` in the login container on
 	// the shared volume. Its Launchers are a test's seam, set between New
@@ -237,6 +243,14 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 	// the classifiers compiled in here were recorded against it, so a
 	// Feature release under the same major tag cannot move it (§11).
 	feature := map[string]any{"claudeCodeVersion": classify.ClaudeCodeVersion}
+	perWorkspace := cfg.ClaudeMode.PerWorkspace()
+	// The pinned version is the per-workspace mode's first-boot fallback
+	// only (decision 11): step 7 checks that claude runs, not which version.
+	claudeVersion := classify.ClaudeCodeVersion
+	if perWorkspace {
+		feature["claudeMode"] = string(config.ClaudePerWorkspace)
+		claudeVersion = ""
+	}
 	if cfg.BotName != "" {
 		feature["botName"] = cfg.BotName
 	}
@@ -246,7 +260,7 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 	s.Provisioner = &provision.Provisioner{Workspaces: s.Workspaces, Events: s.Events, Containers: containers,
 		Feature: cfg.Feature, FeatureOptions: feature, Timeout: cfg.ProvisionTimeout,
 		Disk: env.Disk, DiskLimitPercent: cfg.DiskLimitPercent,
-		ClaudeVolume: cfg.ClaudeVolume, PerWorkspaceClaude: cfg.ClaudeMode.PerWorkspace(), ClaudeCodeVersion: classify.ClaudeCodeVersion,
+		ClaudeVolume: cfg.ClaudeVolume, PerWorkspaceClaude: perWorkspace, ClaudeCodeVersion: claudeVersion,
 		Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
 	// The session supervisor (§8): started at step 8, at boot for every
 	// running workspace, and from POST …/supervisor; stopped, SIGTERM first,
@@ -270,6 +284,27 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 	// job (ResumeAwaitingLogin, wired to the identity watch below).
 	s.Provisioner.SupervisorsAwaitingLogin = s.Supervisor.AwaitingLogin
 	s.Provisioner.SupervisorResume = s.Supervisor.Resume
+	if perWorkspace {
+		// The per-workspace mode (per-workspace-claude design, stage 2) runs
+		// no remote-control server: step 8, and boot's resume of running
+		// workspaces, ask for the workspace's sign-in check instead; a stop,
+		// rebuild or delete closes the workspace's terminals. The supervisor
+		// is never handed a workspace.
+		s.SignIns = &wsclaude.Checker{Workspaces: s.Workspaces, Clock: env.Clock,
+			Interval: cfg.IdentityInterval, Exec: s.workspaceExec,
+			Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
+		s.Provisioner.StartSupervisor = func(ctx context.Context, w workspace.Workspace) error {
+			return s.SignIns.Check(w.ID)
+		}
+		s.Provisioner.StopSupervisor = func(ctx context.Context, w workspace.Workspace) error {
+			s.Terminals.CloseWorkspace(w.ID)
+			return workspace.Note("No session server runs in the per-workspace mode; the workspace's terminals were closed.")
+		}
+		s.Provisioner.ParkSupervisor = nil
+		s.Provisioner.SupervisorRestart = nil
+		s.Provisioner.SupervisorsAwaitingLogin = nil
+		s.Provisioner.SupervisorResume = nil
+	}
 	// Discovery reads each running container's socket table through the
 	// container manager, which resolves the container — and its PID, from
 	// the same inspect as the proxy's address — by label on every scan.
@@ -373,7 +408,7 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 	for name, h := range (api.TokenRoutes{Tokens: svc.Tokens}).Handlers() {
 		handlers[name] = h
 	}
-	for name, h := range (api.MetaRoutes{Version: cfg.Version}).Handlers() {
+	for name, h := range (api.MetaRoutes{Version: cfg.Version, ClaudeMode: string(cfg.ClaudeMode)}).Handlers() {
 		handlers[name] = h
 	}
 	for name, h := range (api.SecretRoutes{Store: secretRoutes}).Handlers() {
@@ -420,7 +455,14 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 			fmt.Fprintf(os.Stderr, "drydock: resuming session servers after a sign-in: %v\n", err)
 		}
 	}
-	for name, h := range (api.ClaudeRoutes{Watch: s.Identity}).Handlers() {
+	for name, h := range (api.ClaudeRoutes{Watch: s.Identity, PerWorkspace: perWorkspace}).Handlers() {
+		handlers[name] = h
+	}
+	wsRoutes := api.WorkspaceClaudeRoutes{Workspaces: s.Workspaces}
+	if s.SignIns != nil {
+		wsRoutes.Checker = s.SignIns
+	}
+	for name, h := range wsRoutes.Handlers() {
 		handlers[name] = h
 	}
 	// The web terminal (per-workspace-claude design, *Stage 1, as decided*):
@@ -429,13 +471,18 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 	// handshake's LoggedIn, since a human-read screen tells Drydock nothing
 	// about whether a login happened. A check that finds one announces
 	// auth.identity, which resumes every workspace waiting on a sign-in.
+	var signIn terminal.Launcher = login.SignInLauncher{Docker: login.DockerLauncher{Run: subproc.Exec{}, Volumes: containers,
+		Image: claudeImage, Volume: cfg.ClaudeVolume, LabelPrefix: cfg.LabelPrefix,
+		UID: os.Getuid(), GID: os.Getgid(), Clock: env.Clock}}
+	if perWorkspace {
+		// The workspace's own container and config: never the shared
+		// volume, never a helper (wsclaude.SignInLauncher).
+		signIn = &wsclaude.SignInLauncher{Workspaces: s.Workspaces, Spec: s.Provisioner.SessionSpec,
+			Containers: &s.Provisioner.Containers}
+	}
 	s.Terminals = &terminal.Manager{Events: s.Events, Clock: env.Clock,
-		Launchers: map[terminal.Kind]terminal.Launcher{
-			terminal.KindSignIn: login.SignInLauncher{Docker: login.DockerLauncher{Run: subproc.Exec{}, Volumes: containers,
-				Image: claudeImage, Volume: cfg.ClaudeVolume, LabelPrefix: cfg.LabelPrefix,
-				UID: os.Getuid(), GID: os.Getgid(), Clock: env.Clock}},
-		},
-		Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) },
+		Launchers: map[terminal.Kind]terminal.Launcher{terminal.KindSignIn: signIn},
+		Logf:      func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) },
 		// A session ended some way the sign-out route never sees —
 		// `drydock passwd`, an expiry — ends its terminals at the next
 		// recheck, whether or not a screen is open.
@@ -447,11 +494,20 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 			if v.Kind != terminal.KindSignIn || ctx.Err() != nil {
 				return
 			}
+			if perWorkspace {
+				// A workspace's sign-in ended: check that workspace.
+				if v.WorkspaceID != nil {
+					if err := s.SignIns.Check(*v.WorkspaceID); err != nil {
+						fmt.Fprintf(os.Stderr, "drydock: the check after a sign-in: %v\n", err)
+					}
+				}
+				return
+			}
 			if err := s.Identity.Trigger(); err != nil {
 				fmt.Fprintf(os.Stderr, "drydock: the check after a sign-in: %v\n", err)
 			}
 		}}
-	for name, h := range (api.TerminalRoutes{Terminals: s.Terminals, Clock: env.Clock}).Handlers() {
+	for name, h := range (api.TerminalRoutes{Terminals: s.Terminals, Clock: env.Clock, PerWorkspace: perWorkspace}).Handlers() {
 		handlers[name] = h
 	}
 	routes := api.WorkspaceRoutes{Provisioner: s.Provisioner, Workspaces: s.Workspaces, Events: s.Events,
@@ -869,7 +925,16 @@ func (s *Server) Serve(ctx context.Context) error {
 	// one worker, in work.
 	identityWork := work.Child("identity")
 	s.identityWork.Store(identityWork)
-	if err := s.Identity.Start(identityWork); err != nil {
+	if s.SignIns != nil {
+		// The per-workspace mode has no shared login to watch: each
+		// workspace's sign-in is checked in its own container, at once for
+		// every running one and every six hours.
+		if err := s.SignIns.Start(identityWork); err != nil {
+			fmt.Fprintf(os.Stderr, "drydock: sign-in checks: %v\n", err)
+		} else if err := s.SignIns.CheckAll(); err != nil {
+			fmt.Fprintf(os.Stderr, "drydock: sign-in checks: %v\n", err)
+		}
+	} else if err := s.Identity.Start(identityWork); err != nil {
 		fmt.Fprintf(os.Stderr, "drydock: identity: %v\n", err)
 	}
 	// The web terminal: each relay and its helpers in work, so shutdown
@@ -1030,4 +1095,22 @@ func lookupGroup(name string) (int, error) {
 		return 0, fmt.Errorf("socket group %q: %w", name, err)
 	}
 	return strconv.Atoi(g.Gid)
+}
+
+// workspaceExec is the per-workspace sign-in check's exec (wsclaude.Exec):
+// argv in the workspace's container as its remote user, by devcontainer exec
+// through the docker guard, with the spec the session's terminals use, and
+// the provisioner's container manager, read per call (a test's seam).
+func (s *Server) workspaceExec(ctx context.Context, id string, argv []string, stdout io.Writer) (int, error) {
+	spec, err := s.Provisioner.SessionSpec(ctx, id)
+	if err != nil {
+		return -1, err
+	}
+	cmd, err := s.Provisioner.Containers.ExecCmd(spec, argv)
+	if err != nil {
+		return -1, err
+	}
+	cmd.Stdout, cmd.Stderr = stdout, io.Discard
+	res := s.Provisioner.Containers.Run.Run(ctx, cmd)
+	return res.ExitCode, res.Err
 }

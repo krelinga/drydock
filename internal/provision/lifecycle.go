@@ -470,6 +470,11 @@ func (p *Provisioner) stopSupervisor(ctx context.Context, w workspace.Workspace,
 	if p.StopSupervisor == nil {
 		return workspace.Note("Nothing to do yet: the Claude Code session server arrives with Claude support.")
 	}
+	if p.PerWorkspaceClaude {
+		// No server to signal, so nothing to unpause: StopSupervisor ends
+		// what the per-workspace mode runs for the workspace, and says so.
+		return p.StopSupervisor(ctx, w)
+	}
 	err := p.unpauseAndStopSupervisor(ctx, w, un)
 	if err != nil {
 		if errors.Is(err, container.ErrSessionSurvivedKill) {

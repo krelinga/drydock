@@ -12,6 +12,7 @@ import (
 	"github.com/krelinga/drydock/internal/auth"
 	"github.com/krelinga/drydock/internal/sys"
 	"github.com/krelinga/drydock/internal/terminal"
+	"github.com/krelinga/drydock/internal/workspace"
 )
 
 // TerminalManager is what the web terminal's routes need from
@@ -44,6 +45,9 @@ type TerminalRoutes struct {
 	// (terminal.Manager.OwnerAlive), stream or no stream; the stream ends
 	// with the relay's last frame.
 	Heartbeat time.Duration
+	// PerWorkspace is the per-workspace mode: a sign-in is a workspace's,
+	// and open requires its workspace_id; in the shared mode it refuses one.
+	PerWorkspace bool
 }
 
 // Handlers returns the map Build consumes, keyed by route Name.
@@ -104,9 +108,10 @@ func (tr TerminalRoutes) open(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Kind string `json:"kind"`
-		Cols int    `json:"cols"`
-		Rows int    `json:"rows"`
+		Kind        string `json:"kind"`
+		WorkspaceID string `json:"workspace_id"`
+		Cols        int    `json:"cols"`
+		Rows        int    `json:"rows"`
 	}
 	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<10))
 	dec.DisallowUnknownFields()
@@ -118,7 +123,18 @@ func (tr TerminalRoutes) open(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, `The only terminal is "signin".`, "")
 		return
 	}
-	v, err := tr.Terminals.Open(r.Context(), terminal.OpenRequest{Owner: who, Kind: terminal.KindSignIn, Cols: req.Cols, Rows: req.Rows})
+	// The shared mode's sign-in is fleet-wide; the per-workspace mode's is a
+	// workspace's, in its own container.
+	switch {
+	case tr.PerWorkspace && !workspace.ValidID(req.WorkspaceID):
+		WriteError(w, http.StatusBadRequest, CodeBadRequest, `Sign in is per workspace in this mode: give its "workspace_id".`, "")
+		return
+	case !tr.PerWorkspace && req.WorkspaceID != "":
+		WriteError(w, http.StatusBadRequest, CodeBadRequest, "Sign in is fleet-wide in this mode: it takes no workspace.", "")
+		return
+	}
+	v, err := tr.Terminals.Open(r.Context(), terminal.OpenRequest{Owner: who, Kind: terminal.KindSignIn, WorkspaceID: req.WorkspaceID,
+		Cols: req.Cols, Rows: req.Rows})
 	switch {
 	case errors.Is(err, terminal.ErrInProgress):
 		WriteError(w, http.StatusConflict, CodeInProgress, "A sign-in terminal is already open.", v.ID)

@@ -242,5 +242,6 @@ CREATE TABLE workspace (
   environment_id TEXT,
   created_at     TEXT,
   last_active_at TEXT
-, pending_approval TEXT);
+, pending_approval TEXT, claude_signin TEXT
+  CHECK (claude_signin IN ('signed_in','signed_out','no_organization','unknown')), claude_signin_at TEXT);
 

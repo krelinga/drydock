@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/krelinga/drydock/internal/events"
@@ -233,6 +234,58 @@ func (s *Store) SetContainerSaying(ctx context.Context, id, containerID string, 
 		return []events.Event{e}, nil
 	})
 	return err
+}
+
+// ClaudeSignInStates are the values SetClaudeSignIn records: the
+// classifier's three (classify.SignIn) and unknown, for a check whose
+// output could not be read or that could not run.
+var ClaudeSignInStates = []string{"signed_in", "signed_out", "no_organization", "unknown"}
+
+// SetClaudeSignIn records a workspace's own sign-in check (the per-workspace
+// mode) and announces it: the row's claude_signin and claude_signin_at and
+// the workspace.claude event are one Commit, so the card that reads the row
+// and the card kept live from the stream agree. Every check is written, the
+// state unchanged or not: the time moves, and a check someone asked for is
+// settled by its event.
+func (s *Store) SetClaudeSignIn(ctx context.Context, id, state string, at time.Time) error {
+	if !slices.Contains(ClaudeSignInStates, state) {
+		return fmt.Errorf("workspace: %q is not a sign-in state", state)
+	}
+	at = at.UTC()
+	_, err := s.Events.Commit(ctx, func(tx *sql.Tx) ([]events.Event, error) {
+		res, err := tx.ExecContext(ctx, `UPDATE workspace SET claude_signin = ?, claude_signin_at = ? WHERE id = ?`,
+			state, at.Format(time.RFC3339Nano), id)
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil, ErrNotFound
+		}
+		level := events.Info
+		if state != "signed_in" {
+			level = events.Warn
+		}
+		e, err := events.NewEvent(id, level, events.KindWorkspaceClaude, signInMessage(state),
+			map[string]any{"claude": ClaudeView{SignIn: state, SignInCheckedAt: at}})
+		if err != nil {
+			return nil, err
+		}
+		return []events.Event{e}, nil
+	})
+	return err
+}
+
+// signInMessage is the event's prose; nothing parses it.
+func signInMessage(state string) string {
+	switch state {
+	case "signed_in":
+		return "Claude Code is signed in."
+	case "signed_out":
+		return "Claude Code is signed out. Sign in from the workspace's card."
+	case "no_organization":
+		return "Claude Code is signed in without an organization, so Remote Control would not start. Sign in again with your Claude subscription."
+	}
+	return "Drydock could not tell whether Claude Code is signed in."
 }
 
 // Annotate sets the detail of a workspace without moving it, and writes a

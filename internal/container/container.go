@@ -172,6 +172,10 @@
 // volume-nocopy. feature/prepare-test-volumes.sh carries the same line for the
 // Feature's tests, compared by a Go test.
 //
+// ExecCmd builds a `devcontainer exec` of a given argv in a workspace's
+// container, through the docker guard, for a caller that runs it itself (the
+// per-workspace mode's terminals and checks); ExecIn runs one.
+//
 // In the per-workspace mode, EnsureWorkspaceClaudeVolume does the same for a
 // workspace's own volume, WorkspaceClaudeVolume (<prefix>-claude-<id>,
 // labelled <prefix>.claude-config=<id>), refusing one whose label names
@@ -624,26 +628,13 @@ type ExecSpec struct {
 
 // ExecIn is Exec with every option.
 func (m Manager) ExecIn(ctx context.Context, s ExecSpec) (subproc.Result, error) {
-	if !workspaceIDPattern.MatchString(s.WorkspaceID) || !strings.HasPrefix(s.Folder, "/") || len(s.Argv) == 0 {
-		return subproc.Result{}, errors.New("container: exec needs a workspace id, an absolute folder and a command")
-	}
-	args := []string{"exec", "--workspace-folder", s.Folder, "--id-label", m.key(LabelWorkspace) + "=" + s.WorkspaceID}
-	if s.OverrideConfig != "" {
-		if !strings.HasPrefix(s.OverrideConfig, "/") {
-			return subproc.Result{}, fmt.Errorf("container: override config %q must be absolute", s.OverrideConfig)
-		}
-		args = append(args, "--override-config", s.OverrideConfig)
-	}
-	env, err := remoteEnvArgs(s.RemoteEnv)
+	cmd, err := m.ExecCmd(SessionSpec{WorkspaceID: s.WorkspaceID, Folder: s.Folder, OverrideConfig: s.OverrideConfig,
+		RemoteEnv: s.RemoteEnv}, s.Argv)
 	if err != nil {
 		return subproc.Result{}, err
 	}
-	args = append(append(append(args, env...), "--"), s.Argv...)
-	dp, err := m.dockerPath(s.Folder)
-	if err != nil {
-		return subproc.Result{}, err
-	}
-	return m.Run.Run(ctx, subproc.Cmd{Name: "devcontainer", Args: withDockerPath(args, dp), Stdout: s.Stdout, Stderr: s.Stderr}), nil
+	cmd.Stdout, cmd.Stderr = s.Stdout, s.Stderr
+	return m.Run.Run(ctx, cmd), nil
 }
 
 // UpStderrTail is how much of `up`'s stderr Up returns: the last MiB.

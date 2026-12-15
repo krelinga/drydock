@@ -129,6 +129,7 @@ func newFakeCLI(t *testing.T, origin string) *fakeCLI {
 		// The probe answers; git prints the origin the clone left.
 		exec: `case " $* " in
 *" drydock-probe "*) exit 0 ;;
+*" cat /usr/local/drydock/etc/feature.env "*) printf 'REQUIRE_BROKER=true\nCLAUDE_MODE=shared\n' ;;
 *" claude --version "*) echo '2.1.289 (Claude Code)' ;;
 *" remote -v "*) printf 'origin\t%s (fetch)\norigin\t%s (push)\n' "` + origin + `" "` + origin + `" ;;
 *) exit 9 ;;
@@ -140,6 +141,55 @@ esac`,
 // body instead.
 func claudeAnswers(e *env, body string) string {
 	return strings.Replace(e.cli.exec, "echo '2.1.289 (Claude Code)'", body, 1)
+}
+
+// TestStepSevenReadsTheFeaturesOptions: a repository can declare the Drydock
+// Feature itself and set its options, so step 7 reads what the container's
+// Feature was installed with and refuses requireBroker false and a claudeMode
+// that is not Drydock's, in either mode, naming the option. A file without a
+// key reads as an older Feature's default. The controls are the rows that
+// reach running: the Feature's own record in each mode, and an older one's.
+func TestStepSevenReadsTheFeaturesOptions(t *testing.T) {
+	const shared = `REQUIRE_BROKER=true\nCLAUDE_MODE=shared\n`
+	for _, c := range []struct {
+		name         string
+		perWorkspace bool
+		env          string // what cat prints; "fail" exits 1
+		refusal      string // "" reaches running
+	}{
+		{"shared, the Feature's own", false, shared, ""},
+		{"shared, an older Feature with no mode", false, `BRANCH_PREFIX=drydock/\nREQUIRE_BROKER=true\n`, ""},
+		{"per-workspace, the Feature's own", true, `REQUIRE_BROKER=true\nCLAUDE_MODE=per-workspace\n`, ""},
+		{"no broker required", false, `REQUIRE_BROKER=false\nCLAUDE_MODE=shared\n`, "requireBroker set to false"},
+		{"a shared Feature in the per-workspace mode", true, shared, `claudeMode "shared", but Drydock runs in the "per-workspace" mode`},
+		{"an older Feature in the per-workspace mode", true, `REQUIRE_BROKER=true\n`, `claudeMode "shared"`},
+		{"a per-workspace Feature in the shared mode", false, `REQUIRE_BROKER=true\nCLAUDE_MODE=per-workspace\n`, `claudeMode "per-workspace", but Drydock runs in the "shared" mode`},
+		{"unreadable", false, "fail", "could not read the Drydock Feature's settings"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.p.PerWorkspaceClaude = c.perWorkspace
+			answer := `printf '` + c.env + `'`
+			if c.env == "fail" {
+				answer = "exit 1"
+			}
+			e.cli.exec = strings.Replace(e.cli.exec, `printf 'REQUIRE_BROKER=true\nCLAUDE_MODE=shared\n'`, answer, 1)
+			e.wire(t)
+			v := e.create(t, alpha, "")
+			if c.refusal == "" {
+				if v.State != workspace.Running {
+					t.Fatalf("control: %s (%s)", v.State, deref(v.StateDetail))
+				}
+				return
+			}
+			if v.State != workspace.Failed {
+				t.Fatalf("%s; want failed", v.State)
+			}
+			if d := v.Steps[workspace.StepVerify]; d.Status != "failed" || !strings.Contains(d.Detail, c.refusal) {
+				t.Errorf("verify: %+v; want it to say %q", d, c.refusal)
+			}
+		})
+	}
 }
 
 // seedVolume puts a volume on the fake docker before a run, as inspect
@@ -401,13 +451,13 @@ func TestRepositoryWithAConfigReachesRunning(t *testing.T) {
 	}
 
 	execs := e.cli.callsTo(t, "exec")
-	if len(execs) != 3 {
+	if len(execs) != 4 {
 		t.Fatalf("exec calls: %v", execs)
 	}
-	probe, git, claude := strings.Join(execs[0], " "), strings.Join(execs[1], " "), strings.Join(execs[2], " ")
+	probe, git, env, claude := strings.Join(execs[0], " "), strings.Join(execs[1], " "), strings.Join(execs[2], " "), strings.Join(execs[3], " ")
 	if !strings.HasSuffix(probe, "-- drydock-probe") || !strings.HasSuffix(git, "-- git -C /workspaces/alpha remote -v") ||
-		!strings.HasSuffix(claude, "-- claude --version") {
-		t.Errorf("the probe ran\n %s\n %s\n %s", probe, git, claude)
+		!strings.HasSuffix(env, "-- cat "+FeatureEnvPath) || !strings.HasSuffix(claude, "-- claude --version") {
+		t.Errorf("the probe ran\n %s\n %s\n %s\n %s", probe, git, env, claude)
 	}
 	// The remote env is given to exec again: up's does not persist.
 	if !strings.Contains(git, "--remote-env DRYDOCK_WORKSPACE="+v.ID) {
@@ -514,6 +564,7 @@ func TestTheCredentialVolumeIsMadeOnceAndShared(t *testing.T) {
 	// Two repositories, so git's origin is whichever this exec is for.
 	e.cli.exec = `case " $* " in
 *" drydock-probe "*) exit 0 ;;
+*" cat /usr/local/drydock/etc/feature.env "*) printf 'REQUIRE_BROKER=true\nCLAUDE_MODE=shared\n' ;;
 *" claude --version "*) echo '2.1.289 (Claude Code)' ;;
 *" remote -v "*) for a; do case $a in DRYDOCK_REPO=*) r=${a#DRYDOCK_REPO=} ;; esac; done
   printf 'origin\t%s/%s.git (fetch)\n' '` + e.fake.URL + `' "$r" ;;
@@ -583,6 +634,7 @@ func TestPerWorkspaceVolumes(t *testing.T) {
 	e.p.PerWorkspaceClaude = true
 	e.cli.exec = `case " $* " in
 *" drydock-probe "*) exit 0 ;;
+*" cat /usr/local/drydock/etc/feature.env "*) printf 'REQUIRE_BROKER=true\nCLAUDE_MODE=per-workspace\n' ;;
 *" claude --version "*) echo '2.1.289 (Claude Code)' ;;
 *" remote -v "*) for a; do case $a in DRYDOCK_REPO=*) r=${a#DRYDOCK_REPO=} ;; esac; done
   printf 'origin\t%s/%s.git (fetch)\n' '` + e.fake.URL + `' "$r" ;;

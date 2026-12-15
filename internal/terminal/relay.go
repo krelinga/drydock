@@ -51,6 +51,9 @@ const (
 	ReasonIdle      Reason = "idle"       // nothing typed for Idle
 	ReasonShutdown  Reason = "shutdown"   // Drydock shut down
 	ReasonFailed    Reason = "failed"     // the program could not be started
+	// ReasonWorkspace: its workspace is stopping, rebuilding or being
+	// deleted (CloseWorkspace), so the container it ran in is going.
+	ReasonWorkspace Reason = "workspace"
 )
 
 // View is a relay as its events and the routes carry it. There is no field
@@ -515,6 +518,25 @@ func (m *Manager) CloseOwner(owner string) {
 	}
 }
 
+// CloseWorkspace ends every relay of workspace ws, whoever opened it: the
+// workspace is stopping, rebuilding or going, and its container with it.
+func (m *Manager) CloseWorkspace(ws string) {
+	if ws == "" {
+		return
+	}
+	m.mu.Lock()
+	var ts []*relay
+	for _, t := range m.terms {
+		if t.view.WorkspaceID != nil && *t.view.WorkspaceID == ws {
+			ts = append(ts, t)
+		}
+	}
+	m.mu.Unlock()
+	for _, t := range ts {
+		t.end(ReasonWorkspace)
+	}
+}
+
 // CloseAllOwners ends every relay: every auth session has ended.
 func (m *Manager) CloseAllOwners() {
 	m.mu.Lock()
@@ -746,6 +768,8 @@ func message(k Kind, s State, r Reason) string {
 		return what + " was closed: Drydock shut down."
 	case ReasonFailed:
 		return what + " could not start."
+	case ReasonWorkspace:
+		return what + " was closed: its workspace is stopping or going."
 	}
 	return what + " ended."
 }

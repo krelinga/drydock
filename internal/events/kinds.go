@@ -45,6 +45,10 @@ const (
 	// internal/workspace: a host-access approval recorded. data:
 	// {repository_id, hash}. read.
 	KindConfigApproved Kind = "config.approved"
+	// internal/workspace: in the per-workspace mode, the workspace's own
+	// Claude Code state changed — a sign-in check's result. data: {claude:
+	// {signin, signin_checked_at}}. read.
+	KindWorkspaceClaude Kind = "workspace.claude"
 
 	// internal/supervisor: the session server's process state. data:
 	// {state, from, reason, detail, restart_count}. read.
@@ -164,6 +168,7 @@ var Scopes = map[Kind]Scope{
 	KindWorkspaceJob:     ScopeRead,
 	KindWorkspaceAdopted: ScopeRead,
 	KindConfigApproved:   ScopeRead,
+	KindWorkspaceClaude:  ScopeRead,
 
 	KindSupervisorState: ScopeRead,
 	KindSessionStatus:   ScopeRead,

@@ -67,6 +67,10 @@
 // Launcher (in production, internal/login's helper on the shared volume)
 // runs plain interactive `claude`; the server's OnEnd asks the identity watch
 // for a check, since only the credential file can say whether a login
-// happened. The per-workspace `session` kind (`tmux attach -t drydock` in a
-// workspace's container) is stage 2's, on the same relay.
+// happened. In the per-workspace mode (stage 2) KindSignIn is a workspace's:
+// its Launcher (internal/wsclaude) execs `tmux new-session -A -s signin
+// claude` in that workspace's container, keyed by the workspace, and
+// CloseWorkspace ends a workspace's relays when it stops or goes (reason
+// workspace). The `session` kind (`tmux attach -t drydock`) comes with the
+// session routes, on the same relay.
 package terminal
