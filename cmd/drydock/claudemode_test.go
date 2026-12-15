@@ -26,12 +26,24 @@ func TestClaudeModeCommand(t *testing.T) {
 
 	// No database at the path: refused, printing or setting, and nothing is
 	// created there — no database, no lock file.
-	for _, args := range [][]string{nil, {"shared"}} {
-		if rc, _, errOut := run(args...); rc != 1 || !strings.Contains(errOut, "there is no database at "+path) {
-			t.Errorf("claude-mode %v with no database = %d %q, want a refusal", args, rc, errOut)
+	for _, args := range [][]string{nil, {"shared"}, {"per-workspace"}} {
+		if rc, out, errOut := run(args...); rc != 1 || out != "" || !strings.Contains(errOut, "there is no database at "+path) {
+			t.Errorf("claude-mode %v with no database = %d %q %q, want a refusal", args, rc, out, errOut)
 		}
 	}
 	if left, _ := filepath.Glob(path + "*"); len(left) != 0 {
+		t.Fatalf("a refused claude-mode left %v", left)
+	}
+	// A path that is not a file (a directory typed for the database) is
+	// refused too, by both forms, and nothing is made inside it.
+	dir := t.TempDir()
+	for _, args := range [][]string{nil, {"per-workspace"}} {
+		var out, errOut bytes.Buffer
+		if rc := claudeMode(append([]string{"--db", dir}, args...), &out, &errOut); rc != 1 || !strings.Contains(errOut.String(), "is not a database file") {
+			t.Errorf("claude-mode %v on a directory = %d %q, want a refusal", args, rc, errOut.String())
+		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "*")); len(left) != 0 {
 		t.Fatalf("a refused claude-mode left %v", left)
 	}
 	// Control: a database that exists, never started on, is read.

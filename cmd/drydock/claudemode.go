@@ -47,12 +47,17 @@ func claudeMode(args []string, stdout, stderr io.Writer) int {
 	// Never a new database: store.Open would create, migrate and lock one,
 	// root's when run under sudo, where Drydock's own must be. A mode for
 	// a database no server has started on is the first serve's flag.
-	if _, err := os.Stat(dbPath); err != nil {
+	// Both forms: a mistyped --db must never become a new, empty database
+	// that answers "no mode recorded".
+	if st, err := os.Stat(dbPath); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			fmt.Fprintf(stderr, "drydock claude-mode: there is no database at %s: give Drydock's own with --db, or, before the first start, pass --claude-mode to drydock serve instead\n", dbPath)
 		} else {
 			fmt.Fprintf(stderr, "drydock claude-mode: %v\n", err)
 		}
+		return 1
+	} else if !st.Mode().IsRegular() {
+		fmt.Fprintf(stderr, "drydock claude-mode: %s is not a database file: give Drydock's own with --db\n", dbPath)
 		return 1
 	}
 
