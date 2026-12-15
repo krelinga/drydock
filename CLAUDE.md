@@ -388,6 +388,11 @@ These come from §2 (Claude Code constraints) and §13.5 (non-negotiables). Most
   on `2.1.289`.** **Re-run all four Claude Code harnesses (`00`–`03`) on every bump** and update the
   version here, in the Feature, in `internal/classify`, in `internal/claudetest` (with its pins), and
   in each spike report. Spike `04` is about browser behaviour and has its own trigger (testing §11.6).
+  **This holds in full for the shared mode, which is the only one built.** The per-workspace mode
+  (per-workspace-claude design, decision 11; not built) departs from it deliberately: there the
+  session runs the user-level install Claude Code's updater keeps on the workspace's own volume, and
+  the Feature's pin is only the first boot's fallback. That exception covers only that mode's
+  workspaces, and takes effect only once it is built.
 - **The shared credential volume must be a local Docker volume — never NFS or CIFS.** Claude Code's
   cross-container refresh lock is a `mkdir(2)` lockfile at `$CLAUDE_CONFIG_DIR/.oauth_refresh.lock`,
   and network filesystems do not make `mkdir` atomic (Spike 00). Enforced twice: step 4 refuses a
@@ -481,8 +486,10 @@ Design §14 orders the phases so the riskiest unknown resolves first.
    real containers, a config volume each, a stand-in wrapper and broker): every scripted row is
    measured, the owner's run included (S1/S6, 7.9 and 9.6 are not). Logins coexist, refresh and
    resume hold, and one login can take over another workspace's app session (one trust domain).
-   Three gaps are left to the owner: what delete leaves listed at claude.ai, `/clear` against the
-   stored uuid, and an update `PATH` never reaches.
+   The owner decided the three gaps it left: auto-update made to work (the user-level install on the
+   workspace's volume, first on the wrapper's `PATH`), a restart resuming the newest conversation in
+   the folder, and a delete logging out first; what each rests on unmeasured is stage 2's first
+   PR's to check.
 1. **Front door** — done, and deployed for real.
 2. **Walking skeleton** — done, reboot drill included.
 3. **Credentials** — done.
