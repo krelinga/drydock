@@ -95,6 +95,13 @@ Install or upgrade Drydock. Run as root.
                         each running workspace then has an Open in VS Code link.
                         That user needs Docker access here. Kept for later runs.
   --no-vscode-ssh-host  forget a --vscode-ssh-host given earlier (no link)
+  --claude-mode MODE    how workspaces run Claude Code: shared (the default: one
+                        login, from Settings, for every workspace) or
+                        per-workspace (each workspace signs in, and runs its
+                        session, on its own card). Kept for later runs. The
+                        first start records it; changing it later is a clean
+                        slate, refused until the database has been switched
+                        with drydock claude-mode (the installer says how).
   --github-app-id ID    the GitHub App's numeric App ID (not its Client ID)  } for the
   --github-app-key PATH its private key (.pem); copied to                  } repository
                         /etc/drydock/github-app.pem, mode 0400, owned by     } list; the
@@ -199,6 +206,7 @@ load_config() {
 		DRYDOCK_GITHUB_APP_ID) : "${APP_ID:=$value}" ;;
 		DRYDOCK_CA_CERT) : "${CA_CERT:=$value}" ;;
 		DRYDOCK_VSCODE_SSH_HOST) : "${VSCODE_SSH_HOST:=$value}" ;;
+		DRYDOCK_CLAUDE_MODE) : "${CLAUDE_MODE:=$value}" ;;
 		esac
 	done <"$CONF"
 	if [ "${NO_VSCODE_SSH_HOST:-0}" = 1 ]; then
@@ -237,6 +245,13 @@ validate_config() {
 		die "a first install needs --ui-host, --cert and --key"
 	fi
 	lowercase UI_HOST --ui-host
+	# An install from before the flag ran the shared mode, so that is the
+	# default, and a re-run without the flag keeps what drydock.env says.
+	: "${CLAUDE_MODE:=shared}"
+	case "$CLAUDE_MODE" in
+	shared | per-workspace) ;;
+	*) die "--claude-mode must be shared or per-workspace, not \"$CLAUDE_MODE\"" ;;
+	esac
 	lowercase PREVIEW_DOMAIN --preview-domain
 	[[ "$UI_HOST" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] ||
 		die "--ui-host must be a bare hostname such as drydock.example.com, not \"$UI_HOST\""
@@ -424,6 +439,33 @@ plan_key_replacement() {
 	KEY_ACTION=replace
 }
 
+# plan_claude_mode refuses a --claude-mode other than the one the database
+# recorded at its first start, before anything is replaced: serve would
+# refuse to boot on it, and the switch is a clean slate the operator makes
+# (per-workspace-claude design, *Operations*). The recorded mode is asked of
+# the binary this run installs, as drydock, read-only (`drydock claude-mode`
+# with no mode): beside a running server, with no migration, and anything it
+# cannot read is a refusal, never a guess. No database yet (a first install)
+# has recorded nothing, and the first start records the flag.
+plan_claude_mode() {
+	[ -e "$DB" ] || return 0
+	local recorded errf why
+	errf=$(mktemp)
+	if ! recorded=$(runuser -u drydock -- "$ASK_BIN" claude-mode --db "$DB" 2>"$errf"); then
+		why=$(cat "$errf")
+		rm -f "$errf"
+		die "could not read the Claude Code mode $DB recorded: ${why#drydock claude-mode: } Nothing was changed."
+	fi
+	rm -f "$errf"
+	case "$recorded" in
+	"") return 0 ;; # never started on: the first start records the flag
+	shared | per-workspace) ;;
+	*) die "drydock claude-mode answered \"$recorded\", which is no mode. Nothing was changed." ;;
+	esac
+	[ "$recorded" = "$CLAUDE_MODE" ] ||
+		die "--claude-mode $CLAUDE_MODE is not the mode this Drydock recorded, $recorded, and switching is a clean slate. To switch: push your work and delete every workspace in Drydock's UI; run sudo systemctl stop drydock; run sudo runuser -u drydock -- drydock claude-mode --db $DB $CLAUDE_MODE; then run this installer again with --claude-mode $CLAUDE_MODE. To stay in $recorded, run it with --claude-mode $recorded. Nothing was changed."
+}
+
 # install_secrets_key carries out plan_secrets_key's decision. The key is
 # never printed, and goes straight into a file only drydock can read.
 install_secrets_key() {
@@ -598,6 +640,7 @@ DRYDOCK_PREVIEW_KEY=${PREVIEW_KEY:-}
 DRYDOCK_GITHUB_APP_ID=${APP_ID:-}
 DRYDOCK_CA_CERT=${CA_CERT:-}
 DRYDOCK_VSCODE_SSH_HOST=${VSCODE_SSH_HOST:-}
+DRYDOCK_CLAUDE_MODE=$CLAUDE_MODE
 EOF
 }
 
@@ -630,6 +673,7 @@ ExecStart=/usr/local/bin/drydock serve \\
   --ui-host=\${DRYDOCK_UI_HOST} \\
   --preview-domain=\${DRYDOCK_PREVIEW_DOMAIN} \\
   --vscode-ssh-host=\${DRYDOCK_VSCODE_SSH_HOST} \\
+  --claude-mode=\${DRYDOCK_CLAUDE_MODE} \\
   --socket-group=drydock \\
   --secrets-key=$SECRETS_KEY$app_flags
 # /run/drydock holds the sockets: group drydock, so Caddy (a supplementary
@@ -960,6 +1004,7 @@ install_bundle() {
 	stage_binary "$here"
 	stage_caddy_files "$here"
 	plan_stale_process
+	plan_claude_mode
 	plan_secrets_key
 
 	# Only now is anything replaced.
@@ -1002,6 +1047,7 @@ main() {
 		--no-ca-cert) NO_CA_CERT=1; shift ;;
 		--vscode-ssh-host) VSCODE_SSH_HOST="${2:?--vscode-ssh-host needs a value}"; shift 2 ;;
 		--no-vscode-ssh-host) NO_VSCODE_SSH_HOST=1; shift ;;
+		--claude-mode) CLAUDE_MODE="${2:?--claude-mode needs a value}"; shift 2 ;;
 		--github-app-id) APP_ID="${2:?--github-app-id needs a value}"; shift 2 ;;
 		--github-app-key) APP_KEY_SRC="${2:?--github-app-key needs a value}"; shift 2 ;;
 		--secrets-key) SECRETS_KEY_SRC="${2:?--secrets-key needs a value}"; shift 2 ;;
@@ -1042,6 +1088,7 @@ main() {
 	[ "${NO_CA_CERT:-0}" = 1 ] && args+=(--no-ca-cert)
 	[ -n "${VSCODE_SSH_HOST:-}" ] && args+=(--vscode-ssh-host "$VSCODE_SSH_HOST")
 	[ "${NO_VSCODE_SSH_HOST:-0}" = 1 ] && args+=(--no-vscode-ssh-host)
+	[ -n "${CLAUDE_MODE:-}" ] && args+=(--claude-mode "$CLAUDE_MODE")
 	[ -n "${APP_ID:-}" ] && args+=(--github-app-id "$APP_ID")
 	[ -n "${APP_KEY_SRC:-}" ] && args+=(--github-app-key "$APP_KEY_SRC")
 	[ -n "${SECRETS_KEY_SRC:-}" ] && args+=(--secrets-key "$SECRETS_KEY_SRC")

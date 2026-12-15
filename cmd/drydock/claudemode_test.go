@@ -40,8 +40,8 @@ func TestClaudeModeCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	fresh.Close()
-	if rc, out, _ := run(); rc != 0 || !strings.Contains(out, "No mode is recorded yet") {
-		t.Fatalf("before the first boot = %d %q", rc, out)
+	if rc, out, errOut := run(); rc != 0 || out != "" || !strings.Contains(errOut, "No mode is recorded yet") {
+		t.Fatalf("before the first boot = %d %q %q; want nothing on stdout", rc, out, errOut)
 	}
 	if rc, _, _ := run("sideways"); rc != 2 {
 		t.Errorf("a mode that is neither = %d, want 2", rc)
@@ -63,6 +63,10 @@ func TestClaudeModeCommand(t *testing.T) {
 	}
 	if rc, _, errOut := run("per-workspace"); rc != 1 || !strings.Contains(errOut, "stop it first") {
 		t.Errorf("while serving = %d %q, want a refusal naming the running server", rc, errOut)
+	}
+	// The read is the installer's question, asked beside a running server.
+	if rc, out, errOut := run(); rc != 0 || out != "shared\n" {
+		t.Errorf("print while serving = %d %q %q, want shared", rc, out, errOut)
 	}
 	running.Close()
 

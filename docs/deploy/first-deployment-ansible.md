@@ -166,10 +166,11 @@ ansible-playbook drydock.yml --ask-become-pass --ask-vault-pass
 Set these in `group_vars/drydock/vars.yml`. **`drydock_version` is pinned**, not "latest", so a
 re-run installs the same release until you change it. Use a release that is *published*
 ([runbook step 2](first-deployment.md#2-cut-a-release)): a draft's assets do not download, and the
-download task fails rather than installing something else. The pin below is v0.10.0, the first
-release whose installer takes `--vscode-ssh-host` and `--no-vscode-ssh-host`, one of which the play
-always passes (an older installer stops at either with `unknown option`); if
-`gh release view v0.10.0 --repo krelinga/drydock` says `release not found`, it has not been cut yet
+download task fails rather than installing something else. The pin below is v0.23.0, the first
+release whose installer takes `--claude-mode`, which the play always passes, as it always passes
+`--vscode-ssh-host` or `--no-vscode-ssh-host` (v0.10.0 and later); an older installer stops at
+either with `unknown option`. If `gh release view v0.23.0 --repo krelinga/drydock` says
+`release not found`, it has not been cut yet
 ([runbook step 2](first-deployment.md#2-cut-a-release)). `drydock_secrets_key_src` needs
 **v0.3.0 or later**: an older installer stops at `--secrets-key` with `unknown option`. Use
 **v0.4.2 or later** with it on an upgrade: an earlier installer that refuses the key has already
@@ -177,7 +178,7 @@ replaced the binary ([below](#5-install)).
 
 ```yaml
 # file: group_vars/drydock/vars.yml
-drydock_version: v0.10.0
+drydock_version: v0.23.0
 # Lowercase, fully qualified, with a dot (runbook §1.2).
 drydock_ui_host: drydock.example.com
 
@@ -221,6 +222,12 @@ drydock_preview_domain: ""
 # installer is told --no-vscode-ssh-host.
 drydock_vscode_ssh_host: ""
 # drydock_vscode_ssh_host: owner@devbox.lan
+
+# How workspaces run Claude Code (runbook §5, §8.10): shared, one login from
+# Settings for every workspace, or per-workspace, a login and a session on
+# each workspace's card. The first start records it; changing it is the
+# runbook's clean slate, done by hand before the play runs (below).
+drydock_claude_mode: shared
 
 # The workspace root is bind-mounted onto itself, nosuid and nodev (runbook
 # §3.5). false only when /srv/drydock/ws is its own filesystem whose fstab
@@ -295,6 +302,8 @@ drydock_preview_cert_path: /etc/caddy/certs/preview.crt
 drydock_preview_key_path: /etc/caddy/certs/preview.key
 # The Open in VS Code link, off unless drydock_vscode_ssh_host is set (runbook §8.9).
 drydock_vscode_ssh_host: ""
+# The Claude Code mode (runbook §8.10).
+drydock_claude_mode: shared
 # /srv/drydock/ws bind-mounted onto itself, nosuid and nodev (runbook §3.5).
 drydock_ws_bind_mount: true
 ```
@@ -796,8 +805,12 @@ the same reason: emptying the variable turns the link off rather than leaving an
 address in `drydock.env`. Either way an unchanged value rewrites nothing and restarts nothing, so
 the task stays unchanged on a re-run. The installer refuses a value that is not
 `[user@]host[:port]` before it changes anything (`--vscode-ssh-host refused: …`). An installer from
-before v0.10.0 has neither flag and stops at either with `unknown option`, which is why
-`drydock_version` must be v0.10.0 or later. A port is
+before v0.10.0 has neither flag and stops at either with `unknown option`. `--claude-mode` is
+always passed too, so the variable is the whole truth: the installer refuses, before it changes
+anything, a mode other than the one the database recorded
+(`--claude-mode per-workspace is not the mode this Drydock recorded, shared, and switching is a clean slate. …`),
+which fails the task, and an unchanged mode rewrites nothing. An installer from before v0.23.0
+stops at it with `unknown option`, which is why `drydock_version` must be v0.23.0 or later. A port is
 previewed from the workspace's page in the UI, never from the playbook
 ([runbook §8.7](first-deployment.md#87-optional-enable-previews)). The runbook's real-Safari check
 ([§8.8](first-deployment.md#88-preview-a-port-and-the-real-safari-check)) is done by hand on an
@@ -1025,6 +1038,7 @@ installed binary is the upgrade, so it gets an upgrade's backup first; the backu
                if drydock_preview_domain | length > 0 else ['--no-preview'])
             + (['--vscode-ssh-host', drydock_vscode_ssh_host] if drydock_vscode_ssh_host | length > 0
                else ['--no-vscode-ssh-host'])
+            + ['--claude-mode', drydock_claude_mode]
             + (['--take-over-caddy'] if drydock_take_over_caddy | bool else [])
           }}
       register: drydock_installer
@@ -1307,6 +1321,19 @@ certificate. Do them by hand. Signing in from the phone is Phase 1's acceptance 
 
 [Runbook §8](first-deployment.md#8-first-workspace) and [§9](first-deployment.md#9-what-does-not-work-yet)
 are UI work and checks inside a running container. Nothing to automate; do them as written.
+
+### The per-workspace Claude Code mode
+
+[Runbook §8.10](first-deployment.md#810-optional-the-per-workspace-claude-code-mode). On a first
+install, set `drydock_claude_mode: per-workspace` before the first run: the first start records
+it. To switch an existing install, either way, do the runbook's clean slate by hand first — push,
+delete every workspace in the UI, `sudo systemctl stop drydock`, then
+`sudo runuser -u drydock -- drydock claude-mode --db /var/lib/drydock/drydock.db per-workspace` —
+and only then change the variable and run the play, which starts Drydock in the new mode. The
+play never deletes a workspace or switches the database itself: both lose work, and are yours to
+decide. Run with the variable changed and the database not switched, the installer task fails
+with the refusal above and changes nothing. Signing in, and each session, are on each
+workspace's card, as the runbook says.
 
 ### Opening a workspace in VS Code
 
