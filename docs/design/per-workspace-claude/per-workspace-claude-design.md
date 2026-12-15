@@ -68,6 +68,9 @@ Decisions 1–10 were made on 2026-12-14; 11–15, on what Spike 11's owner run 
 | 13 | What delete leaves listed at claude.ai (2.10–2.11) | **Delete logs out.** A workspace delete first runs a best-effort `claude auth logout` with that workspace's own `CLAUDE_CONFIG_DIR`, then removes its volume. **Never** against the shared volume (`--claude-volume`). A failure or timeout never blocks the delete, and is recorded as an event. Revises decision 2 | Removing a volume without a logout removed nothing listed. L1's control failed (17, 17, 17), so claude.ai's *Where you're logged in* page appears not to list one entry per login, and the logout's server-side effect is unmeasured. **The owner decided on 2026-12-15 to build it anyway** (*Operations*, below) |
 | 14 | A broker outage (`69`) | **The wrapper stays open**, showing its message in the pane, as on a park. *View session* then shows why | Settled. A wrapper that exits takes its tmux session, and the message, with it (Spike 11, 8.4 and 8.6) |
 | 15 | One workspace's credential reaching another's app session (2.5–2.9) | **Accepted**, under *workspaces are one trust domain* | Settled. Inherent to one account; the shared volume allowed at least as much (*Security*) |
+| 16 | Gap 1 (Spike 11b): no version lock through the links | **Accepted** (2026-12-15). A session started through the links holds no version lock, so the installer's cleanup (eviction by install order) may remove the version a running session uses. Linux keeps the running file, and the next start uses a remaining version. **Rejected:** `XDG_*` naming the volume | It would restore the locks, but every command the session runs inherits it, so other tools would write into the claude volume |
+| 17 | Gap 2 (Spike 11b): the shim's version rule after a rebuild | **Accepted, the installer's default** (2026-12-15). After a rebuild the shim runs the highest version in `versions/`, because the installer's launcher link, which lives in the container, is gone. That differs from the installer's current version only after a downgrade (a deliberate `claude install <older>`, or a pulled release), and only until the updater re-points the launcher (seen 13 s after a start): at worst one session runs the higher version until its next restart. **Workaround, to pin an older version:** delete the higher `versions/<v>` directories on that workspace's volume. **Not built:** a separate "current version" record | Less complexity and hidden state; such a record could break silently if the installer changes |
+| 18 | Gap 3 (Spike 11b): an interactive one-off in the folder | **Accepted and documented** (2026-12-15). An interactive `claude` run in the workspace folder becomes what the next `--continue` opens. `claude -p` and sub-agent transcripts do not (C4.1, C4.7, C4.5) | It is the operator's own conversation in that folder |
 
 **Chosen by this design, not the owner.** Each follows from a decision above, but the owner did not
 make it, and can veto it:
@@ -669,13 +672,13 @@ found is [below the checks](#what-the-offline-run-found):
    transcript existed restarted the new conversation with Remote Control up. The `--resume <newest>`
    fallback was **not needed**; it stays documented, unused. Check 4: a sub-agent's transcript sits
    under the session's own subdirectory, and a newer `claude -p` transcript was the newest file, yet
-   `--continue` reopened the operator's conversation. Gaps 1–3, S1 and S6 stay open.
+   `--continue` reopened the operator's conversation. Gaps 1–3 were then decided (decisions 16–18); S1 and S6 stay open.
 
 #### What the offline run found
 
 Run `20261215T051401Z` (2026-12-15), signed out, every account-free row: the
 [report](../spikes/11-phone-terminal.md#what-the-offline-run-found) has each. In short, decisions
-11 and 12 hold, with three gaps for the owner before the mode is built:
+11 and 12 hold, with three gaps the owner has since decided (decisions 16–18):
 
 - **Holds.** The auto-updater, run by the fallback, installs into the volume through the links
   within seconds; the shim then runs it, across a rebuild; `claude update` works through it; the
@@ -694,18 +697,18 @@ Run `20261215T051401Z` (2026-12-15), signed out, every account-free row: the
   version takes two in the default layout and under `XDG_*`, C1.23–C1.24). The installer's cleanup
   keeps three versions and evicts by install order (C1.14–C1.15), never the launcher's current, so
   a session whose version has become the least recently installed has nothing keeping it. Linux
-  keeps the running file, so nothing failed; the protection is lost. The options, for the owner:
-  accept it; mount the volume's `share/` and `state/` at the remote user's paths with Docker's
+  keeps the running file, so nothing failed; the protection is lost. The options were:
+  accept it (**chosen**, decision 16); mount the volume's `share/` and `state/` at the remote user's paths with Docker's
   volume subpaths instead of links (the binary then runs at its install path, as C1.24 shows for
   `XDG_*`; the mounts themselves unmeasured; Drydock must know the remote user's `$HOME` at `up`);
-  or `XDG_*` naming the volume, which reaches every command.
+  or `XDG_*` naming the volume, which reaches every command (rejected: other tools would write into the volume).
 - **Gap 2, the version rule after a rebuild.** The shim follows the installer's launcher while it
   exists; after a rebuild it runs the highest version, which is not the installer's current after
   a downgrade (or any install leaving a newer version beside the current). A fix within the
-  design's choices: the shim keeps a copy of the launcher's target on the volume and prefers it.
+  design's choices: the shim keeps a copy of the launcher's target on the volume and prefers it (**not chosen**: decision 17 accepts the installer's default and documents the workaround).
 - **Gap 3, an interactive `claude` in the folder** (a VS Code terminal one-off) becomes what the
-  next restart's `--continue` opens. Whether to accept it (it is "the most recent conversation in
-  the folder") or filter, the owner decides; check 4's owner row (sub-agents) is still owed.
+  next restart's `--continue` opens. Accepted (decision 18: it is "the most recent conversation in
+  the folder"); check 4's sub-agent row has since been run (C4.5).
 
 Implementation details the prototype decided, for the build: a version counts only as a non-empty
 executable (the installer writes an empty placeholder before downloading); links are made with
@@ -813,10 +816,10 @@ worktrees with the clone, by design). Item 8 is the replacement for the `CLAUDE_
 invariants, so it is a precondition: a broker outage must fail the start with `69`. **Confirmed**
 with Claude Code (Spike 11, 8.5–8.6): a Bash command in the session sees its secrets with
 `CLAUDE_ENV_FILE` unset, and an outage ends the start with `69` before `claude` runs. The owner's
-decisions on what the run left open are made (decisions 11–15). L1 and L1h are done (inconclusive and passed; decision 13 kept), and so are checks 2–4 signed in (the resume rule confirmed). What remains before stage 2 ships
-is its first PR's remaining checks (S1; S6, optional; checks 2–4 signed in are done), the three open gaps above (1, no
-version lock through the links; 2, the shim's version rule after a rebuild or downgrade; 3, an
-interactive one-off in the folder becoming the next `--continue`), all undecided, and the wrapper built to stay open on `69` so the outage's message stays
+decisions on what the run left open are made (decisions 11–15). L1 and L1h are done (inconclusive and passed; decision 13 kept), and so are checks 2–4 signed in (the resume rule confirmed). The three gaps are
+decided (decisions 16–18). Everything is measured or decided except S1 (the owner, on the next real
+*Sign in*) and the optional S6, neither of which gates stage 2. What remains before stage 2 ships
+is the wrapper built to stay open on `69` so the outage's message stays
 in the pane.
 
 ## Stage 1, as decided
