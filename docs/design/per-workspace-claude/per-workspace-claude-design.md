@@ -49,7 +49,7 @@ A **per-instance mode** (one switch) in which:
 ## Decided by the owner
 
 Decisions 1–10 were made on 2026-12-14; 11–15, on what Spike 11's owner run left open, on
-2026-12-15. A later decision that changes an earlier one says so in both rows.
+2026-12-15; 16–18, on 2026-12-15 too, on the three gaps Spike 11b's offline run left. A later decision that changes an earlier one says so in both rows.
 
 | # | Question | Decision | Reason |
 |---|---|---|---|
@@ -65,9 +65,12 @@ Decisions 1–10 were made on 2026-12-14; 11–15, on what Spike 11's owner run 
 | 10 | Does a workspace Start or rebuild resume the session? | **No.** The operator presses *Restart session* or *New session* | "Ok for now, I might revisit once I get a chance to use it a few times." It fits *never auto-start* |
 | 11 | The update `PATH` never reached (Spike 11, 7.1–7.3, 7.5–7.8) | **Make auto-update work.** The session runs the user-level install Claude Code's native installer maintains, ahead of the Feature's pinned build. The user-level install (`~/.local/share/claude`, `~/.local/bin/claude`, `~/.local/state/claude`) lives on the workspace's own volume, so a rebuild keeps it. The Feature's pinned version becomes the first boot's fallback. This mode deliberately departs from CLAUDE.md's pin invariant, which still holds for the shared mode | Decision 6's reason for the mode failed silently without it. How it is built differs from the decision's words in one place, which the owner can veto: only `share/claude` and `state/claude` go on the volume, never the image's `~/.local/bin`, and one `claude` entry, the Feature's shim, picks the binary (*The updater*) |
 | 12 | `/clear` and an app-started conversation against the stored uuid (6.8–6.11) | **Resume the newest conversation in the folder.** Once a conversation has started, a restart resumes the most recent conversation in the workspace folder's project directory, by `claude --continue`, or by the newest transcript's id if PR 1's check finds `--continue` does not reattach. The first start of a conversation (*New session*) still uses `--session-id <uuid>` and the workspace's name. So a restart follows a `/clear` and a conversation the app started | Resuming the stored uuid revives the conversation from before the `/clear`. The wrapper in *What the operator does*, and [*Stage 2's first PR*](#stage-2s-first-pr-what-it-must-check) |
-| 13 | What delete leaves listed at claude.ai (2.10–2.11) | **Delete logs out.** A workspace delete first runs a best-effort `claude auth logout` with that workspace's own `CLAUDE_CONFIG_DIR`, then removes its volume. **Never** against the shared volume (`--claude-volume`). A failure or timeout never blocks the delete, and is recorded as an event. Revises decision 2 | Removing a volume without a logout removed nothing listed. Whether claude.ai lists a login per workspace is unmeasured, and so is the logout's effect on that list (*Operations*, below) |
+| 13 | What delete leaves listed at claude.ai (2.10–2.11) | **Delete logs out.** A workspace delete first runs a best-effort `claude auth logout` with that workspace's own `CLAUDE_CONFIG_DIR`, then removes its volume. **Never** against the shared volume (`--claude-volume`). A failure or timeout never blocks the delete, and is recorded as an event. Revises decision 2 | Removing a volume without a logout removed nothing listed. L1's control failed (17, 17, 17), so claude.ai's *Where you're logged in* page appears not to list one entry per login, and the logout's server-side effect is unmeasured. **The owner decided on 2026-12-15 to build it anyway** (*Operations*, below) |
 | 14 | A broker outage (`69`) | **The wrapper stays open**, showing its message in the pane, as on a park. *View session* then shows why | Settled. A wrapper that exits takes its tmux session, and the message, with it (Spike 11, 8.4 and 8.6) |
 | 15 | One workspace's credential reaching another's app session (2.5–2.9) | **Accepted**, under *workspaces are one trust domain* | Settled. Inherent to one account; the shared volume allowed at least as much (*Security*) |
+| 16 | Gap 1 (Spike 11b): no version lock through the links | **Accepted** (2026-12-15). A session started through the links holds no version lock, so the installer's cleanup (eviction by install order) may remove the version a running session uses. Linux keeps the running file, and the next start uses a remaining version. **Rejected:** `XDG_*` naming the volume | It would restore the locks, but every command the session runs inherits it, so other tools would write into the claude volume |
+| 17 | Gap 2 (Spike 11b): the shim's version rule after a rebuild | **Accepted, the installer's default** (2026-12-15). After a rebuild the shim runs the highest version in `versions/`, because the installer's launcher link, which lives in the container, is gone. That differs from the installer's current version only after a downgrade (a deliberate `claude install <older>`). **Not built:** a separate "current version" record. With auto-update on, pinning an older version is not something this mode offers. Whether deleting the higher `versions/<v>` directories on the workspace's volume holds against the updater is unmeasured, and it likely does not, since the updater reinstalls the latest release | Less complexity and hidden state; such a record could break silently if the installer changes |
+| 18 | Gap 3 (Spike 11b): an interactive one-off in the folder | **Accepted and documented** (2026-12-15). An interactive `claude` run in the workspace folder becomes what the next `--continue` opens. `claude -p` and sub-agent transcripts do not (C4.1, C4.7, C4.5) | It is the operator's own conversation in that folder |
 
 **Chosen by this design, not the owner.** Each follows from a decision above, but the owner did not
 make it, and can veto it:
@@ -83,8 +86,8 @@ make it, and can veto it:
 - **The logout's machinery** (decision 13): a new `ephemeral` kind, `logout`, for a workspace whose
   container is not running, and so keeping `claudeimage` through stage 3 for it. The cheaper
   reading, log out only when the container is running and skip a stopped workspace, is set aside
-  (*Considered and set aside*). None of it is built until the logout is shown to remove a login
-  server-side ([check L1](#stage-2s-first-pr-what-it-must-check)).
+  (*Considered and set aside*). Cleared to build by the owner on 2026-12-15, though
+  [check L1](#stage-2s-first-pr-what-it-must-check) was inconclusive (L1h passed).
 
 ## What the operator does
 
@@ -330,10 +333,11 @@ design's choice (*Chosen by this design*):
   `harness-11b-stage2-checks`'s C1 rows re-check them: once the
   mode is built, the §11.1 bump ritual gains them while the shared mode lives, and after stage 3
   they run on each bump of the Feature's fallback version, which is what remains of the ritual.
-- **Measured offline; owed signed in.** Checks 1–2 of stage 2's first PR
+- **Measured offline, then signed in.** Checks 1–2 of stage 2's first PR
   ([below](#what-the-offline-run-found)): the layout and the shim, a session started from the
   updated binary, and an update that replaces the binary the shim runs while a session runs, all
-  measured signed out; Remote Control and the app on the updated binary are the owner's rows.
+  measured signed out; Remote Control and the app on the updated binary, signed in, were then
+  measured by the owner's run (C2.4–C2.6, 2026-12-15).
   After the owner switches the mode: whether the version actually moves over days (7.9, check P1).
 
 ### What this does to #217
@@ -453,9 +457,9 @@ has a shell in every workspace through the app.
     lose and the network: nothing a workspace cannot already reach. L1 checks that it runs none.
     No broker socket and no clone. `SweepAll` sweeps the kind at
     boot, and provision's helper sweep spares it while its workspace has a job in flight, as it
-    spares `cleanup`. These are this design's choices (*Chosen by this design*), and none is built
-    until [check L1](#stage-2s-first-pr-what-it-must-check) shows a logout removes a login
-    server-side.
+    spares `cleanup`. These are this design's choices (*Chosen by this design*), and the owner cleared
+    building them on 2026-12-15, after [check L1](#stage-2s-first-pr-what-it-must-check)
+    (inconclusive; L1h passed).
   - **Bounded** on the injected clock: the delete job's context, which shutdown cancels, *and*
     30 s, whichever ends first, and killed past it; the
     helper is removed by label on every exit path (`ephemeral`'s `End`).
@@ -467,11 +471,14 @@ has a shell in every workspace through the app.
     (`<prefix>.claude-config=<id>`, `<prefix>-claude-<ulid>`) and refuses anything else; a delete in
     the shared mode runs no logout at all, since the shared volume (`--claude-volume`) holds every workspace's
     login. CLAUDE.md's *nothing in Drydock removes the volume* stays true of it.
-  - **Its effect on claude.ai is unmeasured.** Spike 11 counted 17 logins listed before the run's
-    volumes went and 17 after, with no logout (2.10–2.11), but had no count before its two sign-ins,
-    so whether claude.ai lists a login per workspace, and whether a logout removes one, are not
-    established. [L1](#stage-2s-first-pr-what-it-must-check) measures it first, before the helper
-    is built; P2, the first real delete after the switch, confirms it.
+  - **Its effect on claude.ai is unmeasured, and the owner decided to build it anyway.** Spike 11
+    counted 17 logins listed before the run's volumes went and 17 after, with no logout (2.10–2.11).
+    [L1](#stage-2s-first-pr-what-it-must-check) (2026-12-15) counted 17, 17, 17 across a fresh
+    sign-in and a logout: the control failed (the sign-in added nothing), so the page appears not to
+    list one entry per login, and the count says nothing about the logout. **Decision, 2026-12-15 (the owner): keep decision 13
+    and build it**, because the CLI reports a server-side logout, it deletes the local credential
+    either way, L1h shows it ran none of the seeded hooks (`SessionStart`, `SessionEnd`) or the `apiKeyHelper`, it is bounded and never blocks a delete, and at
+    worst it is a server-side no-op.
 - **Sign-in state.** `claude auth status --json` (`loggedIn` and `orgId`) runs by `docker exec` in the workspace's container at
   each start, after each *Sign in* session ends, every six hours, and on *Check now*. Each check is one
   exec. The container could fake its own answer, which harms only its own card. A stopped workspace
@@ -515,7 +522,10 @@ has a shell in every workspace through the app.
 | Dropping auto-update for the bump ritual, in this mode | Decision 11: updates are the mode's reason |
 | Resuming by the stored uuid | Decision 12: it revives the conversation from before a `/clear` |
 | Delete with no logout, or the operator revoking each login by hand | Decision 13 |
-| Logging out on delete only when the container is running, and skipping a stopped workspace | Cheaper (no new helper kind, no `claudeimage` kept), but a stopped workspace is likely a common case for a delete: work pushed, the workspace stopped, deleted later. The skip would leave exactly the listed login decision 13 removes, silently. Chosen by this design; if L1 shows a logout removes nothing listed, neither is built |
+| `XDG_*` naming the volume, to restore the version locks | Decision 16: every command the session runs inherits it, so other tools would write into the claude volume |
+| A separate "current version" record on the volume, for the shim to prefer after a rebuild | Decision 17: more complexity and hidden state, and it could break silently if the installer changes |
+| Mounting the volume's `share/` and `state/` at the remote user's paths with Docker's volume subpaths, instead of links | Decision 16: unmeasured, and Drydock must know the remote user's `$HOME` at `up` |
+| Logging out on delete only when the container is running, and skipping a stopped workspace | Cheaper (no new helper kind, no `claudeimage` kept), but a stopped workspace is likely a common case for a delete: work pushed, the workspace stopped, deleted later. The skip would leave exactly the listed login decision 13 removes, silently. Chosen by this design. (Its "if L1 shows a logout removes nothing listed, neither is built" is **superseded**: L1 was inconclusive, and the owner decided on 2026-12-15 to build the logout on delete, for both a running and a stopped workspace.) |
 
 ## Spike 11: what is still owed
 
@@ -569,7 +579,7 @@ The pid-namespace question is **moot**: each config belongs to one container, as
 
 ### Stage 2's first PR: what it must check
 
-The owner decided the three gaps the run left (decisions 11–13). Each decision rests on something
+The owner decided the three gaps Spike 11's run left (decisions 11–13; not Spike 11b's three gaps, decisions 16–18). Each decision rests on something
 no run has measured. Stage 2's first PR checks what can be checked before the mode is relied on, in
 Spike 11b's harness, [`harness-11b-stage2-checks/`](../spikes/harness-11b-stage2-checks/) (a
 sibling of `harness-11-per-workspace`, sharing its record, label and name guard; owner rows where a
@@ -587,8 +597,9 @@ found is [below the checks](#what-the-offline-run-found):
 
   The **+1 at the sign-in is the positive control**: without it, claude.ai does not list one entry
   per login, and L1 is inconclusive, not a "logout does nothing". With it, a count that does not
-  drop at the logout is a logout that only deleted local files: decision 13 then does nothing at
-  claude.ai, and goes back to the owner before anything is built for it. The same run seeds the
+  drop at the logout is a logout that only deleted local files. ~~Decision 13 then goes back to the
+  owner~~ **Superseded: the control failed (17, 17, 17), so the count proves nothing, and the
+  owner decided on 2026-12-15 to build decision 13 anyway** (*Operations*). The same run seeds the
   throwaway config with a hook and an `apiKeyHelper` that each leave a marker, and checks that the
   logout left none; the control is the same config under `claude`, which must leave **each**
   marker: one it does not leave makes that marker's result inconclusive, not a pass. The control
@@ -598,6 +609,20 @@ found is [below the checks](#what-the-offline-run-found):
   undocumented, and a view would need a subpath mount per file; if the check finds it runs a hook,
   the view is built then. Its row is in the report now
   ([L1](../spikes/11-phone-terminal.md#the-logout-l1)).
+
+  **Result (the owner's run `20261215T174553Z`, 2026-12-15).** **L1: inconclusive.** The counts
+  were 17, 17, 17 and the +1 control failed: claude.ai > Settings > Account > *Where you're logged
+  in* did not grow at a fresh sign-in. That is the observation; that the page appears not to list one
+  entry per Claude Code login is inferred from it (one untested guess is that it lists per machine
+  or device), so that page cannot serve as L1's measure. The owner's `owner` run repeated L1 and
+  L1h first (run `20261215T175458Z`): 17, 17, 17 again, inconclusive, and L1h clean again. The logout printed *Successfully logged out from your Anthropic account.* and removed
+  the credential file. A direct check, an option and not owed work: keep a copy of the credential
+  in the scratch container, log out, then try the copy (a rejected refresh means a server-side
+  revoke). **L1h: passed.** The logout ran no `SessionStart`, no `SessionEnd` and no `apiKeyHelper`;
+  the control left each. **Decision (the owner, 2026-12-15): keep decision 13 and build it**, since
+  the CLI reports a server-side logout, it deletes the local credential either way, L1h shows it
+  ran none of the seeded hooks (`SessionStart`, `SessionEnd`) or the `apiKeyHelper`, it is bounded and never blocks a delete, and at worst it is a server-side
+  no-op. L1 and L1h are done as stage 2 preconditions.
 
 1. **The install's layout and the shim** (decision 11), offline where it can be:
    - whether the native installer honours a setting that names its directories (a Claude-specific
@@ -638,11 +663,26 @@ found is [below the checks](#what-the-offline-run-found):
    and the newest file each pick. If either picks wrong, the fix is decided then, before the mode
    ships.
 
+   **Checks 2–4 signed in: done** (the owner's run `20261215T175458Z`, 2026-12-15). Check 2: a
+   signed-in session ran `2.1.347` from the volume with Remote Control up and both a pane turn and
+   an app turn answered; a resume across a rebuild held; `claude update` (2.1.345 to 2.1.347) beside
+   the live session left it answering in the same process, and the next start recorded `2.1.347`.
+   Check 3: **the resume rule is confirmed, and C3.8 is answered**: `--continue --remote-control`
+   kept the same app session and the same local id, and the conversation was recalled, after End and
+   Restart, a SIGKILL, `docker restart` and a rebuild (the debug log showed *Reattaching to persisted
+   bridge session* with `restored_owner_match` each time); after `/clear` and a turn the restart
+   opened the newest conversation, with the same app session; after a conversation the app started,
+   the restart opened that one, still one app session; a New session whose claude died before its
+   transcript existed restarted the new conversation with Remote Control up. The `--resume <newest>`
+   fallback was **not needed**; it stays documented, unused. Check 4: a sub-agent's transcript sits
+   under the session's own subdirectory, and a newer `claude -p` transcript was the newest file, yet
+   `--continue` reopened the operator's conversation. Gaps 1–3 were then decided (decisions 16–18); S1 and S6 stay open.
+
 #### What the offline run found
 
 Run `20261215T051401Z` (2026-12-15), signed out, every account-free row: the
 [report](../spikes/11-phone-terminal.md#what-the-offline-run-found) has each. In short, decisions
-11 and 12 hold, with three gaps for the owner before the mode is built:
+11 and 12 hold, with three gaps the owner has since decided (decisions 16–18):
 
 - **Holds.** The auto-updater, run by the fallback, installs into the volume through the links
   within seconds; the shim then runs it, across a rebuild; `claude update` works through it; the
@@ -661,18 +701,18 @@ Run `20261215T051401Z` (2026-12-15), signed out, every account-free row: the
   version takes two in the default layout and under `XDG_*`, C1.23–C1.24). The installer's cleanup
   keeps three versions and evicts by install order (C1.14–C1.15), never the launcher's current, so
   a session whose version has become the least recently installed has nothing keeping it. Linux
-  keeps the running file, so nothing failed; the protection is lost. The options, for the owner:
-  accept it; mount the volume's `share/` and `state/` at the remote user's paths with Docker's
+  keeps the running file, so nothing failed; the protection is lost. The options were:
+  accept it (**chosen**, decision 16); mount the volume's `share/` and `state/` at the remote user's paths with Docker's
   volume subpaths instead of links (the binary then runs at its install path, as C1.24 shows for
   `XDG_*`; the mounts themselves unmeasured; Drydock must know the remote user's `$HOME` at `up`);
-  or `XDG_*` naming the volume, which reaches every command.
+  or `XDG_*` naming the volume, which reaches every command (rejected: other tools would write into the volume).
 - **Gap 2, the version rule after a rebuild.** The shim follows the installer's launcher while it
   exists; after a rebuild it runs the highest version, which is not the installer's current after
   a downgrade (or any install leaving a newer version beside the current). A fix within the
-  design's choices: the shim keeps a copy of the launcher's target on the volume and prefers it.
+  design's choices: the shim keeps a copy of the launcher's target on the volume and prefers it (**not chosen**: decision 17 accepts the installer's default and documents the workaround).
 - **Gap 3, an interactive `claude` in the folder** (a VS Code terminal one-off) becomes what the
-  next restart's `--continue` opens. Whether to accept it (it is "the most recent conversation in
-  the folder") or filter, the owner decides; check 4's owner row (sub-agents) is still owed.
+  next restart's `--continue` opens. Accepted (decision 18: it is "the most recent conversation in
+  the folder"); check 4's sub-agent row has since been run (C4.5).
 
 Implementation details the prototype decided, for the build: a version counts only as a non-empty
 executable (the installer writes an empty placeholder before downloading); links are made with
@@ -688,7 +728,8 @@ switch is a clean slate):
   ritual: the Feature's pinned version is bumped through it, so workspaces run a current build
   while the updater's failure is diagnosed as a bug and fixed forward.
 - **P2, the logout's effect in use** (decision 13): the first real delete counts claude.ai's listed
-  logins before and after, confirming L1 on a real workspace.
+  logins before and after. L1's failed control suggests the page does not list one entry per login, so a count may
+  again show nothing: it is a look, not a gate.
 
 ### The owner's check of S1 and S6
 
@@ -751,8 +792,8 @@ are owner checks, recorded in the
    the [checks above](#stage-2s-first-pr-what-it-must-check); a check that fails goes back to the
    owner before the mode is relied on. It brings:
    - the per-workspace volume, holding the config and the installer's `share/` and `state/`, logged
-     out of and then removed on delete, with the `logout` helper kind once L1 shows a logout
-     removes a login (decision 13);
+     out of and then removed on delete, with the `logout` helper kind (decision 13, kept by the
+     owner after L1 read inconclusive);
    - the Feature's wrapper and tmux, with `CLAUDE_ENV_FILE` and `DISABLE_AUTOUPDATER` gone, and its
      `claude` shim, which runs the volume's install and keeps the pinned build as the first boot's
      fallback (decision 11);
@@ -779,8 +820,10 @@ worktrees with the clone, by design). Item 8 is the replacement for the `CLAUDE_
 invariants, so it is a precondition: a broker outage must fail the start with `69`. **Confirmed**
 with Claude Code (Spike 11, 8.5–8.6): a Bash command in the session sees its secrets with
 `CLAUDE_ENV_FILE` unset, and an outage ends the start with `69` before `claude` runs. The owner's
-decisions on what the run left open are made (decisions 11–15). What remains before stage 2 ships
-is L1 and its first PR's checks, and the wrapper built to stay open on `69` so the outage's message stays
+decisions on what the run left open are made (decisions 11–15). L1 and L1h are done (inconclusive and passed; decision 13 kept), and so are checks 2–4 signed in (the resume rule confirmed). The three gaps are
+decided (decisions 16–18). Everything is measured or decided except S1 (the owner, on the next real
+*Sign in*) and the optional S6, neither of which gates stage 2. What remains before stage 2 ships
+is the wrapper built to stay open on `69` so the outage's message stays
 in the pane.
 
 ## Stage 1, as decided

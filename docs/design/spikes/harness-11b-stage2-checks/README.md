@@ -57,7 +57,8 @@ run makes **one new login** on a throwaway volume and logs it out.
 **What L1 reads.** The +1 at the sign-in is the positive control: without it, claude.ai does not
 list one entry per login and L1 is **inconclusive**, never "a logout does nothing". With it, a
 count that drops back is a logout that removed the login server-side; one that does not is a
-logout that deleted only local files, and decision 13 goes back to the owner.
+logout that deleted only local files. (The owner's run read 17, 17, 17: the control failed, so
+L1 was inconclusive, and the owner built decision 13 anyway; see the report's *The logout (L1)*.)
 
 **What L1h reads.** The throwaway config is seeded, after the sign-in and its count, with a
 `SessionStart` hook, a `SessionEnd` hook and an `apiKeyHelper`, each leaving a marker in
@@ -74,7 +75,8 @@ before the result goes to the owner.
 
 ### Checks 2–4 signed in (`./run.sh owner`)
 
-**Beforehand:** about 1 h 45 min; the Claude app on the phone; the browser as above. After L1 the
+**Beforehand:** about 1 h 45 min; the Claude app on the phone; the browser as above. `owner` re-runs L1 and L1h first, so it costs one extra sign-in (a second login for L1,
+then A's). After L1 the
 run signs in workspace A (a second login, logged out at cleanup) and runs its session through the
 shim and the wrapper as the mode will.
 
