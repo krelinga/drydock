@@ -1886,6 +1886,21 @@ export function handlersFor(b: MockBackend): HttpHandler[] {
       return HttpResponse.json({}, { status: 202 })
     }),
 
+    // The per-workspace mode's presses (internal/api/claude_routes.go):
+    // accepted on a running workspace, and nothing scripted after them — a
+    // test plays the events it means.
+    ...[
+      ['post', '/api/workspaces/:id/session'], ['delete', '/api/workspaces/:id/session'],
+      ['post', '/api/workspaces/:id/session/restart'], ['post', '/api/workspaces/:id/claude/check'],
+    ].map(([method, path]) => (method === 'post' ? http.post : http.delete)(path!, ({ request, params }) => {
+      record(request)
+      if (!b.signedIn) return unauthenticated()
+      const w = b.workspaces[String(params.id)]
+      if (w === undefined) return envelope(404, 'not_found', 'There is no such workspace.')
+      if (w.state !== 'running') return envelope(409, 'not_running', 'The workspace is not running.')
+      return HttpResponse.json({}, { status: 202 })
+    })),
+
     // The session server's log: redacted lines, in memory on the server.
     // Design §12's build log: what the server holds of the latest failed up.
     http.get('/api/workspaces/:id/build-log', ({ request, params }) => {

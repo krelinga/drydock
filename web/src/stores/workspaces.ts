@@ -21,8 +21,8 @@ import * as api from '../api/client'
 import type { StreamEvent, WorkspaceDetail, WorkspaceList } from '../core/types'
 import type { Entities } from '../core/reducer'
 import {
-  OVER, cloneOverIn, overIn, settlesApprove, settlesClone, settlesDecline, settlesDelete, settlesJobOr, settlesRebuild,
-  settlesSession, settlesStart, settlesStop, type JobKind,
+  OVER, cloneOverIn, overIn, settlesApprove, settlesBy, settlesClaudeCheck, settlesClone, settlesDecline, settlesDelete,
+  settlesJobOr, settlesRebuild, settlesSession, settlesStart, settlesStop, type JobKind,
 } from '../core/settle'
 import { useStreamStore } from './stream'
 
@@ -47,6 +47,10 @@ export const rebuildKey = (id: string) => `workspace:${id}:rebuild`
 export const deleteKey = (id: string) => `workspace:${id}:delete`
 /** The in-flight key for starting or restarting a workspace's session server. */
 export const sessionKey = (id: string) => `workspace:${id}:session`
+/** The in-flight key for a per-workspace session press: New, End or Restart session. */
+export const claudeSessionKey = (id: string) => `workspace:${id}:claude-session`
+/** The in-flight key for a workspace's own *Check now*. */
+export const claudeCheckKey = (id: string) => `workspace:${id}:claude-check`
 /** The in-flight key for approving a workspace's host-access request. */
 export const approveKey = (id: string) => `workspace:${id}:approve`
 /** The in-flight key for declining it. */
@@ -167,6 +171,40 @@ export const useWorkspacesStore = defineStore('workspaces', {
     restartSession(id: string): Promise<void> {
       return this.mutate(sessionKey(id), [id, 'supervisor'], settlesSession(id), overIn(id, OVER.session), 'POST',
         `/api/workspaces/${encodeURIComponent(id)}/supervisor`)
+    },
+
+    /**
+     * The per-workspace mode's session presses (per-workspace-claude
+     * design): New (POST …/session), End (DELETE …/session) and Restart
+     * (POST …/session/restart). Each is a job on the server, settled by its
+     * `workspace.job`; the session's own state arrives as workspace.claude
+     * before it. One in-flight key for the three: one press at a time.
+     */
+    newClaudeSession(id: string): Promise<void> {
+      return this.mutate(claudeSessionKey(id), [id, 'session_new'], settlesBy(id, OVER.session), overIn(id, OVER.session), 'POST',
+        `/api/workspaces/${encodeURIComponent(id)}/session`)
+    },
+    endClaudeSession(id: string): Promise<void> {
+      return this.mutate(claudeSessionKey(id), [id, 'session_end'], settlesBy(id, OVER.session), overIn(id, OVER.session), 'DELETE',
+        `/api/workspaces/${encodeURIComponent(id)}/session`)
+    },
+    restartClaudeSession(id: string): Promise<void> {
+      return this.mutate(claudeSessionKey(id), [id, 'session_restart'], settlesBy(id, OVER.session), overIn(id, OVER.session), 'POST',
+        `/api/workspaces/${encodeURIComponent(id)}/session/restart`)
+    },
+
+    /** POST /api/workspaces/:id/claude/check: *Check now*, settled by its verdict or claude_checked. */
+    async checkClaude(id: string): Promise<void> {
+      const stream = useStreamStore()
+      const key = claudeCheckKey(id)
+      if (key in stream.inFlight) return
+      stream.begin(key, settlesClaudeCheck(id, stream.lastEventId))
+      try {
+        await api.send('POST', `/api/workspaces/${encodeURIComponent(id)}/claude/check`)
+      } catch (e) {
+        stream.end(key)
+        throw e
+      }
     },
 
     /**

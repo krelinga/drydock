@@ -47,7 +47,11 @@ export const useTerminalsStore = defineStore('terminals', {
   }),
   getters: {
     signIn(): OpenTerminal | null {
-      return this.open.find((t) => t.kind === 'signin') ?? null
+      return this.open.find((t) => t.kind === 'signin' && t.workspace_id === null) ?? null
+    },
+    /** A workspace's own open terminal of kind, in the per-workspace mode. */
+    forWorkspace(): (kind: string, workspaceId: string) => OpenTerminal | null {
+      return (kind, workspaceId) => this.open.find((t) => t.kind === kind && t.workspace_id === workspaceId) ?? null
     },
   },
   actions: {
@@ -86,6 +90,25 @@ export const useTerminalsStore = defineStore('terminals', {
     async openSignIn(cols: number, rows: number): Promise<string | null> {
       try {
         const r = await api.sendForResult<{ terminal_id: string }>('POST', '/api/terminals', { kind: 'signin', cols, rows })
+        return r.terminal_id
+      } catch (e) {
+        if (e instanceof api.ApiError && e.code === 'in_progress') {
+          await this.load()
+          return null
+        }
+        throw e
+      }
+    },
+
+    /**
+     * POST /api/terminals for a workspace's own terminal, in the
+     * per-workspace mode: `signin` (*Sign in*, plain `claude` in its
+     * container) or `session` (*View session*, attached to its
+     * conversation). The id it opened, or null when one was already open.
+     */
+    async openForWorkspace(kind: 'signin' | 'session', workspaceId: string, cols: number, rows: number): Promise<string | null> {
+      try {
+        const r = await api.sendForResult<{ terminal_id: string }>('POST', '/api/terminals', { kind, workspace_id: workspaceId, cols, rows })
         return r.terminal_id
       } catch (e) {
         if (e instanceof api.ApiError && e.code === 'in_progress') {

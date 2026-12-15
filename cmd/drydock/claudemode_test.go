@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/krelinga/drydock/internal/config"
 	"github.com/krelinga/drydock/internal/store"
 )
 
@@ -47,12 +46,6 @@ func TestClaudeModeCommand(t *testing.T) {
 	if rc, _, _ := run("sideways"); rc != 2 {
 		t.Errorf("a mode that is neither = %d, want 2", rc)
 	}
-	// Gated until the mode works (config.ErrClaudeModeNotBuilt); every
-	// change below runs with the gate lifted, its control.
-	if rc, _, errOut := run("per-workspace"); rc != 1 || !strings.Contains(errOut, "not built yet") {
-		t.Errorf("per-workspace while gated = %d %q, want a refusal", rc, errOut)
-	}
-	t.Cleanup(config.AllowUnbuiltPerWorkspaceForTests())
 
 	running, err := store.Open(ctx, path) // stands in for a live `drydock serve`
 	if err != nil {

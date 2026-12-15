@@ -35,6 +35,14 @@ host-only preview cookie in the jar there and the token in no file under the roo
 sign-in and back; *Sign out everywhere* bounces the next preview request; forged cookies and
 tokens change nothing; an unknown slug is denied).
 
+The per-workspace mode's card (`claudemode.spec.ts`): the stack is stopped, switched with `drydock
+claude-mode per-workspace` and started with `--claude-mode per-workspace`, as an operator would, and
+switched back after. A running workspace is seeded with each Claude state in turn and read at 360
+px: Sign in while signed out, no fleet banner and Settings' per-workspace note; a running session's
+presses, version and attach line, with a secret written after its start marking *Restart to apply
+secret changes* from the stream alone; *New session* settling on its job with the card saying why
+the stand-in's start failed; a parked session's sentence.
+
 A spec that only needs a document on a preview origin loads `PREVIEW_PAGE` (`/.drydock/denied`),
 since a preview root starts the handshake.
 

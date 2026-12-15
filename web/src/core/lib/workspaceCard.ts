@@ -99,7 +99,7 @@ export const STEP_LABEL: Record<string, string> = {
 export const ACTION_STEP_LABEL: Record<string, string> = {
   session_server: 'stopping the session server', container: 'stopping the container',
   containers: 'removing the containers', broker_socket: 'closing GitHub access', files: 'removing the clone',
-  claude_volume: 'removing the Claude Code volume',
+  claude_volume: 'removing the Claude Code volume', claude_logout: 'logging Claude Code out',
 }
 
 /** A sub-step's name for a heading: "Removing the clone". */
@@ -226,7 +226,13 @@ function supervisorHalf(w: Workspace, fleet: FleetLogin): CardStatus | null {
   }
 }
 
-export function cardStatus(w: Workspace, fleet: FleetLogin = null): CardStatus {
+/**
+ * The card's workspace half. `perWorkspace`: the per-workspace mode, where no
+ * session server runs — the card's Claude half (claudeCard.ts) is the
+ * workspace's own, so a running workspace's line is its state and its action
+ * Stop, never the shared mode's *Start session*.
+ */
+export function cardStatus(w: Workspace, fleet: FleetLogin = null, perWorkspace = false): CardStatus {
   const label = STATE_LABEL[w.state ?? ''] ?? 'Unknown'
   switch (w.state) {
     case 'pending':
@@ -258,7 +264,7 @@ export function cardStatus(w: Workspace, fleet: FleetLogin = null): CardStatus {
         const step = w.lastAction!.step
         return { line: `Stop failed while ${ACTION_STEP_LABEL[step] ?? step}`, tone: 'bad', note: w.detail, action: 'stop' }
       }
-      return supervisorHalf(w, fleet) ?? { line: label, tone: 'ok', note: w.detail, action: 'stop' }
+      return (perWorkspace ? null : supervisorHalf(w, fleet)) ?? { line: label, tone: 'ok', note: w.detail, action: 'stop' }
     }
     case 'stopped':
       // Design §6: the run stopped before anything reached the host, and
@@ -321,8 +327,8 @@ export function stoppable(w: Workspace): boolean {
  * still removing it (design §5). So a held repository offers its workspace's
  * own action, and a removed one is read-only (a create would be `404`).
  */
-export function rowAction(row: { repo: Repo; workspace: Workspace | null; held: boolean }): RowAction {
-  if (row.workspace !== null) return cardStatus(row.workspace).action
+export function rowAction(row: { repo: Repo; workspace: Workspace | null; held: boolean }, perWorkspace = false): RowAction {
+  if (row.workspace !== null) return cardStatus(row.workspace, null, perWorkspace).action
   if (row.held || row.repo.removed) return null
   return 'clone'
 }

@@ -1,0 +1,115 @@
+// The per-workspace mode's card (per-workspace-claude design, *What the
+// operator does*), in Chromium through Caddy against the real `drydock serve`
+// switched to the mode the way an operator switches it: stopped, `drydock
+// claude-mode per-workspace`, started with `--claude-mode per-workspace`.
+//
+// A running workspace is seeded into the database (the stand-in docker has
+// no container for it, and nothing here needs one); each state is the row's,
+// read through the real view. What is live is asserted live: a secret written
+// after the session started marks *Restart to apply secret changes* from the
+// stream alone (the reducer's derivation, no reload), and *New session*
+// settles on its job's end with the card saying why the start failed — the
+// stand-in has no devcontainer to exec into. At 360 px nothing scrolls
+// sideways. Switched back to shared afterwards, for the specs after it.
+
+import { DatabaseSync } from 'node:sqlite'
+import { UI, type Stack } from './harness'
+import { expect, putSecret, test } from './fixtures'
+
+const WS = '01JCLAUDE00000000000000000'
+
+function db<T>(stack: Stack, f: (d: DatabaseSync) => T): T {
+  const d = new DatabaseSync(stack.db)
+  try {
+    d.exec('PRAGMA busy_timeout = 5000')
+    return f(d)
+  } finally {
+    d.close()
+  }
+}
+
+function seed(stack: Stack, cols: Record<string, string | number | null>): void {
+  db(stack, (d) => {
+    d.exec(`INSERT OR IGNORE INTO repository (id, installation_id, full_name, default_branch) VALUES (434343, 1, 'o/alpha', 'main')`)
+    d.exec(`INSERT OR IGNORE INTO workspace (id, repository_id, host_path, branch, state) VALUES ('${WS}', 434343, '/x/alpha', 'main', 'running')`)
+    const set = Object.keys(cols).map((k) => `${k} = ?`).join(', ')
+    d.prepare(`UPDATE workspace SET ${set} WHERE id = ?`).run(...Object.values(cols), WS)
+  })
+}
+
+const hourAgo = () => new Date(Date.now() - 3600_000).toISOString()
+
+test.describe.configure({ mode: 'serial' })
+
+test.beforeAll(async ({ stack }) => {
+  await stack.stopDrydock()
+  stack.setClaudeMode('per-workspace')
+  await stack.startDrydock()
+})
+
+test.afterAll(async ({ stack }) => {
+  db(stack, (d) => {
+    d.exec(`DELETE FROM workspace WHERE id = '${WS}'`)
+    d.exec(`DELETE FROM repository WHERE id = 434343`)
+    d.exec(`DELETE FROM secret WHERE name = 'BROWSER_TIER_RESTART'`)
+  })
+  await stack.stopDrydock()
+  stack.setClaudeMode('shared')
+  await stack.startDrydock()
+})
+
+test.use({ viewport: { width: 360, height: 780 } })
+
+test('a signed-out workspace offers Sign in, and no fleet banner or fleet sign-in appears', async ({ signedIn: page, stack }) => {
+  seed(stack, { claude_signin: 'signed_out', claude_signin_at: hourAgo(), claude_session: 'none' })
+  await page.goto(`${UI}/`)
+  const card = page.locator('[data-test="claude-section"]').first()
+  await expect(card.locator('[data-test="claude-line"]')).toHaveText('Claude Code is signed out')
+  await expect(card.locator('[data-test="claude-signin"]')).toBeVisible()
+  await expect(page.locator('[data-test="fleet-banner"]')).toHaveCount(0)
+  await page.goto(`${UI}/settings`)
+  await expect(page.locator('[data-test="claude-per-workspace"]')).toBeVisible()
+  // Control: the shared mode's section, and its Sign in, are not here.
+  await expect(page.locator('[data-test="claude-identity"]')).toHaveCount(0)
+})
+
+test('a running session shows its presses and version, and a secret change marks Restart live', async ({ signedIn: page, stack }) => {
+  seed(stack, {
+    claude_signin: 'signed_in', claude_signin_at: hourAgo(), claude_session: 'running',
+    claude_session_started_at: hourAgo(), claude_session_id: '0b0e1c3a-1d1e-4f00-8a00-000000000001',
+    claude_version: '2.1.400 (Claude Code)', claude_version_fallback: 1,
+  })
+  await page.goto(`${UI}/ws/${WS}`)
+  const s = page.locator('[data-test="claude-section"]')
+  await expect(s.locator('[data-test="claude-line"]')).toHaveText('Session running')
+  await expect(s.locator('[data-test="claude-view"]')).toBeVisible()
+  await expect(s.getByRole('button', { name: 'Restart session' })).toBeVisible()
+  await expect(s.getByRole('button', { name: 'End session' })).toBeVisible()
+  await expect(s.locator('[data-test="claude-version"]')).toHaveText('Claude Code 2.1.400 (Claude Code) (the Feature’s fallback)')
+  await expect(s.locator('[data-test="claude-attach"]')).toContainText('tmux attach -t drydock')
+  await expect(s.locator('[data-test="claude-secrets"]')).toHaveCount(0)
+
+  // A secret written now, after the session started: the stream alone marks it.
+  expect(await putSecret(page, 'BROWSER_TIER_RESTART')).toBe(200)
+  await expect(s.locator('[data-test="claude-secrets"]')).toBeVisible()
+
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+  expect(overflow, 'horizontal scroll at 360 px').toBeLessThanOrEqual(0)
+})
+
+test('New session settles on its job, and the card says why the start failed', async ({ signedIn: page, stack }) => {
+  seed(stack, { claude_signin: 'signed_in', claude_session: 'none', claude_session_started_at: null, claude_session_id: null, claude_version: null })
+  await page.goto(`${UI}/ws/${WS}`)
+  const s = page.locator('[data-test="claude-section"]')
+  await expect(s.locator('[data-test="claude-line"]')).toHaveText('No session')
+  const press = s.getByRole('button', { name: 'New session' })
+  await press.click()
+  await expect(s.locator('[data-test="claude-note"]')).toHaveText(/could not start the session/)
+  await expect(press).toBeEnabled()
+})
+
+test('a parked session says where to look', async ({ signedIn: page, stack }) => {
+  seed(stack, { claude_signin: 'signed_in', claude_session: 'parked', claude_session_started_at: hourAgo(), claude_session_detail: null })
+  await page.goto(`${UI}/ws/${WS}`)
+  await expect(page.locator('[data-test="claude-section"]').locator('[data-test="claude-line"]')).toHaveText('Session parked. View session shows why.')
+})

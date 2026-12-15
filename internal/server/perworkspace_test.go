@@ -96,7 +96,6 @@ esac
 //
 // The shared mode's version of each is the rest of this package's tests.
 func TestPerWorkspaceModeEndToEnd(t *testing.T) {
-	t.Cleanup(config.AllowUnbuiltPerWorkspaceForTests())
 	dir := t.TempDir()
 	cfg := testConfig(t, dir)
 	cfg.ClaudeMode = config.ClaudePerWorkspace

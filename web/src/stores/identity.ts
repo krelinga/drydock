@@ -32,6 +32,13 @@ export const useIdentityStore = defineStore('identity', {
     error: null as api.ApiError | null,
     /** The expiring banner put away, for this countdown only: the login_expires_at it was put away at. */
     dismissedFor: null as string | null,
+    /**
+     * The per-workspace mode (per-workspace-claude design): the server has
+     * no fleet-wide login and answers GET /api/auth/claude `409
+     * claude_per_workspace`. Configuration, not entity state: each
+     * workspace's sign-in is on its card, and there is no banner for one.
+     */
+    perWorkspace: false,
   }),
   getters: {
     identity(): ClaudeIdentity | null {
@@ -71,6 +78,12 @@ export const useIdentityStore = defineStore('identity', {
       } catch (e) {
         const err = e instanceof api.ApiError ? e : new api.ApiError(0, 'network')
         if (err.status === 401) return
+        if (err.code === 'claude_per_workspace') {
+          this.perWorkspace = true
+          this.status = 'ready'
+          this.error = null
+          return
+        }
         this.error = err
         if (this.status !== 'ready') this.status = 'error'
       }
