@@ -5,9 +5,11 @@ with a supervised `claude remote-control` session inside it, driven from a web U
 
 > **Status: early.** What works today: the sign-in, the repository list from the GitHub App,
 > cloning a repository into a running dev container, GitHub access scoped to that one repository
-> inside it, repository secrets, and stop, rebuild and delete. Claude Code sessions (Phase 5) and
-> previews are not built yet. See [the design](docs/design/overall/drydock-design.md) §14 for the
-> build order.
+> inside it, repository secrets, stop, rebuild and delete, and Claude Code sessions reachable from
+> the Claude app (Phase 5). Claude Code runs in one of two modes, chosen by `--claude-mode`:
+> `shared` (one login for every workspace, the default) or `per-workspace` (each workspace signs
+> in and runs its own session). Previews are built, but for the real-Safari check. See
+> [the design](docs/design/overall/drydock-design.md) §14 for the build order.
 
 ## Install
 
