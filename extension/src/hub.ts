@@ -39,10 +39,17 @@ export function pickText(s: string): string {
 const nameOf = (w: Workspace, e: Entities) =>
   pickText(w.fullName ?? (w.repositoryId !== null ? e.repos[w.repositoryId]?.fullName : undefined) ?? w.id)
 
+/**
+ * Whether workspace `w`'s card is the per-workspace mode's: the instance's
+ * mode says so, or the workspace's own view carries its `claude` (as the web
+ * views decide it). `perWorkspace` is the instance's mode (`Live.perWorkspace`).
+ */
+export const perWorkspaceCard = (w: Workspace, perWorkspace: boolean) => perWorkspace || w.claude !== null
+
 /** The cap sentence a clone item carries when Drydock is full (§6.1, never a disabled item). */
 export const atCap = (cap: number) => `At the cap (${cap}): stop a workspace first`
 
-export function hubItems(e: Entities, ready: ReadonlySet<string> = new Set(), fleet: FleetLogin = null): PickItem<HubAction>[] {
+export function hubItems(e: Entities, ready: ReadonlySet<string> = new Set(), fleet: FleetLogin = null, perWorkspace = false): PickItem<HubAction>[] {
   const all = Object.values(e.workspaces).filter((w) => w.state !== null && e.gone[w.id] === undefined)
   const byName = (a: Workspace, b: Workspace) => nameOf(a, e).localeCompare(nameOf(b, e))
   const running = all.filter((w) => w.state === 'running').sort((a, b) =>
@@ -51,7 +58,7 @@ export function hubItems(e: Entities, ready: ReadonlySet<string> = new Set(), fl
   const items: PickItem<HubAction>[] = []
 
   for (const w of running) {
-    const s = cardStatus(w, fleet)
+    const s = cardStatus(w, fleet, perWorkspaceCard(w, perWorkspace))
     // The SSH host the server's link names: shown, since it cannot be checked (§7.1).
     const host = vscodeSSHHost(w.vscode?.url ?? null)
     const detail = [w.branch !== null ? pickText(w.branch) : null, host !== null ? `over SSH to ${pickText(host)}` : null]
@@ -64,7 +71,7 @@ export function hubItems(e: Entities, ready: ReadonlySet<string> = new Set(), fl
     })
   }
   for (const w of others) {
-    const s = cardStatus(w, fleet)
+    const s = cardStatus(w, fleet, perWorkspaceCard(w, perWorkspace))
     items.push(w.approval !== null && w.state === 'stopped'
       ? { label: `$(shield) ${nameOf(w, e)}`, description: 'Needs host-access approval: review it', value: { kind: 'review', id: w.id } }
       : { label: `$(vm) ${nameOf(w, e)}`, description: `${s.line}: open in Drydock`, value: { kind: 'open', id: w.id } })
@@ -86,8 +93,8 @@ export function hubItems(e: Entities, ready: ReadonlySet<string> = new Set(), fl
 }
 
 /** Running workspaces only, for *Connect to Workspace…*. */
-export function connectItems(e: Entities, ready: ReadonlySet<string> = new Set()): PickItem<string>[] {
-  return hubItems(e, ready).flatMap((i) => (i.value.kind === 'connect' ? [{ ...i, value: i.value.id }] : []))
+export function connectItems(e: Entities, ready: ReadonlySet<string> = new Set(), perWorkspace = false): PickItem<string>[] {
+  return hubItems(e, ready, null, perWorkspace).flatMap((i) => (i.value.kind === 'connect' ? [{ ...i, value: i.value.id }] : []))
 }
 
 /** Repositories a clone can start for, for *Clone Repository…*. At the cap: none, and the caller says why. */

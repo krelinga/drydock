@@ -8,10 +8,10 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import type { StreamEvent } from '../core/types'
+import type { ClaudeView, StreamEvent, WorkspaceList, WorkspaceView } from '../core/types'
 import { FakeEventSource } from '../test/fakeEventSource'
 import { freshBackend, settle, useMockApi } from '../test/setup'
-import { playScript, WS_FAILED, WS_RUNNING, type MockBackend } from '../mocks/backend'
+import { playScript, workspaceList, WS_FAILED, WS_RUNNING, type MockBackend } from '../mocks/backend'
 import { useStreamStore } from './stream'
 import {
   claudeCheckKey, claudeSessionKey, deleteKey, rebuildKey, sessionKey, settlesJob, startKey, stopKey, useWorkspacesStore,
@@ -182,5 +182,42 @@ describe('the per-workspace presses (per-workspace-claude design)', () => {
       stream.receive(ev(settling))
       expect(claudeCheckKey(WS_RUNNING) in stream.inFlight).toBe(false)
     }
+  })
+
+  // Its verdict can fall in a resync's gap, and a Drydock restart mid-check
+  // leaves it unanswered: either way no event will end the mark, so the
+  // snapshot a reconnect fetches must, or *Check now* says "Checking…" until
+  // a reload.
+  it('Check now ends on a snapshot showing the check over: a new check time, or the workspace no longer running', async () => {
+    const b = freshBackend({ signedIn: true, scriptMode: 'manual' })
+    const stream = useStreamStore()
+    const ws = useWorkspacesStore()
+    const claude = (checked: string | null): ClaudeView => ({
+      signin: 'signed_in', signin_checked_at: checked, session: null, session_started_at: null, session_detail: null,
+      version: null, version_fallback: false, secrets_changed: false,
+    })
+    const list = (over: Partial<WorkspaceView>): WorkspaceList => {
+      const l = workspaceList(b)
+      return { ...l, workspaces: l.workspaces.map((v) => (v.id === WS_RUNNING ? { ...v, ...over } : v)) }
+    }
+    const snap = (view: WorkspaceList) => {
+      const { at, tick } = stream.snapshotTag()
+      stream.snapshot({ type: 'workspaces', at, view }, tick)
+    }
+    const key = claudeCheckKey(WS_RUNNING)
+    snap(list({ claude: claude('2026-10-04T12:00:00Z') }))
+
+    await ws.checkClaude(WS_RUNNING)
+    // The control: a snapshot that shows the same check time is not an answer.
+    snap(list({ claude: claude('2026-10-04T12:00:00Z') }))
+    expect(key in stream.inFlight).toBe(true)
+    snap(list({ claude: claude('2026-10-04T12:05:00Z') }))
+    expect(key in stream.inFlight).toBe(false)
+
+    await ws.checkClaude(WS_RUNNING)
+    snap(list({}))
+    expect(key in stream.inFlight).toBe(true)
+    snap(list({ state: 'stopped' }))
+    expect(key in stream.inFlight).toBe(false)
   })
 })

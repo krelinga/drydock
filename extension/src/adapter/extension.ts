@@ -188,7 +188,7 @@ export function activate(context: vscode.ExtensionContext): Seam | undefined {
   )
   // The two tree views (tree.ts). A shown view holds the stream (§5.5).
   const trees = [
-    { view: 'drydock.workspaces', nodes: () => workspaceNodes(live.entities) },
+    { view: 'drydock.workspaces', nodes: () => workspaceNodes(live.entities, live.perWorkspace) },
     { view: 'drydock.repositories', nodes: () => repositoryNodes(live.entities) },
   ].map(({ view, nodes }) => {
     const provider = new NodeTree(nodes)

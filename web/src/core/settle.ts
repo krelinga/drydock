@@ -128,6 +128,19 @@ export function settlesClaudeCheck(id: string, since: number): (ev: StreamEvent)
     (ev.data ?? {}).source !== 'periodic'
 }
 
+/**
+ * The same, asked of the entities after a snapshot: the path that ends a
+ * *Check now* whose verdict fell in a resync's gap, or that a Drydock restart
+ * left unanswered. Over once the workspace is gone or no longer running (no
+ * verdict will be recorded for it), or once its `signin_checked_at` has moved
+ * from `before`, what the entities held when the press began: a check
+ * finished since. Compared as the server wrote it, never against this
+ * device's clock.
+ */
+export function claudeCheckOverIn(id: string, before: string | null): (e: Entities) => boolean {
+  return (e) => OVER.session(entityOutcome(e, id)) || (e.workspaces[id]?.claude?.signinCheckedAt ?? null) !== before
+}
+
 export function settlesBy(id: string, over: (o: Outcome) => boolean): (ev: StreamEvent) => boolean {
   return (ev) => {
     const o = eventOutcome(id, ev)

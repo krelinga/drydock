@@ -39,6 +39,8 @@ export class FakeDrydock {
   api = 1
   version = 'v0.12.2'
   scopes = ['read', 'lifecycle', 'approve', 'self']
+  /** GET /api/meta's `claude_mode`; undefined leaves the field out, as an older server does. */
+  claudeMode: string | undefined = undefined
   /** When set, an approval's events are left for the spec to emit: the stream lagging the 202. */
   holdApproveEvents = false
   /** The request the server holds (what the approve route checks a hash against), or null. */
@@ -73,7 +75,8 @@ export class FakeDrydock {
     const path = new URL(req.url).pathname
     if (req.method === 'GET') {
       if (path === '/api/meta') {
-        return jsonResponse(200, { version: this.version, api: this.api, credential: { kind: 'token', label: 'VS Code', scopes: this.scopes, expires_at: '2099-01-01T00:00:00Z' } })
+        return jsonResponse(200, { version: this.version, api: this.api, credential: { kind: 'token', label: 'VS Code', scopes: this.scopes, expires_at: '2099-01-01T00:00:00Z' },
+          ...(this.claudeMode !== undefined ? { claude_mode: this.claudeMode } : {}) })
       }
       if (path === '/api/repos') return jsonResponse(200, this.catalog)
       if (path === '/api/workspaces') {

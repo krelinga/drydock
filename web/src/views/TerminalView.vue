@@ -24,11 +24,13 @@ import { fit, KEY_ROW, runStyle, safeHref, SseReader } from '../lib/terminal'
 import { useSessionStore } from '../stores/session'
 import { useStreamStore } from '../stores/stream'
 import { endTerminalKey, isTerminalEvent, useTerminalsStore } from '../stores/terminals'
+import { useWorkspacesStore } from '../stores/workspaces'
 
 const route = useRoute()
 const stream = useStreamStore()
 const session = useSessionStore()
 const terminals = useTerminalsStore()
+const workspaces = useWorkspacesStore()
 const id = computed(() => String(route.params.id ?? ''))
 
 // The latest frame and the scrollback it last sent: the server's, shown as is.
@@ -73,10 +75,29 @@ const after = (at: string | null | undefined) => {
   return end != null && at != null && Date.parse(at) >= Date.parse(end)
 }
 // A check that failed is no verdict on the sign-in: its own sentence.
-const checkFailed = computed(() => (identity.value?.checkError && after(identity.value.checkError.at) ? identity.value.checkError : null))
+const checkFailed = computed(() => (workspaceId.value === null && identity.value?.checkError && after(identity.value.checkError.at)
+  ? identity.value.checkError : null))
 const checkedAfterEnd = computed(() => (workspaceId.value !== null
   ? after(wsClaude.value?.signinCheckedAt)
   : checkFailed.value === null && after(identity.value?.lastCheckedAt)))
+// A workspace's check that will record no verdict, so "Checking…" would
+// never end: the check said so (workspace.claude_checked, after the end:
+// the workspace stopped, its container paused, or the record was refused;
+// its message is the server's sentence, shown and never parsed), or the
+// workspace is no longer running, so no check of it will answer.
+const wsCheckSkipped = computed((): string | null => {
+  const ws = workspaceId.value
+  if (ws === null || checkedAfterEnd.value) return null
+  const e = stream.entities
+  const said = (e.feeds[ws] ?? []).find((ev) => ev.kind === 'workspace.claude_checked' && after(ev.at))
+  if (said !== undefined) return `${said.message} Press Check now on the workspace once it is running.`
+  const w = e.workspaces[ws]
+  if (e.gone[ws] !== undefined) return 'The workspace was deleted, so its sign-in was not checked.'
+  if (w !== undefined && w.state !== null && w.state !== 'running') {
+    return 'The workspace is no longer running, so Drydock could not check the sign-in. It is checked again when the workspace starts.'
+  }
+  return null
+})
 const signedIn = computed(() => (workspaceId.value !== null
   ? wsClaude.value?.signin === 'signed_in'
   : ['ok', 'expiring', 'expired'].includes(identity.value?.state ?? '')))
@@ -203,6 +224,11 @@ onBeforeUnmount(() => {
   unregister?.()
   line.value = ''
 })
+// A workspace's terminal reads that workspace's state, sign-in and feed:
+// loaded here, so a page opened by its URL or reloaded has them too.
+watch(workspaceId, (ws) => {
+  if (ws !== null) void workspaces.loadOne(ws)
+}, { immediate: true })
 watch(id, () => {
   frame.value = null
   scrollback.value = []
@@ -317,6 +343,10 @@ function isCursor(i: number): boolean {
           <div v-if="checkFailed" class="msg warn" role="status" data-test="signin-check-failed">
             <span class="glyph" aria-hidden="true">!</span>
             <span>Drydock could not check the sign-in: {{ checkFailed.message }} Press Check now in Settings.</span>
+          </div>
+          <div v-else-if="wsCheckSkipped" class="msg warn" role="status" data-test="signin-check-skipped">
+            <span class="glyph" aria-hidden="true">!</span>
+            <span>{{ wsCheckSkipped }}</span>
           </div>
           <p v-else-if="!checkedAfterEnd" class="state" role="status" data-test="signin-checking">
             <span class="spinner" aria-hidden="true" /> Checking the sign-in…

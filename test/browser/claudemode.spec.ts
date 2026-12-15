@@ -41,21 +41,27 @@ const hourAgo = () => new Date(Date.now() - 3600_000).toISOString()
 
 test.describe.configure({ mode: 'serial' })
 
+// Each switch restarts Drydock whether or not it was refused
+// (withDrydockStopped), so a refusal fails this file, never every spec after it.
 test.beforeAll(async ({ stack }) => {
-  await stack.stopDrydock()
-  stack.setClaudeMode('per-workspace')
-  await stack.startDrydock()
+  await stack.withDrydockStopped(() => stack.setClaudeMode('per-workspace'))
 })
 
 test.afterAll(async ({ stack }) => {
-  db(stack, (d) => {
-    d.exec(`DELETE FROM workspace WHERE id = '${WS}'`)
-    d.exec(`DELETE FROM repository WHERE id = 434343`)
-    d.exec(`DELETE FROM secret WHERE name = 'BROWSER_TIER_RESTART'`)
+  await stack.withDrydockStopped(() => {
+    // The switch back refuses while any workspace row exists, so the seeded
+    // one goes first; the switch is attempted even if that delete threw, and
+    // runs before the rest of the cleanup, which cannot then skip it.
+    try {
+      db(stack, (d) => d.exec(`DELETE FROM workspace WHERE id = '${WS}'`))
+    } finally {
+      stack.setClaudeMode('shared')
+    }
+    db(stack, (d) => {
+      d.exec(`DELETE FROM repository WHERE id = 434343`)
+      d.exec(`DELETE FROM secret WHERE name = 'BROWSER_TIER_RESTART'`)
+    })
   })
-  await stack.stopDrydock()
-  stack.setClaudeMode('shared')
-  await stack.startDrydock()
 })
 
 test.use({ viewport: { width: 360, height: 780 } })
@@ -112,4 +118,17 @@ test('a parked session says where to look', async ({ signedIn: page, stack }) =>
   seed(stack, { claude_signin: 'signed_in', claude_session: 'parked', claude_session_started_at: hourAgo(), claude_session_detail: null })
   await page.goto(`${UI}/ws/${WS}`)
   await expect(page.locator('[data-test="claude-section"]').locator('[data-test="claude-line"]')).toHaveText('Session parked. View session shows why.')
+})
+
+// The reviewer's case, for real: a switch `drydock claude-mode` refuses (a
+// workspace row exists) leaves Drydock started again, in the mode the
+// database still holds, so the specs after it still have a Drydock.
+test('a refused mode switch still leaves Drydock running', async ({ signedIn: page, stack }) => {
+  seed(stack, { claude_signin: 'signed_in', claude_session: 'none' })
+  await expect(stack.withDrydockStopped(() => stack.setClaudeMode('shared'))).rejects.toThrow()
+  expect(stack.claudeMode).toBe('per-workspace')
+  // Drydock answers, still in the per-workspace mode: the card is its section
+  // (boot's resume re-checks the sign-in, so the line is not pinned here).
+  await page.goto(`${UI}/ws/${WS}`)
+  await expect(page.locator('[data-test="claude-section"]').locator('[data-test="claude-line"]')).toBeVisible()
 })

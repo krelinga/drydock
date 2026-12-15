@@ -334,6 +334,21 @@ exit 0
     this.claudeMode = mode
   }
 
+  /**
+   * Stops Drydock, runs `f` (a mode switch, the rows it needs gone), and
+   * starts Drydock again whether or not `f` threw, in the mode the database
+   * then holds: a refused switch must not leave every later spec failing
+   * against a Drydock that is not there. `f`'s error is rethrown.
+   */
+  async withDrydockStopped(f: () => void): Promise<void> {
+    await this.stopDrydock()
+    try {
+      f()
+    } finally {
+      await this.startDrydock()
+    }
+  }
+
   async startDrydock(): Promise<void> {
     const log = path.join(this.root, 'drydock.log')
     const out = openSync(log, 'a')
