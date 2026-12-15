@@ -1,0 +1,190 @@
+#!/bin/sh
+# claude-shim — a PROTOTYPE of the per-workspace mode's `claude` shim
+# (docs/design/per-workspace-claude/per-workspace-claude-design.md, "The
+# updater"), written to the design's text for stage 2's first PR to measure.
+# Nothing in the Feature ships it yet. The harness's image installs it where
+# the Feature's `claude` links are today (/usr/local/drydock/bin/claude,
+# /usr/local/bin/claude) and as drydock-claude-which.
+#
+#   claude …                runs the volume's install, or the pinned build
+#   drydock-claude-which    prints which it would run, one line, and runs nothing:
+#                             volume <version> <path>
+#                             fallback <version> <path> (<why>)
+#
+# What it does, as the design states it:
+#   * acts only when its uid owns the volume ($CLAUDE_CONFIG_DIR). Any other
+#     uid, root included, runs the pinned build, makes no link and writes
+#     nothing on the volume;
+#   * makes $HOME/.local/share/claude and $HOME/.local/state/claude links (both
+#     places checked before either is made)
+#     into $CLAUDE_CONFIG_DIR/drydock-install/share and …/state, on its first
+#     run in a container; counts a link already pointing there as its own;
+#     tolerates EEXIST when two first runs race, re-reading the link the
+#     other made; leaves anything else there alone (and runs the pinned build);
+#   * picks the version: the one the installer's $HOME/.local/bin/claude link
+#     names, if it names one in the volume; else the highest in the volume's
+#     share/versions/; else the pinned build;
+#   * runs the chosen version by its $HOME/.local/share/claude/versions/<v>
+#     path, through the link, never by the volume's own path.
+#
+# Two details the design leaves to the build, decided here and measured by
+# the harness: a version counts only if its file is a non-empty executable
+# (the installer creates an empty placeholder before it downloads, so a
+# killed install leaves one), and the link is made with `ln -sn`, which
+# never follows an existing link into the volume (plain `ln -s` onto a link
+# to a directory makes a link inside that directory).
+#
+# Never root: uid 0 always runs the pinned build, whoever owns the volume.
+#
+# Knobs, for the harness only: DRYDOCK_CLAUDE_PINNED (the pinned build's
+# path; default: the path in /usr/local/drydock/etc/claude-pinned),
+# DRYDOCK_SHIM_TRACE=1 (a line per decision on stderr), and
+# DRYDOCK_SHIM_RACE_SLEEP (seconds between a link's check and its `ln`, so
+# a test can make first runs race deterministically).
+set -u
+
+pinned=${DRYDOCK_CLAUDE_PINNED:-}
+if [ -z "$pinned" ] && [ -r /usr/local/drydock/etc/claude-pinned ]; then
+	pinned=$(head -n 1 /usr/local/drydock/etc/claude-pinned)
+fi
+
+trace() { [ "${DRYDOCK_SHIM_TRACE:-}" = 1 ] && printf 'drydock-claude-shim: %s\n' "$*" >&2; return 0; }
+
+# is_version V: an exact X.Y.Z, nothing else (no .tmp., .old., .new. names).
+is_version() {
+	case $1 in '' | *[!0123456789.]* | .* | *. | *..*) return 1 ;; esac
+	[ "$(printf '%s\n' "$1" | tr -cd . | wc -c)" -eq 2 ]
+}
+# usable P: a non-empty executable file.
+usable() { [ -f "$1" ] && [ -s "$1" ] && [ -x "$1" ]; }
+
+# check_one LINK TARGET: 0 when LINK is already ours, 2 when nothing is
+# there yet, 1 (with why) when something else is: left alone.
+check_one() {
+	l=$1 t=$2
+	if [ -L "$l" ]; then
+		if [ "$(readlink "$l")" = "$t" ]; then
+			trace "found own link $l"
+			return 0
+		fi
+		trace "leaving $l alone: a link elsewhere ($(readlink "$l"))"
+		why="$l is a link elsewhere"
+		return 1
+	fi
+	if [ -e "$l" ]; then
+		trace "leaving $l alone: the image's own"
+		why="$l is the image's own"
+		return 1
+	fi
+	return 2
+}
+
+# make_one LINK TARGET: LINK made, or found made by a racing run (0), or
+# left alone (1).
+make_one() {
+	l=$1 t=$2
+	mkdir -p "$t" "${l%/*}" || {
+		why="cannot make $t"
+		return 1
+	}
+	[ -n "${DRYDOCK_SHIM_RACE_SLEEP:-}" ] && sleep "$DRYDOCK_SHIM_RACE_SLEEP"
+	if ln -sn "$t" "$l" 2>/dev/null; then
+		trace "made link $l"
+		return 0
+	fi
+	# EEXIST: a racing first run made it. Re-read what it made.
+	if [ -L "$l" ] && [ "$(readlink "$l")" = "$t" ]; then
+		trace "EEXIST: link $l made by a racing run, ours"
+		return 0
+	fi
+	if [ -e "$l" ] || [ -L "$l" ]; then
+		why="$l appeared and is not ours"
+	else
+		why="cannot make the link $l"
+	fi
+	trace "leaving $l alone: $why"
+	return 1
+}
+
+# choose: sets mode (volume|fallback), ver, path, why.
+choose() {
+	mode=fallback ver='' path=$pinned why=''
+	cfg=${CLAUDE_CONFIG_DIR:-}
+	uid=$(id -u)
+	if [ -z "$cfg" ] || [ ! -d "$cfg" ]; then
+		why='no CLAUDE_CONFIG_DIR'
+		return
+	fi
+	owner=$(stat -c %u "$cfg" 2>/dev/null)
+	if [ "$uid" = 0 ]; then
+		why='root never uses the volume'
+		return
+	fi
+	if [ "$uid" != "$owner" ]; then
+		why="uid $uid does not own the volume (uid ${owner:-unknown} does)"
+		return
+	fi
+	if [ -z "${HOME:-}" ] || [ "$HOME" = / ]; then
+		why='no HOME'
+		return
+	fi
+	vol=$cfg/drydock-install
+	# Both places are checked before either link is made, so an image that
+	# owns one of them is left wholly as it was.
+	check_one "$HOME/.local/share/claude" "$vol/share"
+	cs=$?
+	[ "$cs" = 1 ] && return
+	check_one "$HOME/.local/state/claude" "$vol/state"
+	ct=$?
+	[ "$ct" = 1 ] && return
+	if [ "$cs" = 2 ]; then make_one "$HOME/.local/share/claude" "$vol/share" || return; fi
+	if [ "$ct" = 2 ]; then make_one "$HOME/.local/state/claude" "$vol/state" || return; fi
+	versions=$HOME/.local/share/claude/versions
+	v=''
+	if [ -L "$HOME/.local/bin/claude" ]; then
+		t=$(readlink "$HOME/.local/bin/claude")
+		case $t in
+		"$versions/"* | "$vol/share/versions/"*)
+			v=${t##*/}
+			if is_version "$v" && usable "$versions/$v"; then
+				trace "the installer's link names $v"
+			else
+				v=''
+			fi
+			;;
+		esac
+	fi
+	if [ -z "$v" ] && [ -d "$versions" ]; then
+		v=$(for f in "$versions"/*; do
+			b=${f##*/}
+			is_version "$b" && usable "$f" && printf '%s\n' "$b"
+		done | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
+		[ -n "$v" ] && trace "the highest version in the volume is $v"
+	fi
+	if [ -z "$v" ]; then
+		why='no version in the volume yet'
+		return
+	fi
+	mode=volume ver=$v path=$versions/$v
+}
+
+choose
+if [ "$mode" = fallback ]; then
+	ver=${pinned%/*}
+	ver=${ver##*/}
+fi
+case ${0##*/} in
+drydock-claude-which)
+	if [ "$mode" = volume ]; then
+		printf 'volume %s %s\n' "$ver" "$path"
+	else
+		printf 'fallback %s %s (%s)\n' "$ver" "$path" "$why"
+	fi
+	exit 0
+	;;
+esac
+if [ -z "$path" ]; then
+	echo "claude: no pinned build (/usr/local/drydock/etc/claude-pinned)" >&2
+	exit 127
+fi
+exec "$path" "$@"
