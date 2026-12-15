@@ -448,7 +448,7 @@ are a `docker exec` into the container. The rows are judgements, so they are the
 
 ## Stage 2's pre-build checks
 
-**Status (2026-12-15): the offline rows measured; the owner's `l1` run done (L1 inconclusive, L1h passed); the rest of the owner's rows owed (H).** The
+**Status (2026-12-15): the offline rows measured; the owner's `l1` run done (L1 inconclusive, L1h passed); the owner's `owner` run (2026-12-15, `20261215T175458Z`) done: checks 2–4 signed in held, `--continue` reattaches; S1 and S6 owed (H).** The
 [per-workspace design](../per-workspace-claude/per-workspace-claude-design.md#stage-2s-first-pr-what-it-must-check)
 requires these of stage 2's first PR, before the mode's code is built: the native installer and
 the Feature's `claude` shim (check 1), a session from the updated binary (2), the resume rule (3),
@@ -577,9 +577,9 @@ sharing its record, label and name guard; its README names the steps.
 | C2.1 | the wrapper's version record | from the fallback: `2.1.289 (Claude Code) / fallback 2.1.289 …`; from the volume: `2.1.347 (Claude Code) / volume 2.1.347 …` | offline |
 | C2.2 | `claude update` beside a running session started from the volume (`2.1.345`) | the same process, still on its old binary, and it took a turn after the update | offline |
 | C2.3 | the next start | `--continue`, recorded `2.1.347` and `volume` | offline |
-| C2.4 | signed in: the record, Remote Control, an app turn | owed (H) | owner |
-| C2.5 | resume across a rebuild keeping the volume | owed (H) | owner |
-| C2.6 | an update beside the live session: answering, the same process; the next start's record | owed (H) | owner |
+| C2.4 | signed in: the record, Remote Control, an app turn | a signed-in session from the updated binary: the record `2.1.347` from the volume (through the links), Remote Control up, the pane's turn and the app's turn both answered | owner |
+| C2.5 | resume across a rebuild keeping the volume | **held**: the same app session, the same local id, the earlier conversation recalled; the wrapper's start was a `--continue` of `2.1.347` from the volume | owner |
+| C2.6 | an update beside the live session: answering, the same process; the next start's record | **held**: `claude update` 2.1.345 to 2.1.347 beside the live session; it kept answering in the same process, and the next start recorded `2.1.347` | owner |
 
 ### Check 3 — the resume rule
 
@@ -592,14 +592,14 @@ sharing its record, label and name guard; its README names the steps.
 | C3.5 | `/clear` with no turn, then a crash | its transcript exists; `--continue` opened that, the cleared one | offline |
 | C3.6 | End, then Restart session | state `ended`; `--continue` opened the conversation running at End | offline |
 | C3.7 | control: `--continue` with no transcript | *No conversation found to continue*, exit 1 | offline |
-| C3.8 | `--continue --remote-control` after End: the app session, the conversation | owed (H) | owner |
-| C3.9 | after a SIGKILL | owed (H) | owner |
-| C3.10 | after `docker restart` | owed (H) | owner |
-| C3.11 | after a rebuild keeping the volume | owed (H) | owner |
-| C3.12 | after `/clear` and a turn | owed (H) | owner |
-| C3.13 | after a conversation the app started | owed (H) | owner |
-| C3.14 | New session dying before its transcript, signed in | owed (H) | owner |
-| C3.15 | the fallback `--resume <newest>`, only if `--continue` did not reattach | owed (H) | owner |
+| C3.8 | `--continue --remote-control` after End: the app session, the conversation | **reattached**: the same app session, the same local id, the conversation recalled; the debug log shows *Reattaching to persisted bridge session* with `restored_owner_match` | owner |
+| C3.9 | after a SIGKILL | **reattached**, as C3.8 (the wrapper's second start; a second reattach line) | owner |
+| C3.10 | after `docker restart` | **reattached**, as C3.8 (a third reattach line) | owner |
+| C3.11 | after a rebuild keeping the volume | **reattached**, as C3.8 (a fourth reattach line, one *Created session* in all) | owner |
+| C3.12 | after `/clear` and a turn | the restart opened the **newest conversation, the one after `/clear`**, not the stored one; the same app session; the turn after `/clear` was recalled | owner |
+| C3.13 | after a conversation the app started | the restart opened the conversation the app started (the newest); the same app session, and the owner confirmed it is still one session in the app | owner |
+| C3.14 | New session dying before its transcript, signed in | no transcript existed at the kill; the restart began a **new** conversation (`new`, not `--continue`) with Remote Control up | owner |
+| C3.15 | the fallback `--resume <newest>`, only if `--continue` did not reattach | **not needed**: `--continue` reattached the same app session in C3.8–C3.11. The fallback stays documented, unused | owner |
 
 ### Check 4 — what "newest" picks
 
@@ -611,7 +611,7 @@ sharing its record, label and name guard; its README names the steps.
 | C4.4 | an older transcript touched | **`--continue` opened it**: "newest" is the file's modification time | offline |
 | C4.6 | an interactive `claude` in the folder (a laptop one-off), a turn, `/exit` | **`--continue` opened the one-off** | offline |
 | C4.7 | C4.1 again: a turn in the session, End, a fresh `claude -p`, checked to be the newest file | it was the newest file (`sdk-cli`); **`--continue` skipped it again** and opened the session's conversation | offline |
-| C4.5 | a sub-agent in a worktree, then `claude -p`: the project directory, `--continue` and the newest file | owed (H) | owner |
+| C4.5 | a sub-agent in a worktree, then `claude -p`: the project directory, `--continue` and the newest file | the sub-agent's transcript sits under the session's own subdirectory (`<id>/subagents/`), not as a project-directory file of its own. A newer `claude -p` transcript was the newest file, yet **`--continue` reopened the operator's conversation** | owner |
 
 ### The logout (L1)
 
@@ -626,9 +626,11 @@ The owner's run, 2026-12-15 (`./run.sh l1`, run `20261215T174553Z`, script commi
 Claude Code `2.1.289`, claudeimage `2.1.289-1f1a78ad797d`): **L1 is inconclusive and L1h passes.**
 The count was 17, 17, 17, and the positive control (+1 at the sign-in) failed, so L1.5 cannot read
 "the logout removed a login" or "the logout removed nothing". The page counted was claude.ai >
-Settings > Account > *Where you're logged in*. **It does not list one entry per Claude Code
-login**: a fresh sign-in from the same dev container added none. One guess, untested, is that it
-lists per machine or device. So **that page cannot serve as L1's measure.** A direct check, if it is
+Settings > Account > *Where you're logged in*. The observation is that a fresh sign-in added
+none; that the page **appears not to list one entry per Claude Code login** is inferred from the
+failed control. One guess, untested, is that it lists per machine or device. So **that page cannot
+serve as L1's measure.** The owner's later `./run.sh owner` run (`20261215T175458Z`) repeated L1
+and L1h first: 17, 17, 17 again (inconclusive), and L1h clean again. A direct check, if it is
 ever wanted, is an option and not owed work: keep a copy of the credential inside the scratch
 container, log out, then try that copy; a rejected refresh would mean a server-side revoke. The
 logout itself behaved as documented: it printed *Successfully logged out from your Anthropic

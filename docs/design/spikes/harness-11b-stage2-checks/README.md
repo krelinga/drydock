@@ -75,7 +75,8 @@ before the result goes to the owner.
 
 ### Checks 2–4 signed in (`./run.sh owner`)
 
-**Beforehand:** about 1 h 45 min; the Claude app on the phone; the browser as above. After L1 the
+**Beforehand:** about 1 h 45 min; the Claude app on the phone; the browser as above. `owner` re-runs L1 and L1h first, so it costs one extra sign-in (a second login for L1,
+then A's). After L1 the
 run signs in workspace A (a second login, logged out at cleanup) and runs its session through the
 shim and the wrapper as the mode will.
 
