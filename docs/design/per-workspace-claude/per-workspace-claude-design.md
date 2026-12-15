@@ -196,7 +196,7 @@ make it, and can veto it:
 | A resume reattaches the same app session | measured for `--resume <uuid>`, undocumented (Spike 10 #5; Spike 11 6.3–6.6, after *End*, a SIGKILL, `docker restart` and a rebuild); **unmeasured for `--continue` with `--remote-control`**, a check of stage 2's first PR | a new app session with the same name |
 | `--continue` picks the conversation the operator means: the newest in the folder | documented ("the most recent conversation in the current directory"); what counts beside sub-agents, worktrees and other `claude` runs in the folder is **unmeasured** (stage 2's first PR) | a restart reopens another conversation, seen in the pane and the app |
 | `claude auth status --json`: `loggedIn` and `orgId` | a documented command whose `--json` output and keys are **undocumented** | it reads as unknown, and *New session* stays off with a sentence. That is loud |
-| The folder's project directory under `projects/`, and its transcripts' names, `<id>.jsonl` | undocumented | the wrapper picks the wrong start flag: a fresh conversation, seen, or a loud failure into the crash budget |
+| The folder's project directory under `projects/`, and its transcripts' names, `<id>.jsonl` | undocumented | the wrapper never sees `<uuid>.jsonl`, so every restart runs `--session-id <uuid>`. If `--session-id` refuses an id in use, that is a loud failure into the crash budget; if it accepts one (unmeasured, check 3), every restart **silently** reopens the stored uuid's conversation, from before any `/clear`: decision 12's own failure. Check 3 decides which; if it is the silent one, the lookup joins the installer's paths among what every bump re-checks |
 | The native installer's paths: `~/.local/share/claude/versions/`, the `~/.local/bin/claude` link, `~/.local/state/claude` | **undocumented** (Spike 11, 7.1 and 7.5) | **silent**: an update lands off the volume, or where the shim does not look, so the version stops moving, or falls back at the next rebuild. Only the card's version shows it; harness 7.x re-checks the paths (*The updater*) |
 | `claude --version` | documented | the card loses the version, and with it the one sign that updates stopped |
 | `CLAUDE_CONFIG_DIR` | documented variable | **loud**: every workspace reads as signed out |
@@ -267,26 +267,39 @@ design's choice (*Chosen by this design*):
 - **The remote user's home.** `~/.local/share/claude` and `~/.local/state/claude` are links into
   the volume, made under the home of whoever runs `claude` (`$HOME` at run time, not
   `/home/vscode`: an image's remote user may be `node`, `ubuntu` or `root`), by the shim below, on
-  its first run in a container, and only where nothing is there yet. An image that already has its
-  own `~/.local/share/claude` keeps it; the shim then runs the pinned build and the card says
-  *(the Feature's fallback)*. If the first PR's check 1 finds the installer honours a setting that
-  names its directories, the links give way to that setting. `XDG_DATA_HOME`/`XDG_STATE_HOME`
-  would do it too but reach every command the session runs, moving their data onto the volume as
-  well, so they are used only if nothing narrower exists and the check shows that harmless.
+  its first run in a container. The shim:
+  - **acts only when its uid owns the volume** (Drydock's uid, §6 step 4). Any other uid, `root`
+    included, runs the pinned build, makes no link and writes nothing on the volume, and the card
+    says *(the Feature's fallback)*. Otherwise root's updater would write root-owned versions and
+    locks into the volume, which could stop the remote user's updates for good, silently;
+  - **counts a link already pointing into the volume as its own**, so a second run, or one after
+    a restart, uses it rather than reading it as the image's install;
+  - **tolerates `EEXIST`** when two first runs race (the `auth status` exec and the session start),
+    re-reading the link the other made;
+  - **leaves anything else alone**: an image with its own `~/.local/share/claude` (a directory, or a
+    link elsewhere) keeps it, and the shim runs the pinned build, marked as the fallback.
+
+  If the first PR's check 1 finds the installer honours a setting that names its directories, the
+  links give way to that setting. `XDG_DATA_HOME`/`XDG_STATE_HOME` would do it too but reach every
+  command the session runs, moving their data onto the volume as well, so they are used only if
+  nothing narrower exists and the check shows that harmless.
 - **One `claude`: the Feature's shim.** In this mode the Feature installs the pinned build out of
   `PATH` and puts a small shim where its `claude` links are today (`/usr/local/drydock/bin/claude`
   and `/usr/local/bin/claude`). The shim runs the volume's install when there is one, and the pinned
   build otherwise: the version the installer's `~/.local/bin/claude` link names, if it names one
-  in the volume's `share/versions/`; else the highest version in the volume's `share/versions/`; else the pinned
-  build. (Which of those matches the installer's own notion of current is check 1.) So every entry
-  point runs the same binary on one config: the session, `claude` typed in a VS Code terminal, a
-  laptop `claude -p` or Spike 10's fork, stage 2's *Sign in*, the `auth status` exec and the
-  running container's logout. Without the shim, a months-old pinned build would rewrite a
-  `.claude.json` and transcripts a newer one maintains. The shim also prints, for the wrapper,
-  which binary it would run (a Feature client of its own, `drydock-claude-which`, so nothing is
-  added to `claude`'s flags). The agent can rewrite the volume's binary, as it can anything in
-  its own container: the shim runs it only inside that container, never anywhere Drydock runs
-  code (the logout helper uses its own image's build, *Operations*).
+  in the volume; else the highest version in the volume's `share/versions/`; else the pinned build.
+  (Which of those matches the installer's own notion of current is check 1.) It runs the chosen
+  version **by its `$HOME/.local/share/claude/versions/<version>` path**, through the link, never by
+  the volume's own path, so the native binary sees itself at the path it installed to and keeps
+  updating itself (check 1 confirms it does). So every entry point runs the same binary on one
+  config: the session, `claude` typed in a VS Code terminal, a laptop `claude -p` or Spike 10's
+  fork, stage 2's *Sign in*, the `auth status` exec and the running container's logout. Without
+  the shim, a months-old pinned build would rewrite a `.claude.json` and transcripts a newer one
+  maintains. The shim also prints, for the wrapper, which binary it would run (a Feature client of
+  its own, `drydock-claude-which`, so nothing is added to `claude`'s flags). The agent can rewrite
+  the volume's binary, as it can anything in its own container, and the shim runs it only inside
+  that container. The logout helper, which Drydock launches on the host, runs its own image's build
+  instead, though it reads the config the agent writes: contained, as *Operations* says.
 - **The fallback.** The pinned build is still checked by its hash. On a fresh volume the shim runs
   it; the updater, which that build runs, then installs into the volume, and a later start runs
   that. In this mode the Feature does not set `DISABLE_AUTOUPDATER`; under the shared mode it still
@@ -427,7 +440,12 @@ has a shell in every workspace through the app.
     the volume, nothing else. **Never the volume's binary**: the workspace's agent can rewrite it,
     and the helper is launched by Drydock on the host, so running it there would be a new place
     workspace-controlled code runs (it may not even run there: a musl build, or a link into a
-    `$HOME` the helper does not have). No broker socket and no clone. `SweepAll` sweeps the kind at
+    `$HOME` the helper does not have). **Contained, not clean**: it runs Drydock's binary, but over
+    a config the agent writes (`settings.json`, its hooks, an `apiKeyHelper`), as S1's sign-in
+    helper loads the shared config. If `auth logout` ran a hook, that code would run with no broker
+    socket, no clone, no capabilities and a read-only root, reaching only the volume it is about to
+    lose and the network: nothing a workspace cannot already reach. L1 checks that it runs none.
+    No broker socket and no clone. `SweepAll` sweeps the kind at
     boot, and provision's helper sweep spares it while its workspace has a job in flight, as it
     spares `cleanup`. These are this design's choices (*Chosen by this design*), and none is built
     until [check L1](#stage-2s-first-pr-what-it-must-check) shows a logout removes a login
@@ -446,8 +464,8 @@ has a shell in every workspace through the app.
   - **Its effect on claude.ai is unmeasured.** Spike 11 counted 17 logins listed before the run's
     volumes went and 17 after, with no logout (2.10–2.11), but had no count before its two sign-ins,
     so whether claude.ai lists a login per workspace, and whether a logout removes one, are not
-    established. The first real delete after stage 2 ships is the chance to look: the count before
-    and after.
+    established. [L1](#stage-2s-first-pr-what-it-must-check) measures it first, before the helper
+    is built; P2, the first real delete after the switch, confirms it.
 - **Sign-in state.** `claude auth status --json` (`loggedIn` and `orgId`) runs by `docker exec` in the workspace's container at
   each start, after each *Sign in* session ends, every six hours, and on *Check now*. Each check is one
   exec. The container could fake its own answer, which harms only its own card. A stopped workspace
@@ -551,11 +569,23 @@ new rows in `harness-11-per-workspace` (owner rows where a login is needed), wit
 the [Spike 11 report](../spikes/11-phone-terminal.md):
 
 - **L1, first: does `claude auth logout` remove a login server-side?** An owner row, run before
-  the `logout` helper kind is built: sign in a throwaway volume, count the Claude Code logins
-  claude.ai lists, run `claude auth logout`, count again (a login that did not disappear is a
-  logout that only deleted local files). Its row is in the report now
-  ([L1](../spikes/11-phone-terminal.md#the-logout-l1)). If the count does not drop, decision 13
-  does nothing at claude.ai, and goes back to the owner before anything is built for it.
+  the `logout` helper kind is built, with **three counts** of the Claude Code logins claude.ai
+  lists:
+  1. before the sign-in;
+  2. after signing in a throwaway volume (with the Feature's `claude`, as a workspace would);
+  3. after `claude auth logout` on that volume, run **with `claudeimage`'s pinned build**, as the
+     helper will run it against a volume a newer build may have written.
+
+  The **+1 at the sign-in is the positive control**: without it, claude.ai does not list one entry
+  per login, and L1 is inconclusive, not a "logout does nothing". With it, a count that does not
+  drop at the logout is a logout that only deleted local files: decision 13 then does nothing at
+  claude.ai, and goes back to the owner before anything is built for it. The same run seeds the
+  throwaway config with a hook and an `apiKeyHelper` that each leave a marker, and checks that the
+  logout left none; the control is the same config under an interactive `claude`, which must leave
+  one. A check rather than a cut-down config view: which files `auth logout` reads is itself
+  undocumented, and a view would need a subpath mount per file; if the check finds it runs a hook,
+  the view is built then. Its row is in the report now
+  ([L1](../spikes/11-phone-terminal.md#the-logout-l1)).
 
 1. **The install's layout and the shim** (decision 11), offline where it can be:
    - whether the native installer honours a setting that names its directories (a Claude-specific
@@ -566,7 +596,12 @@ the [Spike 11 report](../spikes/11-phone-terminal.md):
    - under a remote user other than `vscode` (`node`, say), whose image already has content in
      `~/.local/bin` and keeps all of it, the links made under that user's `$HOME`;
    - the installer's locks, now persisted in `state/`: an update killed midway leaves no lock that
-     stops a later update, after a restart and after a rebuild.
+     stops a later update, after a restart and after a rebuild;
+   - a version run by its `$HOME/.local/share/claude/versions/<version>` path, through the link,
+     recognises its install and updates itself;
+   - the shim's guards: run as `root`, or any uid that does not own the volume, it runs the pinned
+     build and writes nothing on the volume; a second run counts its own link as its own; two
+     first runs at once both succeed.
 2. **A session started from the updated binary, and an update under a running one** (decision 11):
    the wrapper records the updated version and no fallback; `--remote-control` comes up, an app
    turn is answered, and a resume holds, across a rebuild that keeps the volume. Then `claude
@@ -635,7 +670,16 @@ are owner checks, recorded in the
   **If a Console login is ever done on the real fleet anyway**, recover before anything else:
   1. *Sign in* again, choosing the Claude subscription.
   2. Check `claude auth status --json` on the shared volume reads `authMethod: claude.ai` with an
-     `orgId`.
+     `orgId`. **If it still shows the API key**, the owner, and only the owner, by hand:
+     - **This signs out every workspace.** Run `claude auth logout` against the shared volume
+       (`--claude-volume`). This is the one owner-run exception to the shared volume's rules:
+       Drydock never runs it, and no agent does. CLAUDE.md's rules for that volume stand for
+       everything else.
+     - *Sign in* again with the subscription, from a clean slate.
+     - Check `auth status --json` again. If it still is not `authMethod: claude.ai` with an
+       `orgId`, **stop and escalate**: open an issue with what `auth status` reports (its
+       `loggedIn`, `authMethod` and whether `orgId` is present, nothing else), and leave the
+       fleet as it is.
   3. Restart one workspace's session server and see it start.
   4. Revoke the minted key in the Anthropic Console.
 

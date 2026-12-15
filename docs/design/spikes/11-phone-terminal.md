@@ -460,9 +460,11 @@ versions, and nothing that identifies the account.
 
 Owed before the per-workspace design's `logout` helper is built (its decision 13 and check L1):
 whether `claude auth logout` removes a login server-side, or only deletes local files. Run it on
-a throwaway config volume, never the shared one; record counts only, nothing that identifies the
-account.
+a throwaway config volume, never the shared one, the logout with `claudeimage`'s pinned build;
+record counts only, nothing that identifies the account. The +1 at the sign-in is the positive
+control: without it, L1 is inconclusive.
 
 | # | Measurement | Result | Mode |
 |---|---|---|---|
-| L1 | Claude Code logins claude.ai lists: after a throwaway volume's sign-in, then after `claude auth logout` on it | owed | owner |
+| L1 | Claude Code logins claude.ai lists: before the sign-in; after a throwaway volume's sign-in (must be +1, the control); after `claude auth logout` on it, run with `claudeimage`'s pinned build | owed | owner |
+| L1h | the same logout runs no hook and no `apiKeyHelper` from the throwaway config (each would leave a marker); control: an interactive `claude` on that config leaves one | owed | owner |
