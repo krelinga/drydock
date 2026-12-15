@@ -524,7 +524,7 @@ has a shell in every workspace through the app.
 | Delete with no logout, or the operator revoking each login by hand | Decision 13 |
 | `XDG_*` naming the volume, to restore the version locks | Decision 16: every command the session runs inherits it, so other tools would write into the claude volume |
 | A separate "current version" record on the volume, for the shim to prefer after a rebuild | Decision 17: more complexity and hidden state, and it could break silently if the installer changes |
-| Mounting the volume's `share/` and `state/` at the remote user's paths with Docker's volume subpaths, instead of links | Decision 16: unmeasured, and Drydock must know the remote user's `$HOME` at `up` |
+| Mounting the volume's `share/` and `state/` at the remote user's paths with Docker's volume subpaths, instead of links | The gap analysis (gap 1): unmeasured, and Drydock must know the remote user's `$HOME` at `up` |
 | Logging out on delete only when the container is running, and skipping a stopped workspace | Cheaper (no new helper kind, no `claudeimage` kept), but a stopped workspace is likely a common case for a delete: work pushed, the workspace stopped, deleted later. The skip would leave exactly the listed login decision 13 removes, silently. Chosen by this design. (Its "if L1 shows a logout removes nothing listed, neither is built" is **superseded**: L1 was inconclusive, and the owner decided on 2026-12-15 to build the logout on delete, for both a running and a stopped workspace.) |
 
 ## Spike 11: what is still owed
@@ -549,9 +549,9 @@ owner's rows on 2026-12-15 (run `20261215T005913Z`, Claude Code `2.1.289`). The
    `remoteDialogSeen` is false**, so in this mode the Feature need not write it (unlike the
    `remote-control` server's gate). `loggedIn` stays true past `refreshTokenExpiresAt`, and `orgId`
    is absent exactly where `--remote-control` would be ignored (no `oauthAccount`, or one without
-   `organizationUuid`). **Still unmeasured:** stage 1's two points, whether a folder's trust record
-   covers the folders under it (S1) and what the check reports after a Console (API key) login (S6):
-   an owner check, [below](#the-owners-check-of-s1-and-s6).
+   `organizationUuid`). Stage 1's two points were the owner's to check,
+   [below](#the-owners-check-of-s1-and-s6): S1 (whether a folder's trust covers the folders under
+   it) is measured, **yes**; S6 (what the check reports after a Console login) the owner skipped.
 5. **`--session-id <uuid>` with `--remote-control "<name>"`: measured.** Accepted together; the local
    id is the uuid given and the app lists the session under its exact name. tmux 3.3a runs
    `new-session -- <argv>` without `sh -c`.
@@ -676,7 +676,7 @@ found is [below the checks](#what-the-offline-run-found):
    transcript existed restarted the new conversation with Remote Control up. The `--resume <newest>`
    fallback was **not needed**; it stays documented, unused. Check 4: a sub-agent's transcript sits
    under the session's own subdirectory, and a newer `claude -p` transcript was the newest file, yet
-   `--continue` reopened the operator's conversation. Gaps 1–3 were then decided (decisions 16–18); S1 and S6 stay open.
+   `--continue` reopened the operator's conversation. Gaps 1–3 were then decided (decisions 16–18). The owner then measured S1 and skipped S6 ([below](#the-owners-check-of-s1-and-s6)).
 
 #### What the offline run found
 
@@ -709,7 +709,7 @@ Run `20261215T051401Z` (2026-12-15), signed out, every account-free row: the
 - **Gap 2, the version rule after a rebuild.** The shim follows the installer's launcher while it
   exists; after a rebuild it runs the highest version, which is not the installer's current after
   a downgrade (or any install leaving a newer version beside the current). A fix within the
-  design's choices: the shim keeps a copy of the launcher's target on the volume and prefers it (**not chosen**: decision 17 accepts the installer's default and documents the workaround).
+  design's choices: the shim keeps a copy of the launcher's target on the volume and prefers it (**not chosen**: decision 17 accepts the installer's default; the workaround it mentions, deleting the higher versions, is unmeasured and likely does not hold against the updater).
 - **Gap 3, an interactive `claude` in the folder** (a VS Code terminal one-off) becomes what the
   next restart's `--continue` opens. Accepted (decision 18: it is "the most recent conversation in
   the folder"); check 4's sub-agent row has since been run (C4.5).
@@ -733,11 +733,19 @@ switch is a clean slate):
 
 ### The owner's check of S1 and S6
 
-Stage 1's two unmeasured points do not gate stage 2, but nothing else will measure them, so they
-are owner checks, recorded in the
+Stage 1's two points were owner checks, recorded in the
 [Spike 11 report's S1 and S6 rows](../spikes/11-phone-terminal.md#stage-1s-points-s1-and-s6).
 
-- **S1, trust: on the next real *Sign in* through the UI** (stage 1 is built). During the sign-in:
+- **S1, trust: measured by the owner, 2026-12-15**, on the real fleet (Drydock `v0.22.1`, Claude
+  Code `2.1.289`, the shared mode), through the web terminal's *Sign in again*. The first run
+  **asked to trust `/signin`**. The shared `.claude.json`'s trusted `projects` **did not include
+  `/`** (the owner reported only that). Interactive `claude` in a new subfolder of a workspace
+  clone, a trusted folder, **showed no trust prompt**, and the control, `claude` in `/tmp/s1-control`,
+  **asked**. **So a folder's trust covers the folders under it**, measured with an interactive
+  `claude`; a `--spawn worktree` or sub-agent worktree under the clone (`.claude/worktrees/…`) needs
+  no trust record of its own. That follows from the subfolder rule and was **not** measured with a
+  Remote Control-spawned worktree (Spike 10's H5 did, on the host: an interactive `claude` in a
+  server-spawned worktree saw no trust menu; [row 8](../spikes/10-resume-rc-handoff.md)). The steps, for a re-measure: during the sign-in:
   whether the first run asked to trust `/signin`. Afterwards, in the shared `.claude.json`: which
   `projects` entries carry `hasTrustDialogAccepted: true` (only `/signin` is expected). Then,
   whether a folder's trust covers the folders under it: interactive `claude`, in a workspace's
@@ -745,7 +753,8 @@ are owner checks, recorded in the
   asks to trust the subfolder. **The positive control**, in the same container and the same
   sitting: `claude` in a fresh folder outside any trusted path (`/tmp/s1-control`) must ask. A
   subfolder that does not ask means nothing unless the control asked.
-- **S6, a Console login: optional, and never on the real fleet.** A Console (API key) login can
+- **S6, a Console login: skipped by the owner (2026-12-15); not owed.** The *Sign in* page's
+  Console-login sentence stays unmeasured. It was never to run on the real fleet. A Console (API key) login can
   replace the shared `oauthAccount`, may leave an API key in the shared `.claude.json` that a later
   subscription sign-in does not clear, and mints a key in the Console. So it runs only on a
   **throwaway second Drydock instance**, with its own `--db`, `--label-prefix`, `--claude-volume`,
@@ -759,7 +768,7 @@ are owner checks, recorded in the
      directories (only that instance's, named by its own flags); and **revoke the API key the
      login minted**, in the Anthropic Console.
 
-  Without a Console account, S6 is recorded as not run, with why.
+  The steps above are for anyone who wants S6 measured later.
 
   **If a Console login is ever done on the real fleet anyway**, recover before anything else:
   1. *Sign in* again, choosing the Claude subscription.
@@ -812,17 +821,15 @@ are owner checks, recorded in the
    fallback version, which re-runs harness 7.x on the installer's paths (*The updater*).
 
 Spike 11's items 2–8 come before stage 2 ships, and **every scripted row of them is measured**
-(2026-12-15). Not measured: item 4's S1 and S6, which are stage 1's points and **do not gate stage
-2** (the [owner's check](#the-owners-check-of-s1-and-s6): S1 on the next real *Sign in*, S6
-optional and only on a throwaway instance); 7.9, a week of a real deployment, not scripted, now the
+(2026-12-15). Item 4's S1 and S6, stage 1's points, were the [owner's
+check](#the-owners-check-of-s1-and-s6): S1 measured, S6 skipped. Not measured: 7.9, a week of a real deployment, not scripted, now the
 owner's check a week after the switch (P1); and 9.6 (a delete removes the
 worktrees with the clone, by design). Item 8 is the replacement for the `CLAUDE_ENV_FILE`
 invariants, so it is a precondition: a broker outage must fail the start with `69`. **Confirmed**
 with Claude Code (Spike 11, 8.5–8.6): a Bash command in the session sees its secrets with
 `CLAUDE_ENV_FILE` unset, and an outage ends the start with `69` before `claude` runs. The owner's
 decisions on what the run left open are made (decisions 11–15). L1 and L1h are done (inconclusive and passed; decision 13 kept), and so are checks 2–4 signed in (the resume rule confirmed). The three gaps are
-decided (decisions 16–18). Everything is measured or decided except S1 (the owner, on the next real
-*Sign in*) and the optional S6, neither of which gates stage 2. What remains before stage 2 ships
+decided (decisions 16–18). Everything is measured or decided, S6 aside (skipped by the owner). What remains before stage 2 ships
 is the wrapper built to stay open on `69` so the outage's message stays
 in the pane.
 
@@ -834,12 +841,12 @@ one login for every workspace, the `remote-control` server per workspace. The mo
 
 | # | Open choice | Decided | Why |
 |---|---|---|---|
-| S1 | Where *Sign in* runs under the shared layout | **In a short-lived helper container on the shared volume**: today's login helper (`ephemeral.Login`, Drydock's uid, `--cap-drop ALL`, a read-only root, the volume at the workspaces' own path, the environment given whole), running plain interactive `claude` instead of `claude auth login --claudeai`, **in an empty folder of its own, `/signin`, a tmpfs mounted there and owned by Drydock's uid (a tmpfs is root's otherwise, measured)**, never the image's working directory | Under the shared layout the login is fleet-wide, and the first sign-in comes before any workspace exists. A workspace's container has no tmux until stage 2, and a helper gets exactly the environment it is given, so none of the variables that disable Remote Control can reach it. Stage 2 moves *Sign in* into the workspace's own container, on its own volume. **The folder:** an interactive first run may ask to trust its folder (whether it does in `/signin` is unmeasured, and the page's note reads right either way) and writes the answer into the shared `.claude.json`. Answered in `/`, that record might cover every workspace path, if a folder's trust covers the folders under it (unmeasured: Spike 11 item 4), so the sign-in leaves one trust record, for `/signin`, which is no workspace's ancestor. **Two differences from `auth login --claudeai`, accepted:** plain `claude` loads the shared config's hooks, MCP servers and plugins, which any workspace can write, so the helper is a new place that code runs — contained: no broker socket, no clone, no capabilities, a read-only root, and nothing the helper can reach that a workspace cannot already; and without `--claudeai` the first-run menu also offers an Anthropic Console (API key) login, which Remote Control cannot use (S6) |
+| S1 | Where *Sign in* runs under the shared layout | **In a short-lived helper container on the shared volume**: today's login helper (`ephemeral.Login`, Drydock's uid, `--cap-drop ALL`, a read-only root, the volume at the workspaces' own path, the environment given whole), running plain interactive `claude` instead of `claude auth login --claudeai`, **in an empty folder of its own, `/signin`, a tmpfs mounted there and owned by Drydock's uid (a tmpfs is root's otherwise, measured)**, never the image's working directory | Under the shared layout the login is fleet-wide, and the first sign-in comes before any workspace exists. A workspace's container has no tmux until stage 2, and a helper gets exactly the environment it is given, so none of the variables that disable Remote Control can reach it. Stage 2 moves *Sign in* into the workspace's own container, on its own volume. **The folder:** an interactive first run may ask to trust its folder (it did, in `/signin`: S1, measured) and writes the answer into the shared `.claude.json`. Answered in `/`, that record would cover every workspace path, since a folder's trust covers the folders under it (S1, measured interactively), so the sign-in leaves one trust record, for `/signin`, which is no workspace's ancestor. **Two differences from `auth login --claudeai`, accepted:** plain `claude` loads the shared config's hooks, MCP servers and plugins, which any workspace can write, so the helper is a new place that code runs — contained: no broker socket, no clone, no capabilities, a read-only root, and nothing the helper can reach that a workspace cannot already; and without `--claudeai` the first-run menu also offers an Anthropic Console (API key) login, which Remote Control cannot use (S6) |
 | S2 | What keeps the flow alive while the phone sleeps | **Drydock's own PTY**, which outlives every viewer. The program ends when it exits (`/exit`), when *End* is pressed, when the auth session that opened it signs out, after 15 minutes with nothing typed and no resize (watching is not activity), or at shutdown. **Any signed-in device may *End* it**; only the device that opened it sees or types into it | Without tmux, the process on Drydock's terminal is the session. A phone that sleeps re-attaches to the same process, as tmux would let it. The sign-in is one per fleet, so one left open on a phone in a pocket would otherwise hold every other device's *Sign in* for up to 15 minutes; Drydock has one operator, so ending it from the laptop is theirs to do |
 | S3 | What *View session* is in stage 1 | **Re-attaching to a running terminal** — *Sign in* pressed again, or the page reloaded, opens the stream onto the same process. The per-workspace `drydock` session has nothing to attach to until stage 2 | Under the shared layout the workspace runs a `remote-control` server, not a conversation, and nothing is ever typed at its gates (§8). So stage 1 ships the relay's attach on the sign-in terminal. Stage 2 adds a second kind, `docker exec -it` into the container running `tmux attach -t drydock`, on the same routes. **For the owner**: this narrows stage 1's *View session* to the sign-in terminal |
 | S4 | How output and input are routed | **One relay in Drydock's process** (`internal/terminal`, a `life.Group` under `Serve`). Rendered frames go out as an SSE `GET`; every input is an `Origin`-checked `POST`. The routes are below | No second process or socket. The stream reads frames from the relay itself, never the event log, so `TestOnlySSESubscribes` stays true |
 | S5 | Whether `vt.go` moves | **It moves to `internal/terminal` as `Screen`**, and the Spike 11 harness imports it | One emulator. The harness's cross-check against xterm.js (A5) then runs against the emulator Drydock ships, as the harness already imports `web.CSP` so its policy cannot drift |
-| S6 | What follows a *Sign in* | **A check of the volume** (the identity watch's *Check now*), not the handshake's `LoggedIn(at)`. **A Console (API key) login** very likely leaves no claude.ai credential on the volume, so the check reports what it found before, most likely *absent* (unmeasured: Spike 11 item 4). The terminal page then says so in its own words when a sign-in ends with no live login: *"The sign-in ended without a Claude account login. Sign in again and choose your Claude subscription: Remote Control cannot use an Anthropic Console API key."* — not the first-run sentence alone | Drydock cannot tell from a human-read screen whether a login happened. The watch already dates a login by its first live verdict after none, and a check that finds one wakes every workspace waiting on a sign-in, as today |
+| S6 | What follows a *Sign in* | **A check of the volume** (the identity watch's *Check now*), not the handshake's `LoggedIn(at)`. **A Console (API key) login** very likely leaves no claude.ai credential on the volume, so the check reports what it found before, most likely *absent* (unmeasured: S6, skipped by the owner). The terminal page then says so in its own words when a sign-in ends with no live login: *"The sign-in ended without a Claude account login. Sign in again and choose your Claude subscription: Remote Control cannot use an Anthropic Console API key."* — not the first-run sentence alone | Drydock cannot tell from a human-read screen whether a login happened. The watch already dates a login by its first live verdict after none, and a check that finds one wakes every workspace waiting on a sign-in, as today |
 | S7 | Today's code-paste handshake | **Retired**: once the UI's *Sign in* landed, the handshake's screen went, and then its server half — `ClassifyLogin`, the code's shape check, the `/api/auth/claude/login…` routes, `auth.login` and the login manager. The container stays (`internal/login`), running plain `claude` | Each step stayed shippable: the handshake kept working until its replacement did |
 
 **The relay** (`internal/terminal`). A relay belongs to the auth session that opened it. Any other

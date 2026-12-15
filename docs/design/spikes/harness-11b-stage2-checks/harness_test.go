@@ -223,7 +223,7 @@ render_record owner`)
 		"not run (the offline mode measures it: run.sh offline)\n",
 		"17\n",
 		"not run (the run stopped before this step)\n",
-		"owed: owner steps on the next real Sign in",
+		"not scripted: measured by the owner on 2026-12-15",
 		"  QL1.1   How many?\n          -> 17\n",
 	} {
 		if !strings.Contains(got, want) {
