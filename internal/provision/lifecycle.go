@@ -314,7 +314,10 @@ func (p *Provisioner) deleteJob(ctx context.Context, id string) error {
 		// session — so before its containers sub-step — and otherwise, once
 		// the containers are gone, in the logout helper.
 		if p.ClaudeLogout != nil {
-			running := p.containerRunning(book, id)
+			// Under the job's context, never book: a wedged daemon must not
+			// keep shutdown from cutting the delete off. A listing cut off
+			// reads as not running, and the first sub-step then halts.
+			running := p.containerRunning(ctx, id)
 			logout := subStep{SubClaudeLogout, func(ctx context.Context) error {
 				return p.ClaudeLogout(ctx, id, running)
 			}}
@@ -387,7 +390,9 @@ func (p *Provisioner) deleteJob(ctx context.Context, id string) error {
 func (p *Provisioner) containerRunning(ctx context.Context, id string) bool {
 	fs, err := p.Containers.Of(ctx, id)
 	if err != nil {
-		p.logf("drydock: workspace %s: listing its containers for the logout: %v", id, err)
+		if ctx.Err() == nil {
+			p.logf("drydock: workspace %s: listing its containers for the logout: %v", id, err)
+		}
 		return false
 	}
 	for _, f := range fs {

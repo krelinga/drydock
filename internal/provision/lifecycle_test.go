@@ -78,6 +78,12 @@ unpause)
     awk -v id="$id" '{ if ($1==id) $3="running"; print }' "$st" > "$st.t" && mv "$st.t" "$st"
   done ;;
 inspect)
+  # docker-hold-inspect holds every inspect until the test removes it,
+  # saying so in in-inspect: a daemon wedged mid-listing.
+  if [ -e "$dir/docker-hold-inspect" ]; then
+    touch "$dir/in-inspect"
+    while [ -e "$dir/docker-hold-inspect" ]; do sleep 0.05; done
+  fi
   shift 3
   printf '['
   sep=
