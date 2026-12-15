@@ -58,7 +58,7 @@ and tells you when to do something in the app (`DO:`). Steps:
 | First turns | 6.1, 6.2, 8.5 | send `APP1` from the app; approve one `printenv` Bash prompt |
 | The soak | 3.2–3.8, 10.1–10.4 | `SOAKA1`/`SOAKB1` at the start, `SOAKA2`/`SOAKB2` at the end; meanwhile a second terminal runs `tmux attach` (item 10) |
 | Resumes, `/clear`, no-turn session | 6.3–6.14 | three questions about the app |
-| Update | 7.5–7.8 | nothing |
+| Update | 7.5–7.8 | nothing: about 10 min of watching, a line every 2 min, then perhaps `claude update` (up to 10 min) |
 | Sub-agent worktree | 9.1–9.5 | approve the sub-agent's prompts until `SUBDONE` |
 | Cross-workspace reach | 2.5–2.9 | one question about B's session in the app |
 | Outage, logins left | 8.6, 2.10–2.12 | claude.ai's settings before and after cleanup |
