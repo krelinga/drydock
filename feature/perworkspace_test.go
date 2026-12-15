@@ -431,6 +431,9 @@ func startWrapper(t *testing.T, down bool, setup func(w *wrapperRun), env ...str
 	}
 	t.Cleanup(func() { errf.Close() })
 	w.cmd.Stderr = errf
+	// A process group of its own, so what the wrapper leaves behind can be
+	// found by its group, never by a system-wide search.
+	w.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := w.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -451,6 +454,52 @@ func (w *wrapperRun) wait() int {
 	case <-time.After(25 * time.Second):
 		w.t.Fatalf("the wrapper did not exit within 25 s; log:\n%s", read(filepath.Join(w.state, "log")))
 		return -1
+	}
+}
+
+// group lists the live processes in the wrapper's process group (its pid,
+// set by Setpgid), read from /proc/<pid>/stat: never a system-wide search.
+func (w *wrapperRun) group() []string {
+	pgid := strconv.Itoa(w.cmd.Process.Pid)
+	stats, _ := filepath.Glob("/proc/[0-9]*/stat")
+	var out []string
+	for _, p := range stats {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		// pid (comm) state ppid pgrp …; comm may hold spaces, so split
+		// after its closing parenthesis.
+		s := string(b)
+		i := strings.LastIndexByte(s, ')')
+		if i < 0 {
+			continue
+		}
+		f := strings.Fields(s[i+1:])
+		if len(f) > 2 && f[2] == pgid && f[0] != "Z" {
+			out = append(out, strings.TrimSpace(s[:i+1]))
+		}
+	}
+	return out
+}
+
+// noneLeft asserts that nothing of the wrapper's is left running after it
+// exited — a sleep it backgrounded, say — and kills, by pid, anything that
+// is, so a failing run leaves nothing behind either.
+func (w *wrapperRun) noneLeft() {
+	w.t.Helper()
+	var left []string
+	for i := 0; i < 20; i++ {
+		if left = w.group(); len(left) == 0 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	w.t.Errorf("left running in the wrapper's process group after End: %v", left)
+	for _, p := range left {
+		if pid, err := strconv.Atoi(strings.Fields(p)[0]); err == nil {
+			syscall.Kill(pid, syscall.SIGKILL)
+		}
 	}
 }
 
@@ -555,6 +604,7 @@ func TestWrapperOutageParksOpen(t *testing.T) {
 	if rc := w.wait(); rc != 0 || !w.stateIs("ended") {
 		t.Fatalf("End while parked: exit %d, state %q", rc, read(filepath.Join(w.state, "state")))
 	}
+	w.noneLeft()
 }
 
 // 69 after the fetch marker is claude's own status: a crash, resumed. The
@@ -586,6 +636,7 @@ func TestWrapperParksOnTheFifthCrash(t *testing.T) {
 	if rc := w.wait(); rc != 0 || !w.stateIs("ended") {
 		t.Fatalf("End while parked: exit %d", rc)
 	}
+	w.noneLeft()
 
 	c := startWrapper(t, false, nil, "STANDIN_PLAN=1:1,1:1,1:1,1:1,1:1,1:1,1:1,0:0", "DRYDOCK_SESSION_RESET_AFTER=1")
 	if rc := c.wait(); rc != 0 || strings.Contains(read(filepath.Join(c.state, "log")), "parked") {
@@ -611,6 +662,7 @@ func TestWrapperEndForwardsSIGTERM(t *testing.T) {
 	if strings.TrimSpace(read(filepath.Join(w.standin, "term.1"))) != "TERM" || !w.stateIs("ended") {
 		t.Fatalf("term.1 %q, state %q", read(filepath.Join(w.standin, "term.1")), read(filepath.Join(w.state, "state")))
 	}
+	w.noneLeft()
 }
 
 func TestWrapperRefusesBadArguments(t *testing.T) {
@@ -669,10 +721,17 @@ func TestSessionDirMustBeItsOwn(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(w.dir, "elsewhere", "state")); !os.IsNotExist(err) {
 		t.Error("state was written through the link")
 	}
+	// Control for noneLeft below: while it stays open, the group holds the
+	// wrapper and the sleep it waits on, so an empty group after End means
+	// they went, not that the search finds nothing.
+	if g := w.group(); len(g) < 2 {
+		t.Fatalf("control: the wrapper's group holds %v, want the wrapper and its sleep", g)
+	}
 	w.cmd.Process.Signal(syscall.SIGTERM)
 	if rc := w.wait(); rc != 0 {
 		t.Errorf("End: exit %d", rc)
 	}
+	w.noneLeft()
 }
 
 // TestCtrlCKeepsAParkedSessionOpen: Ctrl-C typed into the pane, as the

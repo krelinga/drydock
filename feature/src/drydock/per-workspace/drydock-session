@@ -97,11 +97,13 @@ cfg=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 # pane and keep it open until End, so the message is not lost with it.
 stay_open() {
 	echo "drydock-session: $1" >&2
-	trap 'exit 0' TERM HUP
+	nap_pid=''
+	trap 'kill "$nap_pid" 2>/dev/null; exit 0' TERM HUP
 	trap '' INT QUIT
 	while :; do
 		sleep 3600 &
-		wait $!
+		nap_pid=$!
+		wait "$nap_pid"
 	done
 }
 # The directory must be this uid's own, 0700, and not a link: one another
