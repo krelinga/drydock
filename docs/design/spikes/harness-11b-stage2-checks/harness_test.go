@@ -312,8 +312,18 @@ func TestClaudeimageIsDrydocks(t *testing.T) {
 	if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// go's own stderr (a first run's "go: downloading …") goes elsewhere.
-	got := runSh(t, `ensure_ci 2> /dev/null && echo "$CI_IMAGE"`, "PATH="+filepath.Dir(stub)+":"+os.Getenv("PATH"))
+	// go's own stderr (a first run's "go: downloading …") goes elsewhere, and
+	// go keeps its real caches: runSh's scratch HOME would otherwise hold a
+	// module cache whose read-only files TempDir cannot remove.
+	goenv := []string{"PATH=" + filepath.Dir(stub) + ":" + os.Getenv("PATH")}
+	for _, k := range []string{"GOPATH", "GOMODCACHE", "GOCACHE"} {
+		v, err := exec.Command(gobin, "env", k).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		goenv = append(goenv, k+"="+strings.TrimSpace(string(v)))
+	}
+	got := runSh(t, `ensure_ci 2> /dev/null && echo "$CI_IMAGE"`, goenv...)
 	if want := "dd-spike-11b-claudeimage:" + strings.TrimPrefix(tag, "drydock-claude:") + "\n"; got != want {
 		t.Fatalf("run.sh's claudeimage tag %q, want %q", got, want)
 	}
