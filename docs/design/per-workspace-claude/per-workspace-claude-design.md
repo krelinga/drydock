@@ -744,7 +744,8 @@ Stage 1's two points were owner checks, recorded in the
   **asked**. **So a folder's trust covers the folders under it**, measured with an interactive
   `claude`; a `--spawn worktree` or sub-agent worktree under the clone (`.claude/worktrees/…`) needs
   no trust record of its own. That follows from the subfolder rule and was **not** measured with a
-  Remote Control-spawned worktree. The steps, for a re-measure: during the sign-in:
+  Remote Control-spawned worktree (Spike 10's H5 did, on the host: an interactive `claude` in a
+  server-spawned worktree saw no trust menu; [row 8](../spikes/10-resume-rc-handoff.md)). The steps, for a re-measure: during the sign-in:
   whether the first run asked to trust `/signin`. Afterwards, in the shared `.claude.json`: which
   `projects` entries carry `hasTrustDialogAccepted: true` (only `/signin` is expected). Then,
   whether a folder's trust covers the folders under it: interactive `claude`, in a workspace's
