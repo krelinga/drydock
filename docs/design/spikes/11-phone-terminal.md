@@ -237,8 +237,8 @@ decision still rests on unmeasured is a check of stage 2's first PR.
   reported success, `2.1.289` → `2.1.347`, warning that `~/.local/bin` is not in `PATH`. The live
   session was unaffected (the same process, answering). But *Restart session* still recorded
   `2.1.289`, and so did the rebuild, which also discards `~/.local` with the container's
-  filesystem. **The version never moves.** **Decided** (decision 11): the user-level install
-  goes first on the wrapper's `PATH` and lives on the workspace's volume, with the Feature's
+  filesystem. **The version never moves.** **Decided** (decision 11): the updater's install
+  lives on the workspace's volume and the Feature's `claude` becomes a shim that runs it, with the
   pinned version as the first boot's fallback.
 - **Secrets by environment work** (8.5–8.6). A Bash command in the real session printed the
   canary, with `CLAUDE_ENV_FILE` unset. A broker outage ends the start with `69` before `claude`
@@ -444,13 +444,25 @@ are a `docker exec` into the container. The rows are judgements, so they are the
 
 ### Stage 1's points: S1 and S6
 
-Not in the run: they are stage 1's (the per-workspace design's *Stage 1, as decided*), checked by
-the owner on the next real *Sign in* through the UI. The design's
+Not in the run: they are stage 1's (the per-workspace design's *Stage 1, as decided*), owner
+checks: S1 on the next real *Sign in* through the UI, S6 optional and only on a throwaway second
+Drydock instance, never the real fleet. The design's
 [*The owner's check of S1 and S6*](../per-workspace-claude/per-workspace-claude-design.md#the-owners-check-of-s1-and-s6)
 says what to look at. Record each result here, with the date and Drydock's and Claude Code's
 versions, and nothing that identifies the account.
 
 | # | Measurement | Result | Mode |
 |---|---|---|---|
-| S1 | trust under the shared layout: whether the sign-in asked to trust `/signin`; which `projects` entries carry `hasTrustDialogAccepted: true` after it; whether interactive `claude` in a new subfolder of a workspace's clone asks to trust it | owed | owner |
-| S6 | a Console (API key) login through *Sign in*: what the identity check reports, and whether the terminal page shows S6's sentence | owed (only with a Console account, while no workspace needs the shared login) | owner |
+| S1 | trust under the shared layout: whether the sign-in asked to trust `/signin`; which `projects` entries carry `hasTrustDialogAccepted: true` after it; whether interactive `claude` in a new subfolder of a workspace's clone asks to trust it; **control**: `claude` in `/tmp/s1-control`, in the same container, must ask | owed | owner |
+| S6 | a Console (API key) login through *Sign in*, on a throwaway second instance (its own `--db`, `--label-prefix`, `--claude-volume`): what the identity check reports, and whether the terminal page shows S6's sentence; torn down after, the minted key revoked | owed, optional (only with a Console account) | owner |
+
+### The logout (L1)
+
+Owed before the per-workspace design's `logout` helper is built (its decision 13 and check L1):
+whether `claude auth logout` removes a login server-side, or only deletes local files. Run it on
+a throwaway config volume, never the shared one; record counts only, nothing that identifies the
+account.
+
+| # | Measurement | Result | Mode |
+|---|---|---|---|
+| L1 | Claude Code logins claude.ai lists: after a throwaway volume's sign-in, then after `claude auth logout` on it | owed | owner |

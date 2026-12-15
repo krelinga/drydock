@@ -486,10 +486,11 @@ Design §14 orders the phases so the riskiest unknown resolves first.
    real containers, a config volume each, a stand-in wrapper and broker): every scripted row is
    measured, the owner's run included (S1/S6, 7.9 and 9.6 are not). Logins coexist, refresh and
    resume hold, and one login can take over another workspace's app session (one trust domain).
-   The owner decided the three gaps it left: auto-update made to work (the user-level install on the
-   workspace's volume, first on the wrapper's `PATH`), a restart resuming the newest conversation in
-   the folder, and a delete logging out first; what each rests on unmeasured is stage 2's first
-   PR's to check.
+   The owner decided the three gaps it left, all for the per-workspace mode (not built): auto-update
+   to be made to work there (the updater's install kept on the workspace's volume, run through a
+   Feature shim), a restart to resume the newest conversation in the folder, and a delete to log out
+   first; what each rests on unmeasured is for stage 2's first PR, or the owner after the switch, to
+   check.
 1. **Front door** — done, and deployed for real.
 2. **Walking skeleton** — done, reboot drill included.
 3. **Credentials** — done.
