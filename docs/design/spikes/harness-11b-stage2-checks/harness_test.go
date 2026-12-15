@@ -81,7 +81,7 @@ func TestShellcheck(t *testing.T) {
 // written to --out or HOME.
 func TestDryRun(t *testing.T) {
 	bash := need(t, "bash")
-	for _, mode := range []string{"offline", "owner", "l1"} {
+	for mode, args := range map[string][]string{"offline": {"offline"}, "owner": {"owner"}, "l1": {"l1"}, "l1-no-l1h": {"l1", "--no-l1h"}} {
 		t.Run(mode, func(t *testing.T) {
 			bin := t.TempDir()
 			marker := filepath.Join(t.TempDir(), "ran")
@@ -91,7 +91,7 @@ func TestDryRun(t *testing.T) {
 				}
 			}
 			home, out := t.TempDir(), filepath.Join(t.TempDir(), "out")
-			cmd := exec.Command(bash, "run.sh", mode, "--dry-run", "--out", out)
+			cmd := exec.Command(bash, append(append([]string{"run.sh"}, args...), "--dry-run", "--out", out)...)
 			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "HOME="+home, "LC_ALL=C.UTF-8")
 			var o, e bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &o, &e
@@ -268,7 +268,7 @@ func TestArgsRefused(t *testing.T) {
 		}
 	}
 	out, err := exec.Command(bash, "run.sh", "sweep", "--run", "20261214T193835Z", "--dry-run").CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "run 20261214T193835Z's containers") {
+	if err != nil || !strings.Contains(string(out), "run 20261214T193835Z's sessions") {
 		t.Fatalf("the control was refused: %v\n%s", err, out)
 	}
 }
@@ -341,6 +341,105 @@ func TestL1hVerdicts(t *testing.T) {
 		"SessionStart: no: the logout ran no SessionStart; SessionEnd: inconclusive: the control failed (the control left no SessionEnd marker), so a no proves nothing; apiKeyHelper: inconclusive: the control failed (the control left no apiKeyHelper marker), so a no proves nothing\n"
 	if string(out) != want {
 		t.Fatalf("got\n%s\nwant\n%s", out, want)
+	}
+}
+
+// runSh sources run.sh's functions (a dry offline run's state) and runs script.
+func runSh(t *testing.T, script string, env ...string) string {
+	t.Helper()
+	bash := need(t, "bash")
+	need(t, "jq")
+	cmd := exec.Command(bash, "-c", `DDS11_FUNCTIONS_ONLY=1 . ./run.sh offline --dry-run > /dev/null; `+script)
+	cmd.Env = append(append(os.Environ(), "HOME="+t.TempDir(), "LC_ALL=C.UTF-8"), env...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	return string(out)
+}
+
+// The account's e-mail and organization name reach S11_SCRUB in the shell
+// that later scrubs: a sign-in check run in $(…) loses them with its
+// subshell, which is how round 1 of #242 found them never scrubbed. The
+// control is the e-mail regex alone, which redacts the address but not the
+// organization name.
+func TestSignInFeedsTheScrub(t *testing.T) {
+	stub := `auth_json() { echo '{"loggedIn":true,"authMethod":"claude.ai","email":"me@example.com","orgId":"o-1","orgName":"Acme Org"}'; }; `
+	got := runSh(t, stub+`check_signin x && echo "gate open: $AUTH"; printf 'Welcome, Acme Org (me@example.com)\n' | scrub`)
+	want := "gate open: loggedIn=true authMethod=claude.ai orgId=present\nWelcome, <redacted> (<redacted>)\n"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if ctl := runSh(t, `printf 'Welcome, Acme Org (me@example.com)\n' | scrub`); ctl != "Welcome, Acme Org (<redacted>)\n" {
+		t.Fatalf("control: %q", ctl)
+	}
+	script, err := os.ReadFile("run.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if regexp.MustCompile(`\$\(\s*(check_signin|signed_in)\b`).Match(script) {
+		t.Fatal("run.sh runs the sign-in check in a subshell: its scrub list dies there")
+	}
+	if !bytes.Contains(script, []byte(`check_signin "$l" ||`)) || !bytes.Contains(script, []byte(`check_signin "$a" ||`)) {
+		t.Fatal("run.sh's sign-ins do not call check_signin in the parent")
+	}
+}
+
+// Cleanup, the exit trap's and sweep's: End the sessions, stop the
+// containers, log out every config volume holding a credential, and only
+// then remove anything. Against a docker that records what it is asked.
+func TestCleanupLogsOutBeforeRemoving(t *testing.T) {
+	d := t.TempDir()
+	bin := filepath.Join(d, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stub := `#!/bin/sh
+D='` + d + `'
+echo "$*" >> "$D/log"
+case "$1 $2" in
+"ps -q") [ -e "$D/stopped" ] || echo c1 ;;
+"ps -aq") [ -e "$D/removed" ] || echo c1 ;;
+"inspect -f") echo /ddspike11-1215000000-a ;;
+"exec -u") exit 1 ;;
+"stop -t") : > "$D/stopped" ;;
+"rm -f") : > "$D/removed" ;;
+"volume ls") [ -e "$D/vrm" ] || echo ddspike11-1215000000-a-cfg ;;
+"volume inspect") echo 20261215T000000Z ;;
+"volume rm") : > "$D/vrm" ;;
+"image inspect") exit 0 ;;
+"run --rm") case "$*" in *"auth logout"*) echo 'Successfully logged out from your Anthropic account.' ;; *credentials*) echo /v/.credentials.json ;; esac ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := runSh(t, `cleanup_run 20261215T000000Z`, "PATH="+bin+":"+os.Getenv("PATH"))
+	if !strings.Contains(out, "removed every container and volume; logout of ddspike11-1215000000-a-cfg: Successfully logged out") {
+		t.Fatalf("cleanup said %q", out)
+	}
+	b, err := os.ReadFile(filepath.Join(d, "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(b)
+	at := func(s string) int {
+		i := strings.Index(log, s)
+		if i < 0 {
+			t.Fatalf("docker was never asked %q:\n%s", s, log)
+		}
+		return i
+	}
+	term, stop, logout, rm := at("kill -TERM"), at("stop -t"), at("auth logout"), at("volume rm")
+	if !(term < stop && stop < logout && logout < at("rm -f") && logout < rm) {
+		t.Fatalf("out of order (End %d, stop %d, logout %d, remove %d):\n%s", term, stop, logout, rm, log)
+	}
+	// Sweep's dry run says the same.
+	bash := need(t, "bash")
+	dry, err := exec.Command(bash, "run.sh", "sweep", "--run", "20261215T000000Z", "--dry-run").CombinedOutput()
+	if err != nil || !strings.Contains(string(dry), "log out every config volume of it still holding a credential") {
+		t.Fatalf("sweep's dry run: %v\n%s", err, dry)
 	}
 }
 

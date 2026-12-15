@@ -129,9 +129,10 @@ MARK2="WOMBAT$(od -An -N2 -tu2 /dev/urandom | tr -d ' ')"
 MARK3="NUMBAT$(od -An -N2 -tu2 /dev/urandom | tr -d ' ')"
 if dry; then CANARY='DDS11CANARY<random>' MARK1='QUOKKA<n>' MARK2='WOMBAT<n>' MARK3='NUMBAT<n>'; fi
 BROKER="$P-broker"
-LATEST='<latest>' CI_IMAGE='<claudeimage>'
+LATEST='<latest>'
+CI_IMAGE=dd-spike-11b-claudeimage # claudeimage's build, under this harness's own tag (never Drydock's)
 [ -n "$OLDER" ] || { dry && OLDER='<older>'; }
-NORMAL_END=0 ANSWER='' NAME_A='' UUID_A=''
+NORMAL_END=0 ANSWER='' NAME_A='' UUID_A='' AUTH='' S11_SCRUB=''
 
 # ---- output and prompts (as the sibling harness's) ----------------------------------
 
@@ -245,7 +246,7 @@ tm() { local c=$1; shift; dx "$c" tmux "$@"; }
 build_images() {
   local ctx=$TMP/ctx
   auto "build the stand-in image $IMAGE: Debian 12, tmux, the Feature's own install.sh (feature/src/drydock, as root, _REMOTE_USER=vscode), then this harness's claude-shim in place of the Feature's claude links (the pinned build out of PATH, as decision 11 has it), drydock-session (the wrapper as decisions 11, 12 and 14 have it), the sibling's standin-claude and broker-standin; users vscode (1000) and node (1001, with content in ~/.local)"
-  auto "build claudeimage's image from internal/claudeimage's own Dockerfile text (go run ./claudeimage: Drydock's default base, pinned by digest, and its pinned Claude Code, npm-installed), tagged as Drydock tags it: L1's logout runs in it"
+  auto "build claudeimage's image from internal/claudeimage's own Dockerfile text (go run ./claudeimage: Drydock's default base, pinned by digest, and its pinned Claude Code, npm-installed), tagged $CI_IMAGE, never Drydock's own tag: L1's logout runs in it"
   auto "read the latest release ($RELEASES/latest) and the stable one (--older's default)"
   live || return 0
   mkdir -p "$ctx/feature" "$ctx/harness" || die 'no build context'
@@ -253,9 +254,7 @@ build_images() {
   cp "$HERE/claude-shim" "$HERE/drydock-session" "$SIBLING/standin-claude" "$SIBLING/broker-standin" "$ctx/harness/" || die 'cannot copy the harness scripts'
   cp "$HERE/Dockerfile" "$ctx/Dockerfile"
   docker build -q -t "$IMAGE" "$ctx" > "$TMP/build.log" 2>&1 || { tail -n 20 "$TMP/build.log"; die 'docker build failed'; }
-  (cd "$REPO" && go run ./docs/design/spikes/harness-11b-stage2-checks/claudeimage > "$TMP/ci.Dockerfile") || die 'go run ./claudeimage failed'
-  CI_IMAGE=$(cd "$REPO" && go run ./docs/design/spikes/harness-11b-stage2-checks/claudeimage -tag) || die 'no claudeimage tag'
-  docker build -q -t "$CI_IMAGE" - < "$TMP/ci.Dockerfile" > "$TMP/ci.log" 2>&1 || { tail -n 20 "$TMP/ci.log"; die 'building claudeimage failed'; }
+  ensure_ci || die 'building claudeimage failed'
   rec_set ver.claudeimage "$CI_IMAGE: $(docker run --rm --label "$LABEL.run=$RUN_ID" --entrypoint claude "$CI_IMAGE" --version 2>&1 | head -n 1)"
   rec_set ver.claude "$(docker run --rm --label "$LABEL.run=$RUN_ID" "$IMAGE" sh -c 'cat /usr/local/drydock/etc/claude-pinned; "$(cat /usr/local/drydock/etc/claude-pinned)" --version' 2>&1 | tr '\n' ' ')"
   rec_set ver.tmux "$(docker run --rm --label "$LABEL.run=$RUN_ID" "$IMAGE" tmux -V 2>&1)"
@@ -275,15 +274,49 @@ build_images() {
   rec_set ver.latest "$LATEST (older, for the downgrade: $OLDER; killed installs: $K1, $K2, $K3)"
 }
 
-# ---- cleanup (the sibling's rules) ------------------------------------------------------
+# ensure_ci: claudeimage's image under this harness's own tag ($CI_IMAGE),
+# built from internal/claudeimage's Dockerfile text if it is not here. Never
+# Drydock's tag: on a Drydock host that would stand in for the image
+# Drydock's own Ensure builds.
+ensure_ci() {
+  docker image inspect "$CI_IMAGE" > /dev/null 2>&1 && return 0
+  (cd "$REPO" && go run ./docs/design/spikes/harness-11b-stage2-checks/claudeimage > "$TMP/ci.Dockerfile") || return 1
+  docker build -q -t "$CI_IMAGE" - < "$TMP/ci.Dockerfile" > "$TMP/ci.log" 2>&1 || { tail -n 20 "$TMP/ci.log" >&2; return 1; }
+}
 
+# ---- cleanup (the sibling's rules, plus a logout) -----------------------------------------
+
+# cleanup_run [RUN|all]: a run's containers and volumes: this run's, run
+# RUN's, or (all) every run's. In order: End every session (SIGTERM to the
+# wrapper) and wait for it; stop the containers, so nothing refreshes a
+# login any more; log out every config volume that still holds a credential,
+# with claudeimage's build; then remove the containers and volumes. The
+# exit trap and `sweep` both run it, so a run killed with SIGKILL and swept
+# leaves no login listed either.
 cleanup_run() {
-  local filt="label=$LABEL.run=${1:-$RUN_ID}" c v left='' bad=''
-  [ "${1:-}" = all ] && filt="label=$LABEL=1"
+  local run=${1:-$RUN_ID} filt c v left='' bad='' outs='' n
+  filt="label=$LABEL.run=$run"
+  [ "$run" = all ] && filt="label=$LABEL=1"
   for c in $(docker ps -q --filter "$filt" 2> /dev/null); do
     docker exec -u vscode "$c" sh -c 'p=$(tmux display -p -t drydock "#{pane_pid}" 2>/dev/null) && kill -TERM "$p"' > /dev/null 2>&1
   done
-  sleep 3
+  for c in $(docker ps -q --filter "$filt" 2> /dev/null); do
+    n=0
+    while [ "$n" -lt 30 ] && docker exec -u vscode "$c" tmux has-session -t drydock > /dev/null 2>&1; do sleep 1; n=$((n + 1)); done
+  done
+  for c in $(docker ps -q --filter "$filt" 2> /dev/null); do
+    ours_name "$(docker inspect -f '{{.Name}}' "$c" | sed 's#^/##')" && docker stop -t 10 "$c" > /dev/null 2>&1
+  done
+  for v in $(docker volume ls -q --filter "$filt" --filter 'name=-cfg' 2> /dev/null); do
+    ours_name "$v" || continue
+    if ! ensure_ci; then
+      outs="$outs; $v: NOT logged out (no claudeimage to log out with): revoke its login by hand"
+      continue
+    fi
+    if [ -n "$(docker run --rm --label "$LABEL=1" -v "$v:/v:ro" --entrypoint sh "$CI_IMAGE" -c 'ls /v/.credentials.json 2>/dev/null')" ]; then
+      outs="$outs; logout of $v: $(logout_volume "$v" "$(docker volume inspect -f '{{index .Labels "dd-spike-11.run"}}' "$v" 2> /dev/null)" | scrub | tail -n 1)"
+    fi
+  done
   for c in $(docker ps -aq --filter "$filt" 2> /dev/null); do
     if ours_name "$(docker inspect -f '{{.Name}}' "$c" | sed 's#^/##')"; then
       docker rm -f "$c" > /dev/null 2>&1 || bad="$bad $c"
@@ -295,7 +328,7 @@ cleanup_run() {
     if ours_name "$v"; then docker volume rm "$v" > /dev/null 2>&1 || bad="$bad $v"; else bad="$bad $v(not ours by name: left alone)"; fi
   done
   left="$(docker ps -aq --filter "$filt" 2> /dev/null | tr '\n' ' ')$(docker volume ls -q --filter "$filt" 2> /dev/null | tr '\n' ' ')"
-  if [ -z "${left// }" ] && [ -z "$bad" ]; then echo 'removed every container and volume'; else echo "LEFT:$bad ${left}"; fi
+  if [ -z "${left// }" ] && [ -z "$bad" ]; then echo "removed every container and volume$outs"; else echo "LEFT:$bad ${left}$outs"; fi
 }
 other_runs_running() {
   docker ps --filter "label=$LABEL=1" --format '{{.Label "dd-spike-11.run"}} {{.Names}}' 2> /dev/null |
@@ -308,14 +341,18 @@ review_warning() {
   printf '!! show other things that name you (a display name, a session title from your account).\n'
 }
 
-# logout_volume VOL: claude auth logout on VOL in claudeimage's image, as the
-# design's `logout` helper would run it (decision 13): Drydock's uid, no
-# capabilities, a read-only root, the volume at the workspaces' own path,
-# the environment given whole. Refuses any volume this run did not create.
+# logout_volume VOL [RUN]: claude auth logout on VOL in claudeimage's image,
+# as the design's `logout` helper would run it (decision 13): Drydock's uid,
+# no capabilities, a read-only root, the volume at the workspaces' own path,
+# the environment given whole. Refuses any volume not named as this
+# harness's or not labelled with RUN (default: this run).
 logout_volume() {
-  local v=$1
+  local v=$1 run=${2:-$RUN_ID}
   ours_name "$v" || { echo "refused: $v is not this harness's"; return 1; }
-  [ "$(docker volume inspect -f '{{index .Labels "dd-spike-11.run"}}' "$v" 2> /dev/null)" = "$RUN_ID" ] || { echo "refused: $v is not this run's"; return 1; }
+  if [ -z "$run" ] || [ "$(docker volume inspect -f '{{index .Labels "dd-spike-11.run"}}' "$v" 2> /dev/null)" != "$run" ]; then
+    echo "refused: $v is not run ${run:-?}'s"
+    return 1
+  fi
   helper "$v" auth logout
 }
 # helper VOL ARG…: claudeimage's claude with the logout helper's flags.
@@ -336,15 +373,7 @@ on_exit() {
   if live && [ "$MODE" != sweep ]; then
     [ "$NORMAL_END" = 1 ] || note "the run ended early (exit $rc); cleanup ran from the exit trap"
     hdr C 'Cleanup'
-    if [ "$MODE" != offline ]; then
-      auto "log out every signed-in volume of this run with claudeimage's build (best effort; the volumes are this run's only), so no login is left listed"
-      for c in $(docker volume ls -q --filter "label=$LABEL.run=$RUN_ID" --filter 'name=-cfg' 2> /dev/null); do
-        if [ -n "$(docker run --rm --label "$LABEL.run=$RUN_ID" -v "$c:/v:ro" "$IMAGE" sh -c 'ls /v/.credentials.json 2>/dev/null')" ]; then
-          note "cleanup logout of $c: $(logout_volume "$c" | scrub | tail -n 1)"
-        fi
-      done
-    fi
-    auto "End every session of this run (SIGTERM to the wrapper), then remove its containers and volumes (labelled $LABEL.run=$RUN_ID)"
+    auto "End every session of this run (SIGTERM to the wrapper) and wait for it; stop its containers; log out every config volume still holding a credential, with claudeimage's build; then remove its containers and volumes (labelled $LABEL.run=$RUN_ID)"
     c=$(cleanup_run)
     rec_set cleanup "$c"
     info "$c"
@@ -508,15 +537,15 @@ auth_json() { dx "$1" timeout 60 claude auth status --json < /dev/null 2> /dev/n
 # ---- the install -------------------------------------------------------------------------
 
 which_in() { docker exec -u "${2:-vscode}" -e HOME="${3:-/home/vscode}" -w / "$1" drydock-claude-which 2>&1; }
-# install_state C [HOME]: the links, the launcher, the volume's versions
-# (name:size), its locks and the cache's staging, one line.
+# install_state C [HOME]: the links, the launcher, the volume's versions (name:size@mtime, UTC: the install order)
+# its locks and the cache's staging, one line.
 install_state() {
   docker exec -u 0 -w / "$1" sh -c 'h=$1; v=$2
     printf "share-link: %s; state-link: %s; launcher: %s; versions: %s; locks: %s; staging: %s\n" \
       "$(readlink "$h/.local/share/claude" 2>/dev/null || { [ -e "$h/.local/share/claude" ] && echo "(not a link)" || echo none; })" \
       "$(readlink "$h/.local/state/claude" 2>/dev/null || { [ -e "$h/.local/state/claude" ] && echo "(not a link)" || echo none; })" \
       "$(readlink "$h/.local/bin/claude" 2>/dev/null || echo none)" \
-      "$(cd "$v/share/versions" 2>/dev/null && for f in *; do [ -e "$f" ] && printf "%s:%s " "$f" "$(stat -c %s "$f")"; done)" \
+      "$(cd "$v/share/versions" 2>/dev/null && for f in *; do [ -e "$f" ] && printf "%s:%s@%s " "$f" "$(stat -c %s "$f")" "$(date -u -d "@$(stat -c %Y "$f")" +%H:%M:%S)"; done)" \
       "$(ls -A "$v/state/locks" 2>/dev/null | tr "\n" " ")" \
       "$(ls -A "$h/.cache/claude/staging" 2>/dev/null | tr "\n" " ")"' sh "${2:-/home/vscode}" "$VOL_IN" | sed 's/ ;/;/g; s/ $//'
 }
@@ -700,6 +729,7 @@ off_newest() {
   auto "C4.3: a git worktree of the folder ($FOLDER/.claude/worktrees/wt, as a sub-agent's), claude -p in it: its project directory; Restart session in the folder: what --continue opens"
   auto 'C4.4: touch an older transcript (O'"'"'s), Restart session: what --continue opens'
   auto "C4.6: an interactive claude in $FOLDER (a laptop one-off in VS Code's terminal), a turn, /exit; Restart session: what --continue opens"
+  auto 'C4.7: C4.1 again: a turn in the session, End, a fresh claude -p, checked to be the newest file; Restart session: what --continue opens'
   live || return 0
   u=$(rec_get k.u) last=$(rec_get k.last)
   dx "$i" sh -c 'timeout 60 claude -p "a laptop one-off $1" < /dev/null > /dev/null 2>&1' sh "$MARK1-p"
@@ -745,6 +775,22 @@ off_newest() {
   wait_until 'Restart session' 60 started "$i" "$t0"
   s=$(current_sid "$i")
   result C4.6 "the one-off wrote $w1 ($(tx_ls "$i" | grep "^$w1 " | awk '{ print $3 }')); Restart: opened: $(opened "$s" "the interactive one-off=$w1" "the session's last=$last")"
+  # C4.7: C4.1 again. A turn in the session makes its conversation the
+  # newest; End; then a fresh claude -p, which must be the newest file
+  # before the restart, or the row says so.
+  last=$s
+  typeline "$i" "a turn before the second one-off $MARK3-s"
+  wait_until 'the session'"'"'s turn' 30 eval '[ -n "$(lands "$i" "$MARK3-s")" ]'
+  end_session "$i"
+  sleep 1
+  dx "$i" sh -c 'timeout 60 claude -p "a second laptop one-off $1" < /dev/null > /dev/null 2>&1' sh "$MARK3-p"
+  p1=$(lands "$i" "$MARK3-p")
+  newest=$(tx_ls "$i" | head -n 1)
+  t0=$(now_ms)
+  session_start "$i" "$u" "$P-i"
+  wait_until 'Restart session' 60 started "$i" "$t0"
+  s=$(current_sid "$i")
+  result C4.7 "after a turn in the session ($last), End, then claude -p ($p1): the newest file before the restart $([ "${newest%% *}" = "$p1" ] && echo "was the claude -p one ($newest)" || echo "was NOT the claude -p one ($newest): this repeat tests nothing"); Restart: opened: $(opened "$s" "the claude -p one-off, the newest file=$p1" "the session's last conversation=$last")"
   end_session "$i"
   evidence C4.4 "every project directory: $(dx "$i" sh -c 'ls "$CLAUDE_CONFIG_DIR/projects"' | joinl ' ')"
 }
@@ -837,10 +883,14 @@ off_locks() {
   auto "C1.13: claude install $K1 again at once; C1.16: drydock-claude-which beside the leftovers"
   auto "C1.14: claude install $K2 killed the same way, docker restart, claude install $K2"
   auto "C1.15: claude install $K3 killed the same way, a rebuild keeping the volume, claude install $K3"
+  auto "C1.23 and C1.24, C1.12's cause isolated: the same version as C1.12, in the same container, from the same folder, for 15 s, first in the installer's default layout (a scratch HOME on the container's filesystem: no link, no XDG), then with XDG_DATA_HOME/XDG_STATE_HOME naming a directory on the volume (no link): the locks each holds"
   live || return 0
+  local sv
+  sv=$(which_in "$i" | awk '{ print $2 }')
   lk=$(locks_held "$i" "$VOL_IN/state/locks" claude)
   k=$(kill_install "$i" "$K1")
-  result C1.12 "$lk; claude install $K1: $k; left: $(install_state "$i")"
+  result C1.12 "the shim ran $sv: $lk; claude install $K1: $k; left: $(install_state "$i")"
+  off_lockcause "$i" "$sv"
   result C1.16 "beside them, which: $(which_in "$i")"
   out=$(retry_install "$i" "$K1")
   result C1.13 "claude install $K1: $out; after: $(install_state "$i")"
@@ -852,6 +902,19 @@ off_locks() {
   out="claude install $K3: $k; left: $(install_state "$i")"
   rebuild "$i"
   result C1.15 "$out; after the rebuild, claude install $K3: $(retry_install "$i" "$K3"); after: $(install_state "$i")"
+}
+
+# off_lockcause I VERSION: C1.23 and C1.24. C1.12's conditions but the
+# layout: VERSION (the one the shim ran there, so whether an update is due is
+# the same), container I, the workspace folder, 15 s. The pinned build
+# installs VERSION into each layout first.
+off_lockcause() {
+  local i=$1 v=$2 d=/tmp/dl x="$CFG_IN/xdg2"
+  docker exec -u vscode -w /home/vscode -e HOME="$d" "$i" sh -c 'mkdir -p "$HOME"; timeout 600 "$(cat /usr/local/drydock/etc/claude-pinned)" install "$1" < /dev/null > /dev/null 2>&1' sh "$v"
+  result C1.23 "default layout (HOME=$d, $d/.local/share/claude a directory): $(locks_held "$i" "$d/.local/state/claude/locks" env HOME="$d" "$d/.local/share/claude/versions/$v")"
+  docker exec -u vscode -w /home/vscode -e XDG_DATA_HOME="$x/data" -e XDG_STATE_HOME="$x/state" "$i" sh -c 'timeout 600 "$(cat /usr/local/drydock/etc/claude-pinned)" install "$1" < /dev/null > /dev/null 2>&1' sh "$v"
+  result C1.24 "XDG naming $x on the volume: $(locks_held "$i" "$x/state/claude/locks" env XDG_DATA_HOME="$x/data" XDG_STATE_HOME="$x/state" "$x/data/claude/versions/$v")"
+  dxh "$i" rm -rf "$d" "$x"
 }
 
 # off_lockctl R: C1.22, the control of C1.12's locks: the same installer
@@ -1007,12 +1070,16 @@ sign_in() {
   done
   info "sign-in session in $c ended ($k)"
 }
-# signed_in C: auth status opens the New session gate; the scrub list grows.
-signed_in() {
+# check_signin C: auth status in C. Adds the account's e-mail and
+# organization name to S11_SCRUB and sets AUTH (loggedIn, authMethod,
+# whether orgId is there), both in THIS shell: never call it inside $(…),
+# where they would die with the subshell and nothing would be scrubbed (as
+# the sibling sets S11_SCRUB). True when the New session gate opens.
+check_signin() {
   local j
   j=$(auth_json "$1")
   S11_SCRUB=$(printf '%s\n%s\n' "${S11_SCRUB:-}" "$(printf '%s' "$j" | jq -r '.email // empty, .orgName // empty' 2> /dev/null)" | grep . | sort -u)
-  printf '%s' "$j" | auth_summary
+  AUTH=$(printf '%s' "$j" | auth_summary)
   gate_open <<< "$j"
 }
 
@@ -1027,8 +1094,8 @@ owner_l1() {
   sign_in "$l" L1
   auto "$l: auth status (loggedIn, authMethod, orgId present): the sign-in must open the gate"
   if live; then
-    st=$(signed_in "$l") || warn "the gate is not open in $l: $st"
-    evidence L1.2 "auth status after the sign-in: $st"
+    check_signin "$l" || warn "the gate is not open in $l: $AUTH"
+    evidence L1.2 "auth status after the sign-in: $AUTH"
   fi
   act 'Reload that claude.ai page.'
   ask_count QL1.2 'How many does it list now, after the sign-in? (the control: one more than before)'
@@ -1045,9 +1112,10 @@ owner_l1() {
     docker stop -t 5 "$l" > /dev/null
     out=$(logout_volume "$l-cfg" | scrub | tail -n 2 | joinl ' | ')
     evidence L1.3 "the logout said: $out"
+    # The markers first, straight after the logout: nothing else has run on the config yet.
+    [ "$L1H" = 1 ] && m=$(l1h_markers "$l-cfg")
     result L1.4 "$(helper "$l-cfg" auth status --json | auth_summary); the credential file $(docker run --rm --label "$LABEL.run=$RUN_ID" -v "$l-cfg:/v:ro" "$IMAGE" sh -c '[ -e /v/.credentials.json ] && echo "still there" || echo gone')"
     if [ "$L1H" = 1 ]; then
-      m=$(l1h_markers "$l-cfg")
       l1h_clear "$l-cfg"
       helper "$l-cfg" -p 'x' > /dev/null
       ctl=$(l1h_markers "$l-cfg")
@@ -1111,7 +1179,7 @@ owner_main() {
   sign_in "$a" A
   auto "A: auth status must open the gate; then, if the shim still runs the fallback (no update landed during the sign-in), claude update through it; which"
   if live; then
-    out=$(signed_in "$a") || die "A is not signed in ($out)"
+    check_signin "$a" || die "A is not signed in ($AUTH)"
     w=$(which_in "$a")
     case $w in fallback*) evidence C2.4 "after the sign-in the shim ran the fallback; claude update: $(dxh "$a" timeout 600 claude update < /dev/null 2>&1 | grep -v '^$' | tail -n 1)" ;; esac
     evidence C2.4 "which: $(which_in "$a"); $(install_state "$a")"
@@ -1246,18 +1314,19 @@ main() {
   if [ "$MODE" = sweep ]; then
     local running
     if [ -n "$SWEEP_RUN" ]; then
-      dry && { echo "DRY RUN: sweep would remove run $SWEEP_RUN's containers and volumes (labelled $LABEL.run=$SWEEP_RUN, named ddspike11-<run>-<part>)"; return 0; }
+      dry && { echo "DRY RUN: sweep would end run $SWEEP_RUN's sessions, stop its containers, log out every config volume of it still holding a credential (claudeimage's build, the logout helper's flags), then remove its containers and volumes (labelled $LABEL.run=$SWEEP_RUN, named ddspike11-<run>-<part>)"; return 0; }
       cleanup_run "$SWEEP_RUN"
       return
     fi
-    dry && { echo "DRY RUN: sweep would remove every run's containers and volumes (labelled $LABEL=1, named ddspike11-<run>-<part>), refusing while one runs unless --all-running"; return 0; }
+    dry && { echo "DRY RUN: sweep would do the same for every run (labelled $LABEL=1, named ddspike11-<run>-<part>): end the sessions, stop the containers, log out every config volume still holding a credential, remove the containers and volumes, then the $CI_IMAGE image; refused while one runs unless --all-running"; return 0; }
     running=$(other_runs_running)
     if [ -n "$running" ] && [ "$SWEEP_ALL" != 1 ]; then
       echo "run.sh: refusing: a run is still running: $running" >&2
       exit 1
     fi
     cleanup_run all
-    return
+    if docker image rm "$CI_IMAGE" > /dev/null 2>&1; then echo "removed the $CI_IMAGE image"; fi
+    return 0
   fi
   if dry; then
     printf 'DRY RUN (%s): the plan. Nothing is touched; every prompt is shown.\n' "$MODE"

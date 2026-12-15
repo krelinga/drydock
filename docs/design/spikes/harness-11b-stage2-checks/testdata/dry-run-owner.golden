@@ -4,7 +4,7 @@ DRY RUN (owner): the plan. Nothing is touched; every prompt is shown.
    auto: tools here: docker (a daemon that answers), go, curl, jq, od; and this checkout's commit
    auto: another run's containers (labelled dd-spike-11=1, this harness's or the sibling's) running: refuse, naming the run
    auto: build the stand-in image dd-spike-11b: Debian 12, tmux, the Feature's own install.sh (feature/src/drydock, as root, _REMOTE_USER=vscode), then this harness's claude-shim in place of the Feature's claude links (the pinned build out of PATH, as decision 11 has it), drydock-session (the wrapper as decisions 11, 12 and 14 have it), the sibling's standin-claude and broker-standin; users vscode (1000) and node (1001, with content in ~/.local)
-   auto: build claudeimage's image from internal/claudeimage's own Dockerfile text (go run ./claudeimage: Drydock's default base, pinned by digest, and its pinned Claude Code, npm-installed), tagged as Drydock tags it: L1's logout runs in it
+   auto: build claudeimage's image from internal/claudeimage's own Dockerfile text (go run ./claudeimage: Drydock's default base, pinned by digest, and its pinned Claude Code, npm-installed), tagged dd-spike-11b-claudeimage, never Drydock's own tag: L1's logout runs in it
    auto: read the latest release (https://downloads.claude.ai/claude-code-releases/latest) and the stable one (--older's default)
    auto: the broker stand-in ddspike11-<run>-broker on volume ddspike11-<run>-broker: GET-SECRETS answers DDSPIKE11_CANARY (random for the run) and DDSPIKE11_QUOTED ("it's a value")
 
@@ -19,7 +19,7 @@ DRY RUN (owner): the plan. Nothing is touched; every prompt is shown.
    DO:   Reload that claude.ai page.
    ? [QL1.2] How many does it list now, after the sign-in? (the control: one more than before) (a whole number; x if you cannot tell)
    auto: L1h: seed ddspike11-<run>-l's config with a SessionStart hook, a SessionEnd hook and an apiKeyHelper, each leaving a marker (seeded after the sign-in and its count: an apiKeyHelper changes what auth status reports)
-   auto: End nothing (no session runs in ddspike11-<run>-l); claude auth logout on ddspike11-<run>-l-cfg in claudeimage's image (<claudeimage>) with the logout helper's flags; then auth status there, and the markers
+   auto: End nothing (no session runs in ddspike11-<run>-l); claude auth logout on ddspike11-<run>-l-cfg in claudeimage's image (dd-spike-11b-claudeimage) with the logout helper's flags; then auth status there, and the markers
    DO:   Reload that claude.ai page.
    ? [QL1.3] How many does it list now, after the logout? (a whole number; x if you cannot tell)
 

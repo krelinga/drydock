@@ -456,9 +456,10 @@ what "newest" picks (4), and the logout (L1, L1h). The harness is
 [`harness-11b-stage2-checks/`](harness-11b-stage2-checks/), a sibling of `harness-11-per-workspace`
 sharing its record, label and name guard; its README names the steps.
 
-- **The offline rows:** `./run.sh offline`, Docker and the network only, about 4 minutes. Measured
+- **The offline rows:** `./run.sh offline`, Docker and the network only, about 5 minutes. Measured
   2026-12-15 on this devcontainer's docker-in-docker (Docker 29.8.2), run record
-  `20261215T044732Z-11b-offline`: the Feature's pinned `2.1.289` as the fallback, the latest
+  `20261215T051401Z-11b-offline` (an earlier run, `20261215T044732Z`, and the reviewer's,
+  `20261215T050432Z`, read the same on every row they share): the Feature's pinned `2.1.289` as the fallback, the latest
   release `2.1.347`, `2.1.345` for the downgrade, `2.1.340`, `2.1.300` and `2.1.346` for the killed
   installs, tmux 3.3a. Claude Code is real and **signed out**: its config is seeded with the
   first-run flags only, never a credential. Signed out, interactive `claude` takes a turn
@@ -468,7 +469,9 @@ sharing its record, label and name guard; its README names the steps.
   (`drydock-session`) is the one decisions 11, 12 and 14 describe.
 - **The owner's rows** (H): `./run.sh l1` (L1 and L1h, about 15 minutes, one sign-in), or
   `./run.sh owner` (L1 and L1h, then checks 2–4 signed in, about 1 h 45 min, two sign-ins). Every
-  volume the run signs in is logged out before it is removed.
+  volume the run signs in is logged out before it is removed: its cleanup ends the sessions, stops
+  the containers, logs out each config volume still holding a credential, then removes them, and
+  `./run.sh sweep` does the same for a run killed with SIGKILL.
 
 ### What the offline run found
 
@@ -478,19 +481,23 @@ sharing its record, label and name guard; its README names the steps.
   being copied into `versions/`; on the container's filesystem it does no harm (C1.5), but a killed
   install leaves its staging there until a rebuild (C1.12–C1.15).
 - **The links work for updating.** From the fallback, the auto-updater put `2.1.347` into the
-  volume through the links 13 s after the first start (C1.5); the shim then ran it (C1.6), after a
+  volume through the links 13–14 s after the first start (C1.5); the shim then ran it (C1.6), after a
   rebuild too (C1.7); `claude update` updated itself both through the link and by the volume's own
   path (C1.10, C1.11); a remote user `node` got its links under its own `$HOME`, and its image's
   `~/.local` content stayed (C1.21).
 - **But through the links the binary does not see itself at its install path.** Its executable
   resolves to the volume's path (C1.6), and a claude running through the shim **takes no version
-  lock** (C1.12), where the same binary run at its install path, with `XDG_*` naming the volume
-  directly, takes two (C1.22, the control). The design's *"so the native binary sees itself at the
-  path it installed to"* does not hold. What the lock is for: the installer's cleanup kept three
-  versions and removed the newest, `2.1.347`, when older ones were installed (C1.14), so nothing
-  stops a cleanup from removing the version a session runs. Linux keeps a running process's file,
-  so the session runs on (C2.2): this is the installer's protection lost, not a measured failure.
-  **A design gap for the owner.**
+  lock** (C1.12). The link is the cause: the same version, in the same container and folder, for
+  the same 15 s, takes two locks in the installer's default layout (C1.23) and with `XDG_*` naming
+  a directory on the volume (C1.24), and so does an older version under `XDG_*` (C1.22). The
+  design's *"so the native binary sees itself at the path it installed to"* does not hold. What the
+  lock is for: the installer's cleanup keeps three versions and evicts by **install order** (the
+  files' mtimes, recorded in each row): installing `2.1.300` evicted `2.1.347`, the first installed
+  (C1.14), and installing `2.1.346` then evicted `2.1.345`, the next, while the lower-numbered
+  `2.1.300` and `2.1.340` stayed (C1.15). The launcher's current was never evicted. So a session
+  whose version has become the least recently installed has no lock to keep it. Linux keeps a
+  running process's file, so the session runs on (C2.2): this is the installer's protection lost,
+  not a measured failure. **A design gap for the owner.**
 - **The shim's version rule can disagree with the installer's.** After a downgrade the installer's
   current is the older version (its launcher names it); after a rebuild the launcher is gone and
   the shim runs the highest in the volume instead (C1.9). The same follows from any install that
@@ -515,9 +522,10 @@ sharing its record, label and name guard; its README names the steps.
   one beside it (C3.2). Once `<uuid>.jsonl` exists the wrapper uses `--continue`, which opens it
   (C3.3), the conversation after a `/clear` (C3.4), even a `/clear` with no turn after it, whose
   transcript exists (C3.5), and after End and Restart the one running at End (C3.6).
-- **What "newest" picks** (C4.1–C4.4, C4.6). `--continue` takes the most recently **modified**
-  transcript (C4.4: touching an older one made it the choice) among the interactive ones: a
-  `claude -p` one-off in the folder, though it was the newest file, was **skipped** (C4.1); its
+- **What "newest" picks** (C4.1–C4.4, C4.6, C4.7). `--continue` takes the most recently
+  **modified** transcript (C4.4: touching an older one made it the choice) among the interactive
+  ones: a `claude -p` one-off in the folder, though it was the newest file, was **skipped**, seen
+  twice, each time checked to be the newest file at the restart (C4.1, C4.7); its
   transcript is marked `entrypoint: sdk-cli` against the session's `cli` (C4.2). A `claude -p` in a
   worktree writes to the worktree's own project directory, which the folder's `--continue` does
   not see (C4.3). **But an interactive `claude` in the folder** (a laptop one-off in VS Code's
@@ -541,17 +549,17 @@ sharing its record, label and name guard; its README names the steps.
 | C1.2 | a Claude-specific setting naming those directories (the pinned binary's variable names; static) | **none**: of the 44 `CLAUDE_*` names mentioning install, version, native, launcher, bin, data, state, local, prefix or home, none names them | offline |
 | C1.3 | the shim on a fresh volume, run by its owner | made both links into `drydock-install/`; ran the pinned `2.1.289`, *(no version in the volume yet)* | offline |
 | C1.4 | a second run: its own links | counted as its own, nothing remade | offline |
-| C1.5 | the auto-updater, run by the fallback (signed out) | **`2.1.347` landed in the volume through the links, 13 s after the first start**; the launcher names `~/.local/share/claude/versions/2.1.347` | offline |
+| C1.5 | the auto-updater, run by the fallback (signed out) | **`2.1.347` landed in the volume through the links, 14 s after the first start** (13 s in the earlier run); the launcher names `~/.local/share/claude/versions/2.1.347` | offline |
 | C1.6 | the shim after it | runs `2.1.347` from the volume, by argv `~/.local/share/claude/versions/2.1.347`; **its executable resolves to the volume's path** | offline |
 | C1.7 | after a rebuild keeping the volume | links and launcher gone; the shim remade the links and ran `2.1.347` | offline |
 | C1.8 | a downgrade (`claude install 2.1.345` through the shim) | launcher → `2.1.345`, both versions kept, the installer's current and the shim's choice `2.1.345` | offline |
 | C1.9 | a rebuild after the downgrade | **the shim ran `2.1.347`** (the highest), while the installer's current was `2.1.345`: the rule disagrees with the installer once its launcher is gone | offline |
 | C1.10 | `claude update` through the shim (`2.1.345` by its link path) | *Successfully updated from 2.1.345 to version 2.1.347*; launcher → `2.1.347` | offline |
 | C1.11 | comparison: the same by the volume's own path | the same: updated, launcher → `~/.local/share/claude/versions/2.1.347` | offline |
-| C1.12 | a claude running through the shim: its version locks; an install SIGKILLed midway | **no lock** while it ran (15 s) or after; the killed install left an empty `versions/2.1.340` placeholder and its staging directory, no lock | offline |
-| C1.13 | the next install of that version, at once | succeeded; the placeholder replaced; the staging left | offline |
-| C1.14 | another killed (`2.1.300`), `docker restart`, its install | succeeded; **the cleanup then kept three versions and removed `2.1.347`, the newest** | offline |
-| C1.15 | another killed (`2.1.346`), a rebuild, its install | succeeded; the rebuild dropped the staging leftovers | offline |
+| C1.12 | a claude running through the shim (`2.1.347`): its version locks; an install SIGKILLed midway | **no lock** while it ran (15 s) or after; the killed install left an empty `versions/2.1.340` placeholder and its staging directory, no lock. Versions (installed at): `2.1.347` 05:14:22, `2.1.345` 05:16:15, `2.1.340` (empty) 05:16:43 | offline |
+| C1.13 | the next install of that version, at once | succeeded (`2.1.340` 05:17:32); the placeholder replaced; the staging left | offline |
+| C1.14 | another killed (`2.1.300`), `docker restart`, its install | succeeded (`2.1.300` 05:17:35); **the cleanup then kept three versions and evicted `2.1.347`, the first installed** (05:14:22), not the launcher's | offline |
+| C1.15 | another killed (`2.1.346`), a rebuild, its install | succeeded (`2.1.346` 05:17:39); **the cleanup evicted `2.1.345`, the next installed** (05:16:15), keeping the lower-numbered `2.1.300` and `2.1.340`: eviction is by install order; the rebuild dropped the staging leftovers | offline |
 | C1.16 | the shim beside the leftovers | skipped the empty placeholder, ran `2.1.347` | offline |
 | C1.17 | the shim as root | the pinned build, *(root never uses the volume)*; no link under `/root`; the volume unchanged (every path, size, owner, mtime) | offline |
 | C1.18 | the shim as uid 1001, not the volume's owner | the pinned build; no link; the volume unchanged | offline |
@@ -559,6 +567,8 @@ sharing its record, label and name guard; its README names the steps.
 | C1.20 | an image's own `~/.local/share/claude` (a directory; a link elsewhere) | left as it was, the pinned build run, each time | offline |
 | C1.21 | remote user `node` (uid 1001), content in `~/.local` | links under `/home/node`; `claude install 2.1.345` landed in the volume and the shim ran it; the image's `~/.local` content all kept; `vscode` in that container gets the fallback | offline |
 | C1.22 | control: the binary at its install path (`XDG_*` naming the volume, no link) | **takes two version locks** (`2.1.345.lock`, `2.1.345#<pid>.lock`), left after its SIGKILL; after a rebuild with that pid alive again, `install 2.1.345 --force` and `update` both succeeded, and the update cleared the locks | offline |
+| C1.23 | C1.12's cause: the same version (`2.1.347`), container, folder and 15 s, in the default layout (no link, no XDG) | **two locks** (`2.1.347.lock`, `2.1.347#<pid>.lock`), left after its SIGKILL | offline |
+| C1.24 | the same with `XDG_*` naming a directory on the volume (no link) | **two locks**, as C1.23: only the link differs from C1.12, so the link is why C1.12 has none | offline |
 
 ### Check 2 — a session from the updated binary
 
@@ -600,6 +610,7 @@ sharing its record, label and name guard; its README names the steps.
 | C4.3 | `claude -p` in a git worktree of the folder | its own project directory (`…--claude-worktrees-wt`); the folder's `--continue` opened the session's conversation | offline |
 | C4.4 | an older transcript touched | **`--continue` opened it**: "newest" is the file's modification time | offline |
 | C4.6 | an interactive `claude` in the folder (a laptop one-off), a turn, `/exit` | **`--continue` opened the one-off** | offline |
+| C4.7 | C4.1 again: a turn in the session, End, a fresh `claude -p`, checked to be the newest file | it was the newest file (`sdk-cli`); **`--continue` skipped it again** and opened the session's conversation | offline |
 | C4.5 | a sub-agent in a worktree, then `claude -p`: the project directory, `--continue` and the newest file | owed (H) | owner |
 
 ### The logout (L1)

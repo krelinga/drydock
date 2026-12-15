@@ -15,7 +15,8 @@
 #   * acts only when its uid owns the volume ($CLAUDE_CONFIG_DIR). Any other
 #     uid, root included, runs the pinned build, makes no link and writes
 #     nothing on the volume;
-#   * makes $HOME/.local/share/claude and $HOME/.local/state/claude links
+#   * makes $HOME/.local/share/claude and $HOME/.local/state/claude links (both
+#     places checked before either is made)
 #     into $CLAUDE_CONFIG_DIR/drydock-install/share and …/state, on its first
 #     run in a container; counts a link already pointing there as its own;
 #     tolerates EEXIST when two first runs race, re-reading the link the
@@ -57,8 +58,9 @@ is_version() {
 # usable P: a non-empty executable file.
 usable() { [ -f "$1" ] && [ -s "$1" ] && [ -x "$1" ]; }
 
-# link_one LINK TARGET: LINK is ours afterwards (0), or left alone (1).
-link_one() {
+# check_one LINK TARGET: 0 when LINK is already ours, 2 when nothing is
+# there yet, 1 (with why) when something else is: left alone.
+check_one() {
 	l=$1 t=$2
 	if [ -L "$l" ]; then
 		if [ "$(readlink "$l")" = "$t" ]; then
@@ -74,6 +76,13 @@ link_one() {
 		why="$l is the image's own"
 		return 1
 	fi
+	return 2
+}
+
+# make_one LINK TARGET: LINK made, or found made by a racing run (0), or
+# left alone (1).
+make_one() {
+	l=$1 t=$2
 	mkdir -p "$t" "${l%/*}" || {
 		why="cannot make $t"
 		return 1
@@ -120,8 +129,16 @@ choose() {
 		return
 	fi
 	vol=$cfg/drydock-install
-	link_one "$HOME/.local/share/claude" "$vol/share" || return
-	link_one "$HOME/.local/state/claude" "$vol/state" || return
+	# Both places are checked before either link is made, so an image that
+	# owns one of them is left wholly as it was.
+	check_one "$HOME/.local/share/claude" "$vol/share"
+	cs=$?
+	[ "$cs" = 1 ] && return
+	check_one "$HOME/.local/state/claude" "$vol/state"
+	ct=$?
+	[ "$ct" = 1 ] && return
+	if [ "$cs" = 2 ]; then make_one "$HOME/.local/share/claude" "$vol/share" || return; fi
+	if [ "$ct" = 2 ]; then make_one "$HOME/.local/state/claude" "$vol/state" || return; fi
 	versions=$HOME/.local/share/claude/versions
 	v=''
 	if [ -L "$HOME/.local/bin/claude" ]; then

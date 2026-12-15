@@ -39,6 +39,8 @@ C1.19|offline|eight first runs at once (EEXIST)
 C1.20|offline|an image with its own ~/.local/share/claude (a directory; a link elsewhere)
 C1.21|offline|remote user node (uid 1001) with content in ~/.local: the links, an install, the content kept
 C1.22|offline|control for C1.12: the locks when the binary runs at its install path (XDG naming the volume, no link); a stale lock after a rebuild
+C1.23|offline|C1.12'"'"'s cause: the same version, container, folder and 15 s, in the installer'"'"'s default layout (no link, no XDG): the locks
+C1.24|offline|the same with XDG naming a directory on the volume (no link): the locks
 C2.1|offline|the wrapper'"'"'s version record: from the fallback, then from the volume
 C2.2|offline|claude update beside a running session the shim started from the volume: the session'"'"'s process
 C2.3|offline|the next start after that update: the wrapper'"'"'s record
@@ -65,6 +67,7 @@ C4.2|offline|what tells the transcripts apart (their entrypoint field)
 C4.3|offline|claude -p in a git worktree of the folder: its project directory, and what --continue in the folder opens
 C4.4|offline|what "newest" is: an older transcript touched
 C4.6|offline|an interactive claude in the folder (a laptop one-off), a turn, /exit: what --continue then opens
+C4.7|offline|C4.1 again: a fresh claude -p, checked to be the newest file, then a restart: what --continue opens
 C4.5|owner|a sub-agent in a worktree, then claude -p in the folder: the project directory, what --continue and the newest file pick
 L1h.0|offline|signed out (a scratch config, seeded): the logout with claudeimage'"'"'s build runs no hook or apiKeyHelper; control: each marker left
 L1.1|l1|Claude Code logins claude.ai lists before the sign-in

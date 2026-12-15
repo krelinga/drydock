@@ -292,9 +292,10 @@ design's choice (*Chosen by this design*):
   rebuild after a downgrade, when the launcher is gone and the highest wins, C1.9.) It runs the
   chosen version **by its `$HOME/.local/share/claude/versions/<version>` path**, through the link,
   never by the volume's own path, so the native binary sees itself at the path it installed to and
-  keeps updating itself. **Check 1 found half of that**: it updates itself (C1.5, C1.10), but by the
-  volume's own path too (C1.11), and its executable resolves through the link, so it does **not**
-  see itself at its install path and takes no version lock (C1.12, against C1.22). So every entry point runs the same binary on one
+  keeps updating itself. **Check 1 found half of that**: it updates itself (C1.5, C1.10), but by
+  the volume's own path too (C1.11), and its executable resolves through the link, so it does
+  **not** see itself at its install path and takes no version lock (C1.12, against C1.23 and
+  C1.24, which differ only in the link). So every entry point runs the same binary on one
   config: the session, `claude` typed in a VS Code terminal, a laptop `claude -p` or Spike 10's
   fork, stage 2's *Sign in*, the `auth status` exec and the running container's logout. Without
   the shim, a months-old pinned build would rewrite a `.claude.json` and transcripts a newer one
@@ -639,7 +640,7 @@ found is [below the checks](#what-the-offline-run-found):
 
 #### What the offline run found
 
-Run `20261215T044732Z` (2026-12-15), signed out, every account-free row: the
+Run `20261215T051401Z` (2026-12-15), signed out, every account-free row: the
 [report](../spikes/11-phone-terminal.md#what-the-offline-run-found) has each. In short, decisions
 11 and 12 hold, with three gaps for the owner before the mode is built:
 
@@ -649,19 +650,22 @@ Run `20261215T044732Z` (2026-12-15), signed out, every account-free row: the
   `node` user keeps its `~/.local`; an update beside a running session leaves it running and the
   next start records the new version; a killed install's leftovers block nothing. The resume rule
   holds: `--session-id` with an id in use fails loudly (exit 1), a crash before the transcript
-  restarts the same new conversation, and `--continue` follows a `/clear`. `--continue` skips
-  `claude -p` transcripts and a worktree's, so it is the better of the two rules; the fallback,
-  the newest file, would pick a `-p` one-off. claudeimage's logout ran no seeded hook or
+  restarts the same new conversation, and `--continue` follows a `/clear`. `--continue` skipped a
+  `claude -p` transcript that was the newest file (twice, signed out; C4.5 checks it signed in)
+  and a worktree's, so it looks the better of the two rules; the fallback, the newest file, would
+  pick a `-p` one-off. claudeimage's logout ran no seeded hook or
   `apiKeyHelper` (signed out; the control left each marker).
 - **Gap 1, no version lock through the links.** The installer's settings are only
   `XDG_DATA_HOME`/`XDG_STATE_HOME`/`XDG_CACHE_HOME` (nothing narrower), and through the links the
-  binary's own path resolves into the volume, so a running session takes no version lock, and the
-  installer's cleanup (which keeps three versions) may remove the version a session runs. Linux
+  binary's own path resolves into the volume, so a running session takes no version lock (the same
+  version takes two in the default layout and under `XDG_*`, C1.23–C1.24). The installer's cleanup
+  keeps three versions and evicts by install order (C1.14–C1.15), never the launcher's current, so
+  a session whose version has become the least recently installed has nothing keeping it. Linux
   keeps the running file, so nothing failed; the protection is lost. The options, for the owner:
   accept it; mount the volume's `share/` and `state/` at the remote user's paths with Docker's
-  volume subpaths instead of links (the binary then runs at its install path, as C1.22's control
-  shows for `XDG_*`; the mounts themselves unmeasured; Drydock must know the remote user's `$HOME`
-  at `up`); or `XDG_*` naming the volume, which reaches every command.
+  volume subpaths instead of links (the binary then runs at its install path, as C1.24 shows for
+  `XDG_*`; the mounts themselves unmeasured; Drydock must know the remote user's `$HOME` at `up`);
+  or `XDG_*` naming the volume, which reaches every command.
 - **Gap 2, the version rule after a rebuild.** The shim follows the installer's launcher while it
   exists; after a rebuild it runs the highest version, which is not the installer's current after
   a downgrade (or any install leaving a newer version beside the current). A fix within the

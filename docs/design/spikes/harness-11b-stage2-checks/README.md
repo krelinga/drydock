@@ -21,13 +21,14 @@ enough), each with its own `CLAUDE_CONFIG_DIR` on a scratch volume. Needs `docke
 ```sh
 cd docs/design/spikes/harness-11b-stage2-checks
 ./run.sh offline --dry-run   # the plan of the account-free checks
-./run.sh offline             # every offline row: about 4 min (plus the first image build), ten release downloads
+./run.sh offline             # every offline row: about 5 min (plus the first image build), a dozen release downloads
 ./run.sh l1 --dry-run        # L1 and L1h, the owner's: every step and question
 ./run.sh l1                  # L1 and L1h alone: about 15 min, one sign-in
 ./run.sh l1 --no-l1h         # L1 again with nothing seeded (only if L1 read NO with L1h seeded)
 ./run.sh owner --dry-run     # the owner's whole run
 ./run.sh owner               # L1 and L1h, then checks 2-4 signed in: about 1 h 45 min, two sign-ins
-./run.sh sweep --run <id>    # after a run killed with SIGKILL: remove that run's leftovers
+./run.sh sweep --run <id>    # after a run killed with SIGKILL: log out and remove that run's leftovers
+./run.sh sweep               # every run's, then the dd-spike-11b-claudeimage image
 go test ./docs/design/spikes/harness-11b-stage2-checks   # the harness's own checks (no Docker)
 ```
 
@@ -50,7 +51,7 @@ run makes **one new login** on a throwaway volume and logs it out.
 | Count | L1.1 | the number of Claude Code logins claude.ai lists (`QL1.1`) |
 | Sign in | — | this terminal attaches to plain interactive `claude` (the Feature's, through the shim: the pinned build on a fresh volume): theme, login (**your Claude subscription, never a Console API key**), trust, then `/exit` |
 | Count | L1.2 | reload, count again (`QL1.2`): it must be one more, the control |
-| Logout | L1.4, L1h.1–L1h.3 | nothing: the harness seeds L1h's hooks and `apiKeyHelper`, runs `claude auth logout` with claudeimage's pinned build and the helper's flags, reads the markers, then runs the control |
+| Logout | L1.4, L1h.1–L1h.3 | nothing: the harness seeds L1h's hooks and `apiKeyHelper`, runs `claude auth logout` with claudeimage's pinned build and the helper's flags, reads the markers straight after it, then `auth status` (L1.4), then the control |
 | Count | L1.3, L1.5 | reload, count again (`QL1.3`) |
 
 **What L1 reads.** The +1 at the sign-in is the positive control: without it, claude.ai does not
@@ -90,8 +91,13 @@ shim and the wrapper as the mode will.
 | New session dying | C3.14 | nothing |
 | Fallback | C3.15 | nothing (it runs only if `--continue` gave a new app session) |
 
-**Ctrl-C** at any point ends every session, logs out every volume this run signed in, removes this
-run's containers and volumes, and writes the record.
+**Ctrl-C** at any point runs the cleanup: it ends every session (SIGTERM to the wrapper) and waits
+for it, stops this run's containers, logs out every config volume that still holds a credential
+(claudeimage's build, the logout helper's flags), then removes the containers and volumes, and
+writes the record. **After a SIGKILL**, `./run.sh sweep --run <id>` runs the same cleanup, logout
+included, so no login of the run is left listed. If the logout cannot run there (no `go` to build
+claudeimage's image), sweep says *NOT logged out* for that volume: revoke that login at claude.ai
+by hand.
 
 ## S1 and S6: owner steps, not scripted
 
@@ -124,15 +130,30 @@ Claude Code's versions, and nothing that identifies the account.
 
 Without an Anthropic Console account, record S6 as not run, with why.
 
-1. Start a **second** Drydock with every flag of its own, as a test run is: its own `--db`,
-   `--label-prefix`, `--claude-volume`, `--workspace-root`, `--broker-dir` and sockets. Never the
-   real instance's. Sign in to its UI.
-2. *Sign in*, and choose the Anthropic Console (API key) login.
-3. Record what its identity check reports (*absent*, or the state before) and whether the terminal
+1. Make the second instance's own keys, **throwaway, never the real ones**, `0400` in a scratch
+   directory of your own (`<s6>` below) that the user running it can read:
+   ```sh
+   head -c 32 /dev/urandom > <s6>/secrets.key                 # its --secrets-key: 32 raw bytes
+   openssl genrsa -out <s6>/app.pem 2048                       # its --github-app-key: no GitHub App behind it
+   chmod 0400 <s6>/secrets.key <s6>/app.pem
+   ```
+   S6 never clones anything, so a key no App owns is enough; never pass the real
+   `/etc/drydock/secrets.key` or the App's key.
+2. Set its password on its own database: `printf '%s\n' "$PW" | drydock passwd --db <s6>/s6.db`.
+3. Start it with **every** flag of its own, as a test run is, never the real instance's: `--db
+   <s6>/s6.db`, `--label-prefix`, `--claude-volume`, `--workspace-root`, `--broker-dir`, `--api-socket`
+   and `--preview-socket` (all under `<s6>`, the volume and prefix named for S6), `--secrets-key
+   <s6>/secrets.key`, `--github-app-key <s6>/app.pem`, and a UI address of your choosing:
+   `--ui-host <host>` and `--ui-origin https://<host>` (lowercase, exact). To reach it, give Caddy a
+   site for `<host>` that proxies to `--api-socket` as `deploy/Caddyfile` does for the real one, on
+   a name your browser resolves to the dev server, and a `--socket-group` Caddy is in. Then sign in
+   to its UI with that password.
+4. *Sign in*, and choose the Anthropic Console (API key) login.
+5. Record what its identity check reports (*absent*, or the state before) and whether the terminal
    page shows S6's sentence (*"The sign-in ended without a Claude account login…"*).
-4. Tear down: stop the instance; remove its `--claude-volume` volume, its database and its
-   directories (only that instance's, named by its own flags); and **revoke the API key the login
-   minted** in the Anthropic Console.
+6. Tear down: stop the instance; remove its Caddy site, its `--claude-volume` volume, its database,
+   its throwaway keys and its directories (only that instance's, named by its own flags); and
+   **revoke the API key the login minted** in the Anthropic Console.
 
 If a Console login is ever done on the real fleet, the design's recovery steps
 (*The owner's check of S1 and S6*) say what to run, and where.
@@ -168,7 +189,10 @@ Every question the run can ask, by id; the record keeps each answer verbatim.
   broker outage's `69`.
 - **The logout helper** is claudeimage's image, built from `internal/claudeimage`'s own Dockerfile
   text (`go run ./claudeimage`), run with the login helper's flags: Drydock's uid, `--cap-drop
-  ALL`, `--read-only`, the volume at `/home/vscode/.claude`, the environment given whole.
+  ALL`, `--read-only`, the volume at `/home/vscode/.claude`, the environment given whole. It is
+  tagged `dd-spike-11b-claudeimage`, **never Drydock's own `drydock-claude:<v>-<hash>`**: on a
+  Drydock host an image under that tag would stand in for the one Drydock's `Ensure` builds, and
+  would show in S1's `docker image ls drydock-claude`. `sweep` with no `--run` removes it.
 - **The broker** is the sibling's stand-in; `standin-claude` (the sibling's) runs only in the
   host-side wrapper tests.
 - **"Rebuild"** is the container removed and a new one started from the same image on the same
@@ -196,12 +220,14 @@ Every question the run can ask, by id; the record keeps each answer verbatim.
 - `claudeimage/` — prints claudeimage's Dockerfile and tag.
 - `Dockerfile` — Debian 12, tmux, the Feature's `install.sh`, the shim in place of its links, users
   `vscode` and `node` (with content in `~/.local`).
-- `harness_test.go` — shellcheck (a positive control first), the three dry runs against
-  `testdata/dry-run-*.golden` with a `docker`, `go` and `curl` that fail the test if called, the
-  questions here against `run.sh`'s, the record's rows against the report's, claudeimage's
-  Dockerfile against `internal/claudeimage`, the verdicts, the shim on the host (fresh volume, the
-  version rule, the image's own directory, a uid that does not own the volume, eight first runs
-  racing) and the wrapper on the host against the sibling's `standin-claude` and the Feature's real
+- `harness_test.go` — shellcheck (a positive control first), the dry runs (`offline`, `owner`,
+  `l1`, `l1 --no-l1h`) against `testdata/dry-run-*.golden` with a `docker`, `go` and `curl` that
+  fail the test if called, the questions here against `run.sh`'s, the record's rows against the
+  report's, claudeimage's Dockerfile against `internal/claudeimage`, the verdicts, the sign-in
+  check feeding the scrub list in the parent shell, the cleanup's order against a recording
+  `docker` (End, stop, logout, then removal) and sweep's dry run saying so, the shim on the host
+  (fresh volume, the version rule, the image's own directory, a uid that does not own the volume,
+  eight first runs racing) and the wrapper on the host against the sibling's `standin-claude` and the Feature's real
   `drydock-secrets` (the record, the transcript rule, `--resume <newest>`, the outage parking open,
   `69` after the fetch as a crash, the budget, End). `DRYDOCK_UPDATE_GOLDEN=1` rewrites the goldens.
 
