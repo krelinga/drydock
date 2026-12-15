@@ -30,7 +30,11 @@ func sessionFakes(t *testing.T) (subproc.Runner, string) {
 	dk := "#!/bin/sh\ncase \"$1\" in\nps) echo 2d6aa4580d9140d295314c8214f67e4a4f4429cf53ac2324379b6d8ff595f7e3 ;;\n" +
 		"exec) case \"$*\" in\n" +
 		"  *list-panes*) echo \"docker end $*\" >> '" + calls + "'; exit \"$(cat '" + dir + "/end-exit' 2>/dev/null || echo 0)\" ;;\n" +
-		"  *has-session*) echo \"docker observe\" >> '" + calls + "'; cat '" + dir + "/obs' 2>/dev/null || echo tmux=down ;;\n" +
+		// dir/hold makes the next observation read now, then wait for
+		// dir/release before answering what it read.
+		"  *has-session*) echo \"docker observe\" >> '" + calls + "'; o=$(cat '" + dir + "/obs' 2>/dev/null || echo tmux=down)\n" +
+		"    if rm '" + dir + "/hold' 2>/dev/null; then touch '" + dir + "/holding'; while [ ! -e '" + dir + "/release' ]; do sleep 0.02; done; fi\n" +
+		"    printf '%s\\n' \"$o\" ;;\n" +
 		"  esac ;;\n*) exit 64 ;;\nesac\n"
 	for name, body := range map[string]string{"devcontainer": dc, "docker": dk} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
@@ -199,6 +203,98 @@ func startSessions(t *testing.T, s *Sessions) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { g.Wait(nil) })
+}
+
+// TestAnObservationNeverUndoesAPress: a round that read the session before a
+// press settled — tmux down, just before New started it — is dropped, so the
+// press's own reading (running) stands; the next round, begun after it,
+// records again (the control: a round that changes the state is written).
+// Without the drop the stale round writes none over New's running.
+func TestAnObservationNeverUndoesAPress(t *testing.T) {
+	f := newFixture(t)
+	id := f.workspace(t, 1, workspace.Running)
+	s, dir := newSessions(t, f)
+	ctx := context.Background()
+	f.ws.SetClaudeSignIn(ctx, id, "signed_in", f.clock.Now(), false)
+	startSessions(t, s)
+	os.WriteFile(filepath.Join(dir, "obs"), []byte("tmux=down\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "hold"), nil, 0o600)
+	waitFor(t, "the interval to be armed", func() bool { return f.clock.WaitingFor(ObserveInterval) > 0 })
+	f.clock.Advance(ObserveInterval)
+	waitFor(t, "the round to read tmux down", func() bool { _, err := os.Stat(filepath.Join(dir, "holding")); return err == nil })
+
+	os.WriteFile(filepath.Join(dir, "obs"), []byte("tmux=up\nstate=running\n"), 0o600)
+	if err := s.New(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
+	waitFor(t, "the stale round to end", func() bool { return f.clock.WaitingFor(ObserveInterval) > 0 })
+	if v, _ := f.ws.View(ctx, id); deref(v.Claude.Session) != "running" {
+		t.Fatalf("a round begun before New wrote %q over its running", deref(v.Claude.Session))
+	}
+	os.WriteFile(filepath.Join(dir, "obs"), []byte("tmux=up\nstate=parked\n"), 0o600)
+	f.clock.Advance(ObserveInterval)
+	waitFor(t, "control: the next round's write", func() bool {
+		v, _ := f.ws.View(ctx, id)
+		return deref(v.Claude.Session) == "parked"
+	})
+}
+
+// TestAStopRecordsTheSessionEnded: EndForStop writes `none` without reading
+// the session — so the stopped card shows no live session and no secrets
+// mark, and the next start's New is allowed — and an observation begun
+// before it never writes `running` back. The control is the state before
+// the stop, which refuses New beside the running session.
+func TestAStopRecordsTheSessionEnded(t *testing.T) {
+	f := newFixture(t)
+	id := f.workspace(t, 1, workspace.Running)
+	s, dir := newSessions(t, f)
+	ctx := context.Background()
+	f.ws.SetClaudeSignIn(ctx, id, "signed_in", f.clock.Now(), false)
+	os.WriteFile(filepath.Join(dir, "obs"), []byte("tmux=up\nstate=running\n"), 0o600)
+	if err := s.New(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Allowed(ctx, id, JobSessionNew); !errors.Is(err, ErrSessionRunning) {
+		t.Fatalf("control: New beside the running session: %v", err)
+	}
+	startSessions(t, s)
+	os.WriteFile(filepath.Join(dir, "hold"), nil, 0o600)
+	waitFor(t, "the interval to be armed", func() bool { return f.clock.WaitingFor(ObserveInterval) > 0 })
+	f.clock.Advance(ObserveInterval)
+	waitFor(t, "the round to read running", func() bool { _, err := os.Stat(filepath.Join(dir, "holding")); return err == nil })
+
+	s.EndForStop(ctx, id)
+	if v, _ := f.ws.View(ctx, id); deref(v.Claude.Session) != "none" {
+		t.Fatalf("after a stop the row says %q", deref(v.Claude.Session))
+	}
+	os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
+	waitFor(t, "the straddling round to end", func() bool { return f.clock.WaitingFor(ObserveInterval) > 0 })
+	if v, _ := f.ws.View(ctx, id); deref(v.Claude.Session) != "none" {
+		t.Fatalf("a round begun before the stop wrote %q back", deref(v.Claude.Session))
+	}
+	if err := s.Allowed(ctx, id, JobSessionNew); err != nil {
+		t.Errorf("New after the stop: %v", err)
+	}
+}
+
+// TestTheSessionNameIsTheCloneFolders: the name the wrapper passes to
+// `claude --remote-control` is the clone's folder name, which never starts
+// with `-` (so it cannot read as an option), whatever the repository is
+// called; anything else is a constant.
+func TestTheSessionNameIsTheCloneFolders(t *testing.T) {
+	for folder, want := range map[string]string{
+		"/srv/drydock/ws/X/alpha":  "alpha",
+		"/srv/drydock/ws/X/github": "github",
+		"/srv/drydock/ws/X/-x":     "workspace",
+		"/srv/drydock/ws/X/.x":     "workspace",
+		"/":                        "workspace",
+	} {
+		spec := container.SessionSpec{Folder: folder, RemoteEnv: map[string]string{"DRYDOCK_REPO": "o/-rf"}}
+		if got := sessionName(spec); got != want {
+			t.Errorf("%s: %q, want %q", folder, got, want)
+		}
+	}
 }
 
 // TestFromObservation: the container's bytes are its own card's only, and
