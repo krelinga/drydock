@@ -12,12 +12,22 @@
 //     event, one Commit). It runs at each start (§6 step 8 asks for it), after
 //     each *Sign in* terminal ends, every Interval (six hours), and on *Check
 //     now*; each ask is a request to one worker (a life.Coalescer in Serve's
-//     group), never work under a caller's context. Each exec is bounded by
-//     Timeout on the injected clock. A check that cannot run or whose output
-//     the classifier refuses records unknown — but not over a workspace that
-//     stopped meanwhile, which keeps its last state, dated. Only running
-//     workspaces are checked. The container could fake its own answer, which
-//     harms only its own card.
+//     group), never work under a caller's context. A run checks at most
+//     Parallel workspaces at once, each exec bounded by Timeout on the
+//     injected clock, so one wedged container costs its own slot for one
+//     Timeout, never every other workspace's check a minute each. A check
+//     that cannot run or whose output the classifier refuses records unknown
+//     — but not over a workspace that stopped meanwhile, which keeps its last
+//     state, dated. Only running workspaces are checked, and none whose
+//     container is paused (Paused): Docker does not exec into a paused
+//     container, so the check could only wait out its bound and say unknown
+//     about a login that is still there. A run nobody asked for (the interval)
+//     marks its events events.SourcePeriodic, which the activity feed leaves
+//     out. Boot asks for no run of its own: its resume of every running
+//     workspace (provision's ResumeSupervisors, after reconciliation) asks for
+//     each one's, so a row reconciliation is about to mark stopped is never
+//     checked first. The container could fake its own answer, which harms
+//     only its own card.
 //   - **Sign in** (SignInLauncher), the web terminal's signin kind for a
 //     workspace: `devcontainer exec` on the relay's PTY running `tmux
 //     new-session -A -s signin claude` — plain interactive `claude` in the
@@ -39,6 +49,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/krelinga/drydock/internal/classify"
@@ -60,6 +71,10 @@ const (
 	// DefaultTimeout bounds one check's exec. `auth status` answers in a
 	// second or two; the exec's own start can take several on a busy daemon.
 	DefaultTimeout = time.Minute
+	// DefaultParallel is how many checks run at once: enough that a wedged
+	// container or two leaves the rest prompt, few enough that a fleet's
+	// checks are not a burst of devcontainer CLIs (each a Node process).
+	DefaultParallel = 4
 	// maxOutput bounds what a check reads.
 	maxOutput = 64 << 10
 )
@@ -74,7 +89,13 @@ type Checker struct {
 	Interval time.Duration
 	// Timeout bounds each exec; zero is DefaultTimeout.
 	Timeout time.Duration
-	Logf    func(string, ...any)
+	// Parallel is how many checks one run makes at once; zero is
+	// DefaultParallel.
+	Parallel int
+	// Paused reports whether a workspace's container is paused, read
+	// before each check; nil checks every running workspace.
+	Paused func(ctx context.Context, id string) (bool, error)
+	Logf   func(string, ...any)
 
 	c life.Coalescer[struct{}, string]
 }
@@ -97,12 +118,6 @@ func (c *Checker) Check(id string) error {
 	return err
 }
 
-// CheckAll asks for a check of every running workspace.
-func (c *Checker) CheckAll() error {
-	_, err := c.c.TriggerWith("")
-	return err
-}
-
 // Asked is how many runs have been asked for, for a test.
 func (c *Checker) Asked() life.Ticket { return c.c.Asked() }
 
@@ -113,25 +128,49 @@ func (c *Checker) logf(f string, a ...any) {
 }
 
 func (c *Checker) work(ctx context.Context, asks []string) (struct{}, error) {
-	all := len(asks) == 0 || slices.Contains(asks, "")
+	// Nobody asked: the interval's run, over every running workspace.
+	periodic := len(asks) == 0
 	ws, err := c.Workspaces.List(ctx)
 	if err != nil {
 		return struct{}{}, err
 	}
+	n := c.Parallel
+	if n <= 0 {
+		n = DefaultParallel
+	}
+	slots := make(chan struct{}, n)
+	var wg sync.WaitGroup
 	for _, w := range ws {
 		if ctx.Err() != nil {
 			break
 		}
-		if w.State != workspace.Running || (!all && !slices.Contains(asks, w.ID)) {
+		if w.State != workspace.Running || (!periodic && !slices.Contains(asks, w.ID)) {
 			continue
 		}
-		c.checkOne(ctx, w.ID)
+		slots <- struct{}{}
+		wg.Add(1)
+		go func(id string) {
+			defer func() { <-slots; wg.Done() }()
+			c.checkOne(ctx, id, periodic)
+		}(w.ID)
 	}
+	// The run ends with its checks: a ticket is answered only once the
+	// checks it asked for are recorded.
+	wg.Wait()
 	return struct{}{}, nil
 }
 
 // checkOne runs one workspace's check and records it.
-func (c *Checker) checkOne(ctx context.Context, id string) {
+func (c *Checker) checkOne(ctx context.Context, id string, periodic bool) {
+	if c.Paused != nil {
+		paused, err := c.Paused(ctx, id)
+		if err != nil {
+			c.logf("drydock: workspace %s: whether its container is paused: %v", id, err)
+		}
+		if paused {
+			return // keeps its last state; no exec reaches a paused container
+		}
+	}
 	d := c.Timeout
 	if d <= 0 {
 		d = DefaultTimeout
@@ -167,7 +206,7 @@ func (c *Checker) checkOne(ctx context.Context, id string) {
 			return
 		}
 	}
-	if err := c.Workspaces.SetClaudeSignIn(ctx, id, state, c.Clock.Now()); err != nil && !errors.Is(err, workspace.ErrNotFound) {
+	if err := c.Workspaces.SetClaudeSignIn(ctx, id, state, c.Clock.Now(), periodic); err != nil && !errors.Is(err, workspace.ErrNotFound) {
 		c.logf("drydock: workspace %s: recording its sign-in: %v", id, err)
 	}
 }

@@ -703,7 +703,7 @@ func TestSetClaudeSignIn(t *testing.T) {
 	w := f.create(t, 1)
 	other := f.create(t, 2)
 	at := time.Date(2026, 12, 15, 9, 30, 0, 0, time.FixedZone("x", 3600))
-	if err := f.store.SetClaudeSignIn(ctx, w.ID, "signed_in", at); err != nil {
+	if err := f.store.SetClaudeSignIn(ctx, w.ID, "signed_in", at, false); err != nil {
 		t.Fatal(err)
 	}
 	v, err := f.store.View(ctx, w.ID)
@@ -723,20 +723,44 @@ func TestSetClaudeSignIn(t *testing.T) {
 		t.Errorf("last event %s %s", last.Kind, last.Data)
 	}
 	n := len(all)
-	if err := f.store.SetClaudeSignIn(ctx, w.ID, "maybe", at); err == nil {
+	if err := f.store.SetClaudeSignIn(ctx, w.ID, "maybe", at, false); err == nil {
 		t.Error("a state that is not one was recorded")
 	}
-	if err := f.store.SetClaudeSignIn(ctx, "01JABCDEFGHJKMNPQRSTVWXYZ0", "signed_out", at); !errors.Is(err, ErrNotFound) {
+	if err := f.store.SetClaudeSignIn(ctx, "01JABCDEFGHJKMNPQRSTVWXYZ0", "signed_out", at, false); !errors.Is(err, ErrNotFound) {
 		t.Errorf("no such workspace: %v", err)
 	}
 	if all, _ := f.events.Since(ctx, 0); len(all) != n {
 		t.Errorf("a refused write wrote %d events", len(all)-n)
 	}
-	if err := f.store.SetClaudeSignIn(ctx, w.ID, "unknown", at.Add(time.Hour)); err != nil {
+	if err := f.store.SetClaudeSignIn(ctx, w.ID, "unknown", at.Add(time.Hour), true); err != nil {
 		t.Fatal(err)
 	}
 	if v, _ := f.store.View(ctx, w.ID); v.Claude.SignIn != "unknown" {
 		t.Errorf("the second check read back as %+v", v.Claude)
+	}
+	// The second check was periodic: its event carries the source, and the
+	// activity feed leaves it out while every-kind reads keep it. The control
+	// is the first check, asked for, which the feed lists.
+	feed, _ := f.events.Feed(ctx, w.ID, 50)
+	all2, _ := f.events.ForWorkspace(ctx, w.ID, 50)
+	claudeIn := func(es []events.Event) (asked, periodic int) {
+		for _, e := range es {
+			if e.Kind != events.KindWorkspaceClaude {
+				continue
+			}
+			if strings.Contains(string(e.Data), `"source":"periodic"`) {
+				periodic++
+			} else {
+				asked++
+			}
+		}
+		return
+	}
+	if a, p := claudeIn(feed); a != 1 || p != 0 {
+		t.Errorf("the feed lists %d asked and %d periodic checks; want 1 and 0", a, p)
+	}
+	if a, p := claudeIn(all2); a != 1 || p != 1 {
+		t.Errorf("every-kind read: %d asked and %d periodic; want 1 and 1", a, p)
 	}
 }
 

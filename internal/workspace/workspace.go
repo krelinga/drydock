@@ -247,7 +247,10 @@ var ClaudeSignInStates = []string{"signed_in", "signed_out", "no_organization", 
 // and the card kept live from the stream agree. Every check is written, the
 // state unchanged or not: the time moves, and a check someone asked for is
 // settled by its event.
-func (s *Store) SetClaudeSignIn(ctx context.Context, id, state string, at time.Time) error {
+//
+// periodic marks a check nobody asked for: its event carries
+// events.SourcePeriodic, which the activity feed leaves out.
+func (s *Store) SetClaudeSignIn(ctx context.Context, id, state string, at time.Time, periodic bool) error {
 	if !slices.Contains(ClaudeSignInStates, state) {
 		return fmt.Errorf("workspace: %q is not a sign-in state", state)
 	}
@@ -265,8 +268,11 @@ func (s *Store) SetClaudeSignIn(ctx context.Context, id, state string, at time.T
 		if state != "signed_in" {
 			level = events.Warn
 		}
-		e, err := events.NewEvent(id, level, events.KindWorkspaceClaude, signInMessage(state),
-			map[string]any{"claude": ClaudeView{SignIn: state, SignInCheckedAt: at}})
+		data := map[string]any{"claude": ClaudeView{SignIn: state, SignInCheckedAt: at}}
+		if periodic {
+			data["source"] = events.SourcePeriodic
+		}
+		e, err := events.NewEvent(id, level, events.KindWorkspaceClaude, signInMessage(state), data)
 		if err != nil {
 			return nil, err
 		}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -134,8 +135,9 @@ const signedIn = `{"loggedIn":true,"orgId":"o"}`
 
 // TestCheckRecordsEachRunningWorkspace: Check runs `claude auth status
 // --json` in one workspace's container and records the classifier's verdict
-// with the check's time; CheckAll checks every running workspace and no other
-// (a stopped one keeps its last state, dated — the control for "every");
+// with the check's time; the interval's run checks every running workspace
+// and no other (a stopped one keeps its last state, dated — the control for
+// "every");
 // output the classifier refuses, and an exec that fails, record unknown.
 func TestCheckRecordsEachRunningWorkspace(t *testing.T) {
 	f := newFixture(t)
@@ -146,7 +148,7 @@ func TestCheckRecordsEachRunningWorkspace(t *testing.T) {
 	stopped := f.workspace(t, 5, workspace.Running)
 	x := &fakeExec{answers: map[string]string{a: signedIn, b: `{"loggedIn":false}`, c: "not json", stopped: signedIn},
 		errs: map[string]error{d: errors.New("no container")}}
-	ch := &Checker{Workspaces: f.ws, Clock: f.clock, Exec: x.exec}
+	ch := &Checker{Workspaces: f.ws, Clock: f.clock, Exec: x.exec, Interval: 6 * time.Hour}
 	start(t, ch)
 
 	if err := ch.Check(a); err != nil {
@@ -166,9 +168,8 @@ func TestCheckRecordsEachRunningWorkspace(t *testing.T) {
 	ch.Check(stopped)
 	waitFor(t, "stopped's check", func() bool { return f.signin(t, stopped) != nil })
 	f.db.ExecContext(context.Background(), `UPDATE workspace SET state = 'stopped' WHERE id = ?`, stopped)
-	f.clock.Advance(time.Hour)
-
-	ch.CheckAll()
+	waitFor(t, "the interval to be armed", func() bool { return f.clock.WaitingFor(6*time.Hour) > 0 })
+	f.clock.Advance(6 * time.Hour)
 	waitFor(t, "every running workspace's check", func() bool {
 		return f.signin(t, b) != nil && f.signin(t, c) != nil && f.signin(t, d) != nil
 	})
@@ -181,7 +182,7 @@ func TestCheckRecordsEachRunningWorkspace(t *testing.T) {
 		t.Errorf("a stopped workspace was checked again: %+v", s)
 	}
 	if n := slices.Index(x.called(), stopped); slices.Contains(x.called()[n+1:], stopped) {
-		t.Errorf("CheckAll ran in a stopped workspace: %v", x.called())
+		t.Errorf("the interval's run ran in a stopped workspace: %v", x.called())
 	}
 }
 
@@ -207,7 +208,7 @@ func TestACheckIsBoundedAndSaysNothingOfAStoppedWorkspace(t *testing.T) {
 		t.Errorf("hung: %+v", s)
 	}
 
-	if err := f.ws.SetClaudeSignIn(context.Background(), going, "signed_in", f.clock.Now()); err != nil {
+	if err := f.ws.SetClaudeSignIn(context.Background(), going, "signed_in", f.clock.Now(), false); err != nil {
 		t.Fatal(err)
 	}
 	x.mu.Lock()
@@ -234,18 +235,52 @@ func TestACheckIsBoundedAndSaysNothingOfAStoppedWorkspace(t *testing.T) {
 }
 
 // TestUnaskedChecksRunEveryInterval: with nobody asking, every running
-// workspace is checked again after Interval on the injected clock.
+// workspace is checked after Interval on the injected clock, its event marked
+// events.SourcePeriodic (the activity feed's to leave out; an asked check,
+// above, carries none). One run checks several at once, so a wedged container
+// holds its own slot and not the others': the prompt workspace is recorded
+// while the hung one's exec still waits. A paused container is not exec'd
+// into and keeps its last state (the control: the same workspace unpaused,
+// next interval, is checked).
 func TestUnaskedChecksRunEveryInterval(t *testing.T) {
 	f := newFixture(t)
+	// hung first: a serial run would reach it before a, and wait.
+	hung := f.workspace(t, 2, workspace.Running)
 	a := f.workspace(t, 1, workspace.Running)
-	x := &fakeExec{answers: map[string]string{a: signedIn}}
-	ch := &Checker{Workspaces: f.ws, Clock: f.clock, Exec: x.exec, Interval: 6 * time.Hour}
+	paused := f.workspace(t, 3, workspace.Running)
+	x := &fakeExec{answers: map[string]string{a: signedIn, paused: signedIn}, block: map[string]bool{hung: true}}
+	var mu sync.Mutex
+	isPaused := map[string]bool{paused: true}
+	ch := &Checker{Workspaces: f.ws, Clock: f.clock, Exec: x.exec, Interval: 6 * time.Hour, Timeout: time.Hour,
+		Paused: func(_ context.Context, id string) (bool, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return isPaused[id], nil
+		}}
 	start(t, ch)
-	ch.CheckAll()
-	waitFor(t, "the first check", func() bool { return len(x.called()) == 1 })
 	waitFor(t, "the interval to be armed", func() bool { return f.clock.WaitingFor(6*time.Hour) > 0 })
 	f.clock.Advance(6 * time.Hour)
-	waitFor(t, "the unasked check", func() bool { return len(x.called()) == 2 })
+	waitFor(t, "the prompt workspace's check, beside the hung one", func() bool { return f.signin(t, a) != nil })
+	if slices.Contains(x.called(), paused) || f.signin(t, paused) != nil {
+		t.Errorf("a paused container was exec'd into: %v, %+v", x.called(), f.signin(t, paused))
+	}
+	evs, _ := f.log.ForWorkspace(context.Background(), a, 10)
+	if len(evs) == 0 || evs[0].Kind != events.KindWorkspaceClaude || !strings.Contains(string(evs[0].Data), `"source":"periodic"`) {
+		t.Errorf("the periodic check's event: %+v", evs)
+	}
+	// Release the hung one; then, unpaused, the next interval checks it.
+	waitFor(t, "the hung exec's bound", func() bool { return f.clock.WaitingFor(time.Hour) > 0 })
+	f.clock.Advance(time.Hour)
+	waitFor(t, "the hung check's verdict", func() bool { return f.signin(t, hung) != nil })
+	mu.Lock()
+	isPaused[paused] = false
+	mu.Unlock()
+	x.mu.Lock()
+	x.block[hung] = false
+	x.mu.Unlock()
+	waitFor(t, "the next interval to be armed", func() bool { return f.clock.WaitingFor(6*time.Hour) > 0 })
+	f.clock.Advance(6 * time.Hour)
+	waitFor(t, "control: the unpaused workspace's check", func() bool { return f.signin(t, paused) != nil })
 }
 
 func TestMain(m *testing.M) { os.Exit(m.Run()) }

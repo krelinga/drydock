@@ -292,6 +292,12 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 		// is never handed a workspace.
 		s.SignIns = &wsclaude.Checker{Workspaces: s.Workspaces, Clock: env.Clock,
 			Interval: cfg.IdentityInterval, Exec: s.workspaceExec,
+			// Docker does not exec into a paused container: skip it, and it
+			// keeps its last state.
+			Paused: func(ctx context.Context, id string) (bool, error) {
+				ids, err := s.Provisioner.Containers.Paused(ctx, id)
+				return len(ids) > 0, err
+			},
 			Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
 		s.Provisioner.StartSupervisor = func(ctx context.Context, w workspace.Workspace) error {
 			return s.SignIns.Check(w.ID)
@@ -859,6 +865,19 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err := s.Supervisor.RunIn(supervisorWork); err != nil {
 		fmt.Fprintf(os.Stderr, "drydock: supervisor: %v\n", err)
 	}
+	// The identity watch's group; in the per-workspace mode, the sign-in
+	// checks' — started before the boot goroutine below, whose resume of
+	// every running workspace, after reconciliation has corrected the rows,
+	// is what asks for each one's first check: nothing checks a row
+	// reconciliation is about to mark stopped, and no ask finds the worker
+	// not yet started.
+	identityWork := work.Child("identity")
+	s.identityWork.Store(identityWork)
+	if s.SignIns != nil {
+		if err := s.SignIns.Start(identityWork); err != nil {
+			fmt.Fprintf(os.Stderr, "drydock: sign-in checks: %v\n", err)
+		}
+	}
 	// Reconcile once at boot, beside serving rather than before it: a slow
 	// daemon must not keep the sign-in page down. A failure changes nothing
 	// (reconcile refuses to act on a list it could not read), is written to
@@ -923,19 +942,12 @@ func (s *Server) Serve(ctx context.Context) error {
 	// The expiry watch (§7.3): a check at once and every six hours, and
 	// whatever POST /api/auth/claude/check and a sign-in's end ask for:
 	// one worker, in work.
-	identityWork := work.Child("identity")
-	s.identityWork.Store(identityWork)
-	if s.SignIns != nil {
-		// The per-workspace mode has no shared login to watch: each
-		// workspace's sign-in is checked in its own container, at once for
-		// every running one and every six hours.
-		if err := s.SignIns.Start(identityWork); err != nil {
-			fmt.Fprintf(os.Stderr, "drydock: sign-in checks: %v\n", err)
-		} else if err := s.SignIns.CheckAll(); err != nil {
-			fmt.Fprintf(os.Stderr, "drydock: sign-in checks: %v\n", err)
+	// The per-workspace mode has no shared login to watch; its sign-in
+	// checks started above, before boot could ask for one.
+	if s.SignIns == nil {
+		if err := s.Identity.Start(identityWork); err != nil {
+			fmt.Fprintf(os.Stderr, "drydock: identity: %v\n", err)
 		}
-	} else if err := s.Identity.Start(identityWork); err != nil {
-		fmt.Fprintf(os.Stderr, "drydock: identity: %v\n", err)
 	}
 	// The web terminal: each relay and its helpers in work, so shutdown
 	// ends every one (kill, remove, terminal.ended) before the database

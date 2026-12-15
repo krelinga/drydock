@@ -440,7 +440,7 @@ func (l *Log) Since(ctx context.Context, id int64) ([]Event, error) {
 // ForWorkspace returns a workspace's most recent events, newest first, every
 // kind.
 func (l *Log) ForWorkspace(ctx context.Context, workspaceID string, limit int) ([]Event, error) {
-	return l.forWorkspace(ctx, workspaceID, limit, "")
+	return l.forWorkspace(ctx, workspaceID, limit)
 }
 
 // SourceDiscovery is the `data.source` of every event port discovery writes
@@ -448,26 +448,37 @@ func (l *Log) ForWorkspace(ctx context.Context, workspaceID string, limit int) (
 // rescans it answers, the state it reports.
 const SourceDiscovery = "discovery"
 
+// SourcePeriodic is the `data.source` of the per-workspace mode's sign-in
+// checks nobody asked for (internal/wsclaude, every six hours): ambient, as
+// discovery is, so four a day per workspace never push its lifecycle out of
+// the activity list. A check someone asked for — a start, a sign-in's end,
+// *Check now* — carries none and is listed.
+const SourcePeriodic = "periodic"
+
+// feedExcludes are the sources Feed leaves out.
+var feedExcludes = []string{SourceDiscovery, SourcePeriodic}
+
 // Feed returns a workspace's most recent events, newest first, for the
-// detail view's activity list — without port discovery's (PF §13 step 6).
+// detail view's activity list — without port discovery's (PF §13 step 6), or
+// the periodic sign-in checks' (SourcePeriodic).
 // Discovery is ambient by design (PF §8.2): what it finds is the ports
 // panel's, and a test suite opening and closing ports would otherwise push
 // the workspace's lifecycle history out of the list's 50. The stream still
 // carries them, and the reducer leaves them out of the feed alike.
 func (l *Log) Feed(ctx context.Context, workspaceID string, limit int) ([]Event, error) {
-	return l.forWorkspace(ctx, workspaceID, limit, SourceDiscovery)
+	return l.forWorkspace(ctx, workspaceID, limit, feedExcludes...)
 }
 
-func (l *Log) forWorkspace(ctx context.Context, workspaceID string, limit int, exceptSource string) ([]Event, error) {
+func (l *Log) forWorkspace(ctx context.Context, workspaceID string, limit int, exceptSources ...string) ([]Event, error) {
 	q := `SELECT id, coalesce(workspace_id,''), coalesce(level,''), coalesce(kind,''),
 		        coalesce(message,''), data, at
 		 FROM event WHERE workspace_id = ?`
 	args := []any{workspaceID}
-	if exceptSource != "" {
+	for _, src := range exceptSources {
 		// data is a JSON object written by NewEvent; one that is not
 		// valid JSON is kept rather than failing the whole query.
 		q += ` AND (data IS NULL OR NOT json_valid(data) OR coalesce(json_extract(data, '$.source'), '') <> ?)`
-		args = append(args, exceptSource)
+		args = append(args, src)
 	}
 	rows, err := l.DB.QueryContext(ctx, q+` ORDER BY id DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {

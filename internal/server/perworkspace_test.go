@@ -106,6 +106,19 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 	srv.Provisioner.Cloner.BaseURL = f.URL
 	run, calls := perWorkspaceFakes(t, f.URL+"/krelinga/alpha.git")
 	srv.Provisioner.Containers.Run = run
+	// A row a crash left running whose container is gone: boot
+	// reconciliation marks it stopped, and no sign-in check may run in it
+	// first, or write it unknown.
+	const gone = "01JG0NEAAAAAAAAAAAAAAAAAAA"
+	for _, q := range []string{
+		`INSERT INTO repository (id, installation_id, full_name, default_branch) VALUES (9, 77, 'krelinga/gone', 'main')`,
+		`INSERT INTO workspace (id, repository_id, host_path, branch, state) VALUES ('` + gone + `', 9, '` +
+			filepath.Join(cfg.WorkspaceRoot, gone, "gone") + `', 'main', 'running')`,
+	} {
+		if _, err := srv.DB.ExecContext(context.Background(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ctx) }()
@@ -181,6 +194,14 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 		t.Fatalf("check now: %+v", got)
 	}
 	waitUntil("the second check", func() bool { return strings.Count(callsNow(), "claude auth status --json") > checks })
+	// The boot row: stopped by reconciliation, and never checked — the
+	// control is the workspace above, checked twice by the same worker.
+	var goneState string
+	var goneSignIn *string
+	srv.DB.QueryRowContext(context.Background(), `SELECT state, claude_signin FROM workspace WHERE id = ?`, gone).Scan(&goneState, &goneSignIn)
+	if goneState != "stopped" || goneSignIn != nil || strings.Contains(callsNow(), "workspace="+gone) {
+		t.Errorf("the row reconciliation stopped: %s, sign-in %v; calls:\n%s", goneState, goneSignIn, callsNow())
+	}
 
 	opened := do("POST", "/api/terminals", `{"kind":"signin","workspace_id":"`+id.ID+`","cols":80,"rows":24}`)
 	var term struct {
