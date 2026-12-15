@@ -49,7 +49,7 @@ A **per-instance mode** (one switch) in which:
 ## Decided by the owner
 
 Decisions 1–10 were made on 2026-12-14; 11–15, on what Spike 11's owner run left open, on
-2026-12-15. A later decision that changes an earlier one says so in both rows.
+2026-12-15; 16–18, on 2026-12-15 too, on the three gaps Spike 11b's offline run left. A later decision that changes an earlier one says so in both rows.
 
 | # | Question | Decision | Reason |
 |---|---|---|---|
@@ -69,7 +69,7 @@ Decisions 1–10 were made on 2026-12-14; 11–15, on what Spike 11's owner run 
 | 14 | A broker outage (`69`) | **The wrapper stays open**, showing its message in the pane, as on a park. *View session* then shows why | Settled. A wrapper that exits takes its tmux session, and the message, with it (Spike 11, 8.4 and 8.6) |
 | 15 | One workspace's credential reaching another's app session (2.5–2.9) | **Accepted**, under *workspaces are one trust domain* | Settled. Inherent to one account; the shared volume allowed at least as much (*Security*) |
 | 16 | Gap 1 (Spike 11b): no version lock through the links | **Accepted** (2026-12-15). A session started through the links holds no version lock, so the installer's cleanup (eviction by install order) may remove the version a running session uses. Linux keeps the running file, and the next start uses a remaining version. **Rejected:** `XDG_*` naming the volume | It would restore the locks, but every command the session runs inherits it, so other tools would write into the claude volume |
-| 17 | Gap 2 (Spike 11b): the shim's version rule after a rebuild | **Accepted, the installer's default** (2026-12-15). After a rebuild the shim runs the highest version in `versions/`, because the installer's launcher link, which lives in the container, is gone. That differs from the installer's current version only after a downgrade (a deliberate `claude install <older>`, or a pulled release), and only until the updater re-points the launcher (seen 13 s after a start): at worst one session runs the higher version until its next restart. **Workaround, to pin an older version:** delete the higher `versions/<v>` directories on that workspace's volume. **Not built:** a separate "current version" record | Less complexity and hidden state; such a record could break silently if the installer changes |
+| 17 | Gap 2 (Spike 11b): the shim's version rule after a rebuild | **Accepted, the installer's default** (2026-12-15). After a rebuild the shim runs the highest version in `versions/`, because the installer's launcher link, which lives in the container, is gone. That differs from the installer's current version only after a downgrade (a deliberate `claude install <older>`). **Not built:** a separate "current version" record. With auto-update on, pinning an older version is not something this mode offers. Whether deleting the higher `versions/<v>` directories on the workspace's volume holds against the updater is unmeasured, and it likely does not, since the updater reinstalls the latest release | Less complexity and hidden state; such a record could break silently if the installer changes |
 | 18 | Gap 3 (Spike 11b): an interactive one-off in the folder | **Accepted and documented** (2026-12-15). An interactive `claude` run in the workspace folder becomes what the next `--continue` opens. `claude -p` and sub-agent transcripts do not (C4.1, C4.7, C4.5) | It is the operator's own conversation in that folder |
 
 **Chosen by this design, not the owner.** Each follows from a decision above, but the owner did not
@@ -333,10 +333,11 @@ design's choice (*Chosen by this design*):
   `harness-11b-stage2-checks`'s C1 rows re-check them: once the
   mode is built, the §11.1 bump ritual gains them while the shared mode lives, and after stage 3
   they run on each bump of the Feature's fallback version, which is what remains of the ritual.
-- **Measured offline; owed signed in.** Checks 1–2 of stage 2's first PR
+- **Measured offline, then signed in.** Checks 1–2 of stage 2's first PR
   ([below](#what-the-offline-run-found)): the layout and the shim, a session started from the
   updated binary, and an update that replaces the binary the shim runs while a session runs, all
-  measured signed out; Remote Control and the app on the updated binary are the owner's rows.
+  measured signed out; Remote Control and the app on the updated binary, signed in, were then
+  measured by the owner's run (C2.4–C2.6, 2026-12-15).
   After the owner switches the mode: whether the version actually moves over days (7.9, check P1).
 
 ### What this does to #217
@@ -521,6 +522,9 @@ has a shell in every workspace through the app.
 | Dropping auto-update for the bump ritual, in this mode | Decision 11: updates are the mode's reason |
 | Resuming by the stored uuid | Decision 12: it revives the conversation from before a `/clear` |
 | Delete with no logout, or the operator revoking each login by hand | Decision 13 |
+| `XDG_*` naming the volume, to restore the version locks | Decision 16: every command the session runs inherits it, so other tools would write into the claude volume |
+| A separate "current version" record on the volume, for the shim to prefer after a rebuild | Decision 17: more complexity and hidden state, and it could break silently if the installer changes |
+| Mounting the volume's `share/` and `state/` at the remote user's paths with Docker's volume subpaths, instead of links | Decision 16: unmeasured, and Drydock must know the remote user's `$HOME` at `up` |
 | Logging out on delete only when the container is running, and skipping a stopped workspace | Cheaper (no new helper kind, no `claudeimage` kept), but a stopped workspace is likely a common case for a delete: work pushed, the workspace stopped, deleted later. The skip would leave exactly the listed login decision 13 removes, silently. Chosen by this design. (Its "if L1 shows a logout removes nothing listed, neither is built" is **superseded**: L1 was inconclusive, and the owner decided on 2026-12-15 to build the logout on delete, for both a running and a stopped workspace.) |
 
 ## Spike 11: what is still owed
@@ -575,7 +579,7 @@ The pid-namespace question is **moot**: each config belongs to one container, as
 
 ### Stage 2's first PR: what it must check
 
-The owner decided the three gaps the run left (decisions 11–13). Each decision rests on something
+The owner decided the three gaps Spike 11's run left (decisions 11–13; not Spike 11b's three gaps, decisions 16–18). Each decision rests on something
 no run has measured. Stage 2's first PR checks what can be checked before the mode is relied on, in
 Spike 11b's harness, [`harness-11b-stage2-checks/`](../spikes/harness-11b-stage2-checks/) (a
 sibling of `harness-11-per-workspace`, sharing its record, label and name guard; owner rows where a

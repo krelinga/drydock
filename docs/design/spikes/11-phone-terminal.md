@@ -38,7 +38,7 @@ the server-side renderer.**
 - **Stage 2's pre-build checks** (the per-workspace design's checks 1–4, L1 and L1h) are
   [their own part](#stage-2s-pre-build-checks), with their own harness,
   [`harness-11b-stage2-checks/`](harness-11b-stage2-checks/): the offline rows measured on
-  2026-12-15, the owner's `l1` rows measured on 2026-12-15 (L1 inconclusive, L1h passed), the rest owed.
+  2026-12-15, the owner's `l1` rows measured on 2026-12-15 (L1 inconclusive, L1h passed), and the owner's `owner` run on 2026-12-15 (only S1 and S6 owed).
 
 ---
 
