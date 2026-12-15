@@ -478,10 +478,11 @@ Design §14 orders the phases so the riskiest unknown resolves first.
    the view in landscape; a live `claude` conversation at phone width owed, the harness's live mode
    having shown signed out even after a sign-in; cause undiagnosed). Its items 2–10, the
    per-workspace mode's preconditions, have a harness of their own (`harness-11-per-workspace/`:
-   real containers, a config volume each, a stand-in wrapper and broker), all measured, the
-   owner's run included: logins coexist, refresh and resume hold, and one login can take over
-   another workspace's app session (one trust domain); three gaps left to the owner (delete leaves
-   logins listed, `/clear` against the stored uuid, an auto-update `PATH` never reaches).
+   real containers, a config volume each, a stand-in wrapper and broker): every scripted row is
+   measured, the owner's run included (S1/S6, 7.9 and 9.6 are not). Logins coexist, refresh and
+   resume hold, and one login can take over another workspace's app session (one trust domain).
+   Three gaps are left to the owner: what delete leaves listed at claude.ai, `/clear` against the
+   stored uuid, and an update `PATH` never reaches.
 1. **Front door** — done, and deployed for real.
 2. **Walking skeleton** — done, reboot drill included.
 3. **Credentials** — done.

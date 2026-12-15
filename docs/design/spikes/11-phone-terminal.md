@@ -30,8 +30,9 @@ the server-side renderer.**
   a page. Its README names the command for each result.
 - **Items 2–10** of the [per-workspace design](../per-workspace-claude/per-workspace-claude-design.md)'s
   Spike 11 plan are [their own part](#items-210-the-per-workspace-checks) of this report, with
-  their own harness, [`harness-11-per-workspace/`](harness-11-per-workspace/). All measured, the
-  owner's rows on 2026-12-15; three findings are design gaps left to the owner
+  their own harness, [`harness-11-per-workspace/`](harness-11-per-workspace/). Every scripted row is
+  measured, the owner's on 2026-12-15; 7.9 is not scripted, 9.6 not measured, and item 4's stage-1
+  points (S1, S6) were not in the run. Three findings are design gaps left to the owner
   ([*What the owner's run found*](#what-the-owners-run-found)).
 
 ---
@@ -185,15 +186,19 @@ Run `20261215T005913Z`, Claude Code `2.1.289`. Three findings are design gaps wh
   succeeded, and A answered. Both are logins of the same organization. Decision 1 (a sign-in per
   workspace) costs no workspace its login.
 - **Cross-workspace reach** (2.5–2.9). A's credential lists B's app session (`--teleport`'s
-  picker) and fetches it. Resuming B's transcript in A with `--remote-control` **takes over B's
+  picker) and opens it by id, though that probe's log read *Fetched 0 events*, so 2.6 alone does
+  not show B's content read. Resuming B's transcript in A with `--remote-control` **takes over B's
   app session**: B's pane says *Remote Control disconnected — another connection took over this
-  session … (code 4090)*, and the app shows the turn A sent, answered. This is inherent to one
+  session … (code 4090)*, and the app shows the turn A sent, answered (2.7, 2.9, which carry the
+  conclusion). This is inherent to one
   account, and under the shared volume the reach was at least this. It is within the *one trust
   domain* property (CLAUDE.md, design §13): per-workspace configs do not narrow it, and the
   per-workspace design's *Security* no longer calls it unmeasured.
-- **Logins accumulate** (2.10–2.11). claude.ai listed 17 logins before the volumes were removed and
-  still 17 after, with no logout. So decision 2 (delete removes the volume, no logout) leaves one
-  listed login per deleted workspace. Whether to revisit it: **proposed; owner to decide**.
+- **Removing a volume removes nothing listed** (2.10–2.11). claude.ai listed 17 logins before the
+  volumes were removed and still 17 after, with no logout. There was no count before the two
+  sign-ins, so whether the run's two logins were among the 17 is not established; what is measured
+  is that removal without a logout changed nothing listed. Whether decision 2 (delete removes the
+  volume, no logout) should change: **proposed; owner to decide**.
 - **The refresh works** (3.1–3.8). With the access-token expiry shortened to 10 min, both configs
   refreshed during the soak, both sessions ran throughout with no exit, and app turns were answered
   at its start and its end. Two configs on one account run Remote Control side by side.
@@ -290,9 +295,9 @@ that B's sign-in revoked; the `--teleport` probes each carry a control on A's ow
 | 2.3 | A refreshes and answers after B signs in (expiresAt forced past, then claude -p) | **yes**: with `expiresAt` set a minute back, A refreshed (`expiresAt` into the future) and answered. B's sign-in left A's refresh token working (run `20261215T005913Z`) | owner |
 | 2.4 | A's and B's orgId | the same organization (values not recorded) (run `20261215T005913Z`) | owner |
 | 2.5 | A's credential lists B's session (claude --teleport picker in A; control: A's own listed) | **yes**: B's session is in A's list, beside A's own (the control) (run `20261215T005913Z`) | owner |
-| 2.6 | A's credential reads B's session (claude --teleport <B's id> in A; control: A's own id) | **yes**, with the control passing: A fetched B's session. Its debug log read *Fetched 0 events*, and the screen *This terminal now has its own copy of the session: new work here stays local and will not appear in the Claude app* (run `20261215T005913Z`) | owner |
+| 2.6 | A's credential reads B's session (claude --teleport <B's id> in A; control: A's own id) | **yes**, with the control passing: A **opened** B's session by id (its own-copy notice), though its debug log read *Fetched 0 events*, so this row alone does not show B's content read (2.7 and 2.9 show the stronger reach). The screen *This terminal now has its own copy of the session: new work here stays local and will not appear in the Claude app* (run `20261215T005913Z`) | owner |
 | 2.7 | A's credential takes B's app session (B's transcript resumed in A with --remote-control) | **yes**: A's process holds B's app session (its registry row names B's bridge session); A's debug log: *Reattaching to persisted bridge session* (run `20261215T005913Z`) | owner |
-| 2.8 | B's session after that take-over | B's pane: *Remote Control disconnected — another connection took over this session (usually another device or Claude Code session) — this device is standing down (code 4090)*. B's `claude` alive, its registry row naming no bridge session. After A's process ended: B's `claude` still alive and still naming none, its pane at the prompt with nothing new (run `20261215T005913Z`) | owner |
+| 2.8 | B's session after that take-over | B's pane: *Remote Control disconnected — another connection took over this session (usually another device or Claude Code session) — this device is standing down (code 4090)*. B's `claude` alive, its registry row's bridge field read blank. After A's process ended: B's `claude` still alive, the bridge field still blank, its pane's last lines the prompt's footer (that B did not take the session back is an inference from that) (run `20261215T005913Z`) | owner |
 | 2.9 | the app shows the turn A sent in B's session | yes: B's session in the app shows the turn A sent (`CROSS11`), answered (run `20261215T005913Z`) | owner |
 | 2.10 | Claude Code logins claude.ai lists, before the volumes are removed | 17 logins (run `20261215T005913Z`) | owner |
 | 2.11 | the same, after the volumes are removed with no logout | still 17, with no logout (run `20261215T005913Z`) | owner |
@@ -335,7 +340,7 @@ throwaway configs.
 | 4.9 | Sign in (A): the folder trust shown | yes, for the workspace folder, in the same pass (run `20261215T005913Z`) | owner |
 | 4.10 | Sign in (A): anything else before /exit | only a notice that Claude can make mistakes, to accept. **No Remote Control dialog** (run `20261215T005913Z`) | owner |
 | 4.11 | after /exit: auth status (A, B) | A and B: `loggedIn=true`, `authMethod=claude.ai`, `orgId` present (run `20261215T005913Z`) | owner |
-| 4.12 | after /exit: what the pass left in .claude.json (A) | `hasCompletedOnboarding: true`, the folder's `hasTrustDialogAccepted: true`, `oauthAccount` present, no `theme` key, and **`remoteDialogSeen` false** (absent or false) (run `20261215T005913Z`) | owner |
+| 4.12 | after /exit: what the pass left in .claude.json (A) | `hasCompletedOnboarding: true`, the folder's `hasTrustDialogAccepted: true`, `oauthAccount` present, no `theme` key (the picker was shown and answered, 4.7; where its choice went is not measured, and `hasCompletedOnboarding` is what matters), and **`remoteDialogSeen` false** (absent or false) (run `20261215T005913Z`) | owner |
 | 4.13 | Sign in (B): the same pass as A's | yes: theme, login and trust, in that order (run `20261215T005913Z`) | owner |
 | 4.14 | --remote-control starts without hanging (A, B) | **yes**: A up in 5 s, B in 6 s, with `remoteDialogSeen` false (4.12) (run `20261215T005913Z`) | owner |
 

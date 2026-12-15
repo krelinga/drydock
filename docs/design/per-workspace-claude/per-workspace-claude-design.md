@@ -169,8 +169,10 @@ container), the `login`, `refusals`, `hangs` and `discovery` corpus, and the bum
 
 - **No hash pin.** The bytes come from Anthropic's updater.
 - **An update can land during a live session.** Accepted, since Anthropic's updater must already
-  handle several sessions on one config. Measured harmless: a session carried on through an update
-  in the same process, answering (Spike 11, 7.6).
+  handle several sessions on one config. An update *beside* a live session left it running and
+  answering in the same process (Spike 11, 7.6); that update never touched the binary the session
+  ran. One that replaces the binary on the session's `PATH`, which making updates take effect
+  would create, is unmeasured.
 - **An update can silently fail to happen.** The Feature may install `claude` root-owned, which the
   updater, running as the remote user, may not be able to replace. A rebuild may also revert to the
   Feature's build-time version. Either way the reason for this mode would fail without a sign, so the
@@ -225,7 +227,7 @@ hooks, MCP servers, plugins or skills are another's inputs. What still links wor
 
 - **The Anthropic account.** Every credential is a login of the same account. The app types turns into
   the account's Remote Control sessions, and **one workspace's credential can too** (Spike 11,
-  2.5–2.9): A's credential lists and fetches B's app session, and B's transcript resumed in A with
+  2.5–2.9): A's credential lists B's app session and opens it by id, and B's transcript resumed in A with
   `--remote-control` takes over B's app session (B's pane: *another connection took over this
   session … (code 4090)*), whose turns A then sends. An agent holding A's credential can prompt B's
   agent, gated only by B's permission mode. This is inherent to one account, and the shared volume
@@ -332,9 +334,9 @@ owner's rows on 2026-12-15 (run `20261215T005913Z`, Claude Code `2.1.289`). The
 1. **The phone terminal: done.** The owner is satisfied ([report](../spikes/11-phone-terminal.md)):
    prefer the server renderer, and type in portrait. Owed: a live conversation at phone width (R6).
 2. **Several logins on one account: measured.** A new login did not revoke the others (a refresh
-   forced in A after B's sign-in succeeded). Removing a volume without a logout leaves the login
-   listed at claude.ai (open question 1). A's credential lists, fetches and **takes over** B's app
-   session (*Security*).
+   forced in A after B's sign-in succeeded). Removing the volumes without a logout changed nothing
+   listed at claude.ai (open question 1). A's credential lists and opens B's app session, and
+   **takes over** B's app session (*Security*).
 3. **Two configs, each running `--remote-control`, for an hour: measured.** Both refreshed inside
    the hour, ran throughout, and answered app turns at its start and end.
 4. ***Sign in*: measured.** Plain `claude` on an empty volume asks the theme, the login and the
@@ -372,9 +374,12 @@ The pid-namespace question is **moot**: each config belongs to one container, as
 
 The owner's run left three design gaps. Each has a proposal; **none is decided here**.
 
-1. **Logins accumulate.** claude.ai listed 17 Claude Code logins before the run's two volumes were
-   removed, and still 17 after, with no logout (Spike 11, 2.10–2.11). So decision 2 (delete removes
-   the volume, no logout) leaves one listed login per deleted workspace. *Proposed; owner to decide*
+1. **What delete leaves listed.** claude.ai listed 17 Claude Code logins before the run's two
+   volumes were removed, and still 17 after, with no logout (Spike 11, 2.10–2.11). There was no
+   count before the two sign-ins, so whether the run's logins were among the 17 is not established;
+   what is measured is that removing a volume without a logout removes nothing listed. If each login
+   is listed, decision 2 (delete removes the volume, no logout) leaves one listed login per deleted
+   workspace. *Proposed; owner to decide*
    whether to revisit decision 2 (a logout before the volume goes, or the operator revoking by
    hand).
 2. **`/clear`, an app-started conversation, and the stored uuid.** `/clear` in the pane gives the
@@ -409,7 +414,10 @@ The owner's run left three design gaps. Each has a proposal; **none is decided h
    `internal/login`, the classifiers but `auth status`, the corpus, `claudeimage`, the identity
    watch's helpers and the bump ritual, and rewrites §7–§8, §10.3, §11, §13 and CLAUDE.md's invariants.
 
-Spike 11's items 2–8 come before stage 2 ships, and **all are measured** (2026-12-15). Item 8 is the
+Spike 11's items 2–8 come before stage 2 ships, and **every scripted row of them is measured**
+(2026-12-15). Not measured: item 4's S1 and S6, which are stage 1's points and **do not gate stage
+2** (they are checked on stage 1's first real use); 7.9, a week of a real deployment, not
+scripted; and 9.6 (a delete removes the worktrees with the clone, by design). Item 8 is the
 replacement for the `CLAUDE_ENV_FILE` invariants, so it is a precondition: a broker outage must fail
 the start with `69`. **Confirmed** with Claude Code (Spike 11, 8.5–8.6): a Bash command in the
 session sees its secrets with `CLAUDE_ENV_FILE` unset, and an outage ends the start with `69` before

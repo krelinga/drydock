@@ -120,7 +120,7 @@ DRY RUN (owner): the plan. Nothing is touched; every prompt is shown.
    auto: then Restart session with that uuid: which flag the wrapper picks, and whether Remote Control comes up
 
 == 7.5  An update during a live session (A)
-   auto: Restart session in A (resume, stored uuid); snapshot where claude is (as offline's 7.1); then every 30 s for up to 10 min, whether the auto-updater changed anything while the session runs
+   auto: snapshot where claude is (as offline's 7.1), before the session starts, so an update its start brings is seen; Restart session in A (resume, stored uuid); then every 30 s for up to 10 min, whether the auto-updater changed anything while the session runs
    auto: if nothing changed: claude update in a separate exec, with the session still running
    auto: then: the session's claude still the same process and answering; End and Restart session (the version the wrapper records, the conversation); then a rebuild (the version)
    wait: the auto-updater, with the session running (10 min, a line every 2 min)
