@@ -290,7 +290,7 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 		// workspaces, ask for the workspace's sign-in check instead; a stop,
 		// rebuild or delete closes the workspace's terminals. The supervisor
 		// is never handed a workspace.
-		s.SignIns = &wsclaude.Checker{Workspaces: s.Workspaces, Clock: env.Clock,
+		s.SignIns = &wsclaude.Checker{Workspaces: s.Workspaces, Events: s.Events, Clock: env.Clock,
 			Interval: cfg.IdentityInterval, Exec: s.workspaceExec,
 			// Docker does not exec into a paused container: skip it, and it
 			// keeps its last state.

@@ -283,4 +283,126 @@ func TestUnaskedChecksRunEveryInterval(t *testing.T) {
 	waitFor(t, "control: the unpaused workspace's check", func() bool { return f.signin(t, paused) != nil })
 }
 
+// kinds is a workspace's events' kinds, oldest first, with any source.
+func (f *fixture) kinds(t *testing.T, id string) []string {
+	t.Helper()
+	evs, err := f.log.ForWorkspace(context.Background(), id, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for i := len(evs) - 1; i >= 0; i-- {
+		k := string(evs[i].Kind)
+		if strings.Contains(string(evs[i].Data), `"source":"periodic"`) {
+			k += "/periodic"
+		}
+		if strings.HasPrefix(k, "workspace.claude") {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// TestAnAskedCheckDoesNotPostponeTheSweep: the coalescer re-arms its interval
+// after every run, so a workspace asked about once inside every window would
+// keep the others from ever being checked. An asked run therefore sweeps
+// every running workspace once Interval has passed since the last sweep,
+// marking periodic only the checks nobody asked for. The control is the asked
+// run before the sweep is due, which checks the asked workspace alone.
+// Mutation-checked: an asked run that never sweeps leaves b unchecked.
+func TestAnAskedCheckDoesNotPostponeTheSweep(t *testing.T) {
+	f := newFixture(t)
+	a := f.workspace(t, 1, workspace.Running)
+	b := f.workspace(t, 2, workspace.Running)
+	x := &fakeExec{answers: map[string]string{a: signedIn, b: signedIn}}
+	ch := &Checker{Workspaces: f.ws, Events: f.log, Clock: f.clock, Exec: x.exec, Interval: 6 * time.Hour}
+	start(t, ch)
+	for i, at := range []time.Duration{5 * time.Hour, 5 * time.Hour} {
+		f.clock.Advance(at)
+		n := len(x.called())
+		ch.Check(a)
+		waitFor(t, "the asked run", func() bool { return slices.Contains(x.called()[n:], a) })
+		waitFor(t, "the run to end", func() bool { return f.clock.WaitingFor(6*time.Hour) > 0 })
+		if i == 0 && slices.Contains(x.called(), b) {
+			t.Fatalf("control: an asked run before the sweep was due checked b: %v", x.called())
+		}
+	}
+	if !slices.Contains(x.called(), b) {
+		t.Fatalf("ten hours with a ask every five, and b was never checked: %v", x.called())
+	}
+	if got := f.kinds(t, b); !slices.Equal(got, []string{"workspace.claude/periodic"}) {
+		t.Errorf("b's events %v; want one periodic check", got)
+	}
+	if got := f.kinds(t, a); !slices.Equal(got, []string{"workspace.claude", "workspace.claude"}) {
+		t.Errorf("a's events %v; want two asked checks, neither periodic", got)
+	}
+}
+
+// TestAnAskedCheckAlwaysSettles: every check someone asks for ends in an
+// event — its verdict (workspace.claude), or, when it could record none,
+// workspace.claude_checked saying why: a paused container, or a workspace no
+// longer running when the run reached it. The control is the running,
+// unpaused workspace, which gets its verdict and no claude_checked.
+func TestAnAskedCheckAlwaysSettles(t *testing.T) {
+	f := newFixture(t)
+	ok := f.workspace(t, 1, workspace.Running)
+	paused := f.workspace(t, 2, workspace.Running)
+	stopped := f.workspace(t, 3, workspace.Stopped)
+	x := &fakeExec{answers: map[string]string{ok: signedIn, paused: signedIn}}
+	ch := &Checker{Workspaces: f.ws, Events: f.log, Clock: f.clock, Exec: x.exec,
+		Paused: func(_ context.Context, id string) (bool, error) { return id == paused, nil }}
+	start(t, ch)
+	for _, id := range []string{ok, paused, stopped} {
+		ch.Check(id)
+	}
+	want := map[string]string{ok: "workspace.claude", paused: "workspace.claude_checked", stopped: "workspace.claude_checked"}
+	for id, k := range want {
+		waitFor(t, "the settling event of "+id, func() bool { return len(f.kinds(t, id)) > 0 })
+		if got := f.kinds(t, id); !slices.Equal(got, []string{k}) {
+			t.Errorf("%s: %v; want [%s]", id, got, k)
+		}
+	}
+	for id, why := range map[string]string{paused: `"reason":"paused"`, stopped: `"reason":"not_running"`} {
+		evs, _ := f.log.ForWorkspace(context.Background(), id, 5)
+		if len(evs) == 0 || !strings.Contains(string(evs[0].Data), why) {
+			t.Errorf("%s: %+v; want %s", id, evs, why)
+		}
+	}
+	if slices.Contains(x.called(), paused) || slices.Contains(x.called(), stopped) {
+		t.Errorf("exec'd into %v", x.called())
+	}
+}
+
+// TestThePauseProbeIsBounded: a daemon that stops answering the pause probe
+// costs that check its Timeout on the injected clock — recorded unknown —
+// and never the run: a check asked for after it is answered. The control is
+// that later check's verdict.
+func TestThePauseProbeIsBounded(t *testing.T) {
+	f := newFixture(t)
+	wedged := f.workspace(t, 1, workspace.Running)
+	later := f.workspace(t, 2, workspace.Running)
+	x := &fakeExec{answers: map[string]string{later: signedIn}}
+	probing := make(chan struct{}, 1)
+	ch := &Checker{Workspaces: f.ws, Events: f.log, Clock: f.clock, Exec: x.exec, Timeout: 30 * time.Second,
+		Paused: func(ctx context.Context, id string) (bool, error) {
+			if id == wedged {
+				probing <- struct{}{}
+				<-ctx.Done()
+				return false, ctx.Err()
+			}
+			return false, nil
+		}}
+	start(t, ch)
+	ch.Check(wedged)
+	<-probing
+	waitFor(t, "the bound to be armed", func() bool { return f.clock.WaitingFor(30*time.Second) > 0 })
+	f.clock.Advance(30 * time.Second)
+	waitFor(t, "the wedged check's verdict", func() bool { return f.signin(t, wedged) != nil })
+	if s := f.signin(t, wedged); s.SignIn != "unknown" {
+		t.Errorf("wedged: %+v", s)
+	}
+	ch.Check(later)
+	waitFor(t, "control: the later check", func() bool { return f.signin(t, later) != nil })
+}
+
 func TestMain(m *testing.M) { os.Exit(m.Run()) }

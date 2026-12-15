@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import type { StreamEvent } from './types'
 import {
-  FEED_LIMIT, currentStep, deleteStuck, emptyEntities, failedStep, hasStubs, liveAction, reduce, reduceAll, runSteps,
+  FEED_LIMIT, currentStep, deleteStuck, emptyEntities, failedStep, hasStubs, inFeed, liveAction, reduce, reduceAll, runSteps,
   stopFailed, workspaceForRepo,
   type Action, type Entities,
 } from './reducer'
@@ -572,6 +572,18 @@ describe('the workspace detail snapshot and the feed', () => {
     expect(e.feeds[WS]!.map((x) => x.id)).toEqual([4, 3, 2, 1])
     // Control: an event naming no workspace joins no feed.
     expect(Object.keys(e.feeds)).toEqual([WS])
+  })
+
+  it('leaves the periodic sign-in checks out of the feed, as the server does, and keeps an asked one', () => {
+    const check = (id: number, data: Record<string, unknown>): StreamEvent => ({
+      id, workspace_id: WS, level: 'info', kind: 'workspace.claude', message: 'Claude Code is signed in.',
+      data: { claude: { signin: 'signed_in', signin_checked_at: '2026-12-15T12:00:00Z' }, ...data }, at: '2026-12-15T12:00:00Z',
+    })
+    const e = play([...CLONE_OK.slice(0, 1), check(2, { source: 'periodic' }), check(3, {})])
+    expect(e.feeds[WS]!.map((x) => x.id)).toEqual([3, 1])
+    expect(inFeed(check(4, { source: 'periodic' }))).toBe(false)
+    // Control: the asked check, with no source, is listed.
+    expect(inFeed(check(5, {}))).toBe(true)
   })
 
   it('a replayed event is not doubled, and leaves the feed by identity', () => {

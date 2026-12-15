@@ -21,9 +21,15 @@
 //     state, dated. Only running workspaces are checked, and none whose
 //     container is paused (Paused): Docker does not exec into a paused
 //     container, so the check could only wait out its bound and say unknown
-//     about a login that is still there. A run nobody asked for (the interval)
-//     marks its events events.SourcePeriodic, which the activity feed leaves
-//     out. Boot asks for no run of its own: its resume of every running
+//     about a login that is still there, and the probe shares the exec's
+//     bound. Every Interval, on the injected clock, a run sweeps every
+//     running workspace — the interval's own run, or an asked one once the
+//     sweep is due, so asks inside every window never postpone the others'
+//     checks — and the checks nobody asked for carry events.SourcePeriodic,
+//     which the activity feed leaves out. A check someone asked for always
+//     settles: with its workspace.claude verdict, or, when it could record
+//     none (a paused container, a workspace stopped before it ran), a
+//     workspace.claude_checked event saying which. Boot asks for no run of its own: its resume of every running
 //     workspace (provision's ResumeSupervisors, after reconciliation) asks for
 //     each one's, so a row reconciliation is about to mark stopped is never
 //     checked first. The container could fake its own answer, which harms
@@ -53,6 +59,7 @@ import (
 	"time"
 
 	"github.com/krelinga/drydock/internal/classify"
+	"github.com/krelinga/drydock/internal/events"
 	"github.com/krelinga/drydock/internal/life"
 	"github.com/krelinga/drydock/internal/sys"
 	"github.com/krelinga/drydock/internal/workspace"
@@ -96,8 +103,14 @@ type Checker struct {
 	// before each check; nil checks every running workspace.
 	Paused func(ctx context.Context, id string) (bool, error)
 	Logf   func(string, ...any)
+	// Events settles an asked check that recorded nothing
+	// (workspace.claude_checked).
+	Events *events.Log
 
 	c life.Coalescer[struct{}, string]
+	// lastSweep is when the last sweep of every running workspace began;
+	// read and written by the worker alone.
+	lastSweep time.Time
 }
 
 // Start runs the worker under g. Call it once.
@@ -105,6 +118,7 @@ func (c *Checker) Start(g *life.Group) error {
 	c.c.Work = c.work
 	c.c.Clock = c.Clock
 	c.c.Interval = c.Interval
+	c.lastSweep = c.Clock.Now()
 	return c.c.Start(g, "claude sign-in checks")
 }
 
@@ -128,8 +142,16 @@ func (c *Checker) logf(f string, a ...any) {
 }
 
 func (c *Checker) work(ctx context.Context, asks []string) (struct{}, error) {
-	// Nobody asked: the interval's run, over every running workspace.
-	periodic := len(asks) == 0
+	// A sweep of every running workspace: the interval's own run, or an
+	// asked one once Interval has passed since the last sweep. The
+	// coalescer re-arms its interval after every run, asked ones included,
+	// so without this a workspace asked about within every window would
+	// postpone every other workspace's check for good.
+	now := c.Clock.Now()
+	sweep := len(asks) == 0 || (c.Interval > 0 && now.Sub(c.lastSweep) >= c.Interval)
+	if sweep {
+		c.lastSweep = now
+	}
 	ws, err := c.Workspaces.List(ctx)
 	if err != nil {
 		return struct{}{}, err
@@ -144,14 +166,23 @@ func (c *Checker) work(ctx context.Context, asks []string) (struct{}, error) {
 		if ctx.Err() != nil {
 			break
 		}
-		if w.State != workspace.Running || (!periodic && !slices.Contains(asks, w.ID)) {
+		asked := slices.Contains(asks, w.ID)
+		if !sweep && !asked {
+			continue
+		}
+		if w.State != workspace.Running {
+			if asked {
+				c.skipped(ctx, w.ID, "not_running")
+			}
 			continue
 		}
 		slots <- struct{}{}
 		wg.Add(1)
 		go func(id string) {
 			defer func() { <-slots; wg.Done() }()
-			c.checkOne(ctx, id, periodic)
+			if why := c.checkOne(ctx, id, !asked); why != "" && asked && ctx.Err() == nil {
+				c.skipped(ctx, id, why)
+			}
 		}(w.ID)
 	}
 	// The run ends with its checks: a ticket is answered only once the
@@ -160,28 +191,49 @@ func (c *Checker) work(ctx context.Context, asks []string) (struct{}, error) {
 	return struct{}{}, nil
 }
 
-// checkOne runs one workspace's check and records it.
-func (c *Checker) checkOne(ctx context.Context, id string, periodic bool) {
-	if c.Paused != nil {
-		paused, err := c.Paused(ctx, id)
-		if err != nil {
-			c.logf("drydock: workspace %s: whether its container is paused: %v", id, err)
-		}
-		if paused {
-			return // keeps its last state; no exec reaches a paused container
-		}
+// skipped settles an asked check that recorded nothing, saying why.
+func (c *Checker) skipped(ctx context.Context, id, why string) {
+	if c.Events == nil {
+		return
 	}
+	msg := "Drydock did not check Claude Code's sign-in: the workspace is not running."
+	if why == "paused" {
+		msg = "Drydock did not check Claude Code's sign-in: the workspace's container is paused."
+	}
+	if _, err := c.Events.Emit(ctx, id, events.Info, events.KindWorkspaceClaudeChecked, msg, map[string]any{"reason": why}); err != nil {
+		c.logf("drydock: workspace %s: settling its sign-in check: %v", id, err)
+	}
+}
+
+// checkOne runs one workspace's check and records it. It returns "" once
+// it has recorded a verdict, else why not: paused, not_running, or
+// shutdown.
+func (c *Checker) checkOne(ctx context.Context, id string, periodic bool) string {
 	d := c.Timeout
 	if d <= 0 {
 		d = DefaultTimeout
 	}
+	// One bound for the probe and the exec: a daemon that stops answering
+	// costs this slot one Timeout, never the run.
 	cctx, cancel := sys.WithTimeout(ctx, c.Clock, d)
+	defer cancel()
+	if c.Paused != nil {
+		paused, err := c.Paused(cctx, id)
+		if err != nil {
+			c.logf("drydock: workspace %s: whether its container is paused: %v", id, err)
+		}
+		if ctx.Err() != nil {
+			return "shutdown"
+		}
+		if paused {
+			return "paused" // keeps its last state; no exec reaches a paused container
+		}
+	}
 	out := &capped{n: maxOutput}
 	_, err := c.Exec(cctx, id, AuthStatusArgv, out)
 	timedOut := sys.TimedOut(cctx)
-	cancel()
 	if ctx.Err() != nil {
-		return // shutting down: no verdict
+		return "shutdown" // no verdict
 	}
 	state := "unknown"
 	switch {
@@ -203,12 +255,16 @@ func (c *Checker) checkOne(ctx context.Context, id string, periodic bool) {
 		// A check that could not read anything says nothing about a
 		// workspace that stopped meanwhile: it keeps its last state.
 		if w, err := c.Workspaces.Get(ctx, id); err != nil || w.State != workspace.Running {
-			return
+			return "not_running"
 		}
 	}
-	if err := c.Workspaces.SetClaudeSignIn(ctx, id, state, c.Clock.Now(), periodic); err != nil && !errors.Is(err, workspace.ErrNotFound) {
-		c.logf("drydock: workspace %s: recording its sign-in: %v", id, err)
+	if err := c.Workspaces.SetClaudeSignIn(ctx, id, state, c.Clock.Now(), periodic); err != nil {
+		if !errors.Is(err, workspace.ErrNotFound) {
+			c.logf("drydock: workspace %s: recording its sign-in: %v", id, err)
+		}
+		return "not_running"
 	}
+	return ""
 }
 
 // capped keeps the first n bytes written and drops the rest.

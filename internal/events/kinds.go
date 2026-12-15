@@ -49,6 +49,11 @@ const (
 	// Claude Code state changed — a sign-in check's result. data: {claude:
 	// {signin, signin_checked_at}}. read.
 	KindWorkspaceClaude Kind = "workspace.claude"
+	// internal/wsclaude: a sign-in check someone asked for recorded
+	// nothing — the container was paused, or the workspace stopped before
+	// the check could run — so the ask is settled without a verdict. No row
+	// changes. data: {reason: paused|not_running}. read.
+	KindWorkspaceClaudeChecked Kind = "workspace.claude_checked"
 
 	// internal/supervisor: the session server's process state. data:
 	// {state, from, reason, detail, restart_count}. read.
@@ -161,14 +166,15 @@ const (
 // a cookie session sees every kind. token.issued and token.refused are the
 // broker's GitHub-token events, read: a scope name, never a token.
 var Scopes = map[Kind]Scope{
-	KindWorkspaceState:   ScopeRead,
-	KindWorkspaceStep:    ScopeRead,
-	KindWorkspaceAction:  ScopeRead,
-	KindWorkspaceGone:    ScopeRead,
-	KindWorkspaceJob:     ScopeRead,
-	KindWorkspaceAdopted: ScopeRead,
-	KindConfigApproved:   ScopeRead,
-	KindWorkspaceClaude:  ScopeRead,
+	KindWorkspaceState:         ScopeRead,
+	KindWorkspaceStep:          ScopeRead,
+	KindWorkspaceAction:        ScopeRead,
+	KindWorkspaceGone:          ScopeRead,
+	KindWorkspaceJob:           ScopeRead,
+	KindWorkspaceAdopted:       ScopeRead,
+	KindConfigApproved:         ScopeRead,
+	KindWorkspaceClaude:        ScopeRead,
+	KindWorkspaceClaudeChecked: ScopeRead,
 
 	KindSupervisorState: ScopeRead,
 	KindSessionStatus:   ScopeRead,

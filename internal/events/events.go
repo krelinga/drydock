@@ -463,8 +463,9 @@ var feedExcludes = []string{SourceDiscovery, SourcePeriodic}
 // the periodic sign-in checks' (SourcePeriodic).
 // Discovery is ambient by design (PF §8.2): what it finds is the ports
 // panel's, and a test suite opening and closing ports would otherwise push
-// the workspace's lifecycle history out of the list's 50. The stream still
-// carries them, and the reducer leaves them out of the feed alike.
+// the workspace's lifecycle history out of the list's 50; the periodic
+// sign-in checks are ambient the same way. The stream still carries both,
+// and the reducer leaves both out of the feed alike (web's inFeed).
 func (l *Log) Feed(ctx context.Context, workspaceID string, limit int) ([]Event, error) {
 	return l.forWorkspace(ctx, workspaceID, limit, feedExcludes...)
 }
