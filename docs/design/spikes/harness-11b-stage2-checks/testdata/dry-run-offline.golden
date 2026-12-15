@@ -1,0 +1,75 @@
+DRY RUN (offline): the plan. Nothing is touched; every prompt is shown.
+
+== 0  Before anything
+   auto: tools here: docker (a daemon that answers), go, curl, jq, od; and this checkout's commit
+   auto: another run's containers (labelled dd-spike-11=1, this harness's or the sibling's) running: refuse, naming the run
+   auto: build the stand-in image dd-spike-11b: Debian 12, tmux, the Feature's own install.sh (feature/src/drydock, as root, _REMOTE_USER=vscode), then this harness's claude-shim in place of the Feature's claude links (the pinned build out of PATH, as decision 11 has it), drydock-session (the wrapper as decisions 11, 12 and 14 have it), the sibling's standin-claude and broker-standin; users vscode (1000) and node (1001, with content in ~/.local)
+   auto: build claudeimage's image from internal/claudeimage's own Dockerfile text (go run ./claudeimage: Drydock's default base, pinned by digest, and its pinned Claude Code, npm-installed), tagged as Drydock tags it: L1's logout runs in it
+   auto: read the latest release (https://downloads.claude.ai/claude-code-releases/latest) and the stable one (--older's default)
+   auto: the broker stand-in ddspike11-<run>-broker on volume ddspike11-<run>-broker: GET-SECRETS answers DDSPIKE11_CANARY (random for the run) and DDSPIKE11_QUOTED ("it's a value")
+   auto: workspace container ddspike11-<run>-i: config volume ddspike11-<run>-i-cfg at /home/vscode/.claude, workspace volume ddspike11-<run>-i-ws at /workspaces (/workspaces/ddspike11 a git repo with one commit), the broker at /run/drydock; DISABLE_AUTOUPDATER and CLAUDE_ENV_FILE unset
+
+== C1.1  Check 1: does the native installer honour a setting that names its directories?
+   auto: in ddspike11-<run>-i, as vscode, with HOME=/tmp/xdg/home and XDG_DATA_HOME, XDG_STATE_HOME, XDG_CACHE_HOME, XDG_BIN_HOME each under /tmp/xdg: the pinned build's claude install <older>; where everything lands (7.1 is the default's answer: ~/.local)
+   auto: C1.2: the environment variables the pinned binary names: any CLAUDE_* that could name the installer's directories (static, a listing only)
+
+== C1.3  Check 1: the shim on a fresh volume, run by its owner (vscode, uid 1000)
+   auto: in ddspike11-<run>-i: drydock-claude-which (DRYDOCK_SHIM_TRACE=1), then the links, the volume, and claude --version through the shim
+   auto: C1.4: the same again: its own links counted as its own, nothing remade
+
+== C1.5  Check 1: the auto-updater, run by the fallback build, as the first session's start
+   auto: seed the first-run flags in ddspike11-<run>-i's config (onboarding done, /workspaces/ddspike11 trusted; no credential: signed out); New session with the wrapper (drydock-session, real claude through the shim): C2.1's first record
+   auto: then every 10 s for up to 5 min: has a version other than the pinned one landed in the volume (/home/vscode/.claude/drydock-install/share/versions)? Then End session
+   auto: C1.6: drydock-claude-which, claude --version, and the running binary's path (a claude started by the shim: /proc/<pid>/cmdline and exe)
+   auto: C1.7: a rebuild keeping the volume: the links remade, what the shim runs
+
+== C3.1  Check 3: --session-id given an id already in use
+   auto: in ddspike11-<run>-i (claude: the volume's, through the shim; signed out, so --remote-control is ignored and nothing reaches an account): an older conversation O (New session, a turn, End)
+   auto: then interactive claude --session-id O (in tmux, kept after exit): its exit status and message; claude -p --session-id O; the control: a fresh id, which runs
+
+== C3.2  Check 3: New session whose claude dies before its transcript exists (beside O)
+   auto: New session U; SIGKILL its claude before any turn (no <U>.jsonl); the wrapper's run 2: its flag, and the conversation claude opens (the registry's local id)
+   auto: C3.3: a turn, then SIGKILL: run 3's flag and what it opens. C3.4: /clear and a turn, then SIGKILL. C3.5: /clear with no turn, then SIGKILL (four crashes in all: under the budget of five)
+   auto: C3.6: End session, then Restart session with U. C3.7, the control: --continue in a folder with no transcript (/tmp/c37)
+
+== C4.1  Check 4: what "newest" picks beside other transcripts
+   auto: claude -p in /workspaces/ddspike11 (a laptop one-off), after the session's last turn; then Restart session: which conversation --continue opens
+   auto: C4.2: the transcripts' entrypoint field (the session's against claude -p's)
+   auto: C4.3: a git worktree of the folder (/workspaces/ddspike11/.claude/worktrees/wt, as a sub-agent's), claude -p in it: its project directory; Restart session in the folder: what --continue opens
+   auto: C4.4: touch an older transcript (O's), Restart session: what --continue opens
+   auto: C4.6: an interactive claude in /workspaces/ddspike11 (a laptop one-off in VS Code's terminal), a turn, /exit; Restart session: what --continue opens
+
+== C1.8  Check 1: a downgrade through the shim, then an update beside a running session (check 2)
+   auto: in ddspike11-<run>-i: claude install <older> (through the shim, so the volume's newest build runs it): the launcher, the versions kept, which
+   auto: C2.2: Restart session (the wrapper): its record; then claude update in a second exec (C1.10: the shim runs <older> by its versions/ link), with the session running: the session's claude (pid, exe) and whether it still takes a turn
+   auto: C2.3: SIGKILL claude: the wrapper's next start and its record
+   auto: C1.9: claude install <older> again, then a rebuild: the shim's choice against the installer's current (the launcher's version before the rebuild)
+   auto: C1.11: claude install <older> again, then /home/vscode/.claude/drydock-install/share/versions/<older> update, by the volume's own path
+
+== C1.12  Check 1: the installer's locks and leftovers, persisted in state/ and share/ on the volume
+   auto: in ddspike11-<run>-i: a claude started by the shim, 15 s, then SIGKILLed: the version locks it held in /home/vscode/.claude/drydock-install/state/locks; then claude install 2.1.340 SIGKILLed once its download is under way: what both leave
+   auto: C1.13: claude install 2.1.340 again at once; C1.16: drydock-claude-which beside the leftovers
+   auto: C1.14: claude install 2.1.300 killed the same way, docker restart, claude install 2.1.300
+   auto: C1.15: claude install 2.1.346 killed the same way, a rebuild keeping the volume, claude install 2.1.346
+
+== C1.17  Check 1: the shim's uid guard
+   auto: in ddspike11-<run>-i: drydock-claude-which and claude --version as root (HOME=/root), the config volume's full listing before and after, and whether /root/.local/share/claude was made; the control is C1.3 (the owner made both links)
+   auto: C1.18: the same as node (uid 1001, HOME=/home/node), who does not own the volume
+   auto: workspace container ddspike11-<run>-r: config volume ddspike11-<run>-r-cfg at /home/vscode/.claude, workspace volume ddspike11-<run>-r-ws at /workspaces (/workspaces/ddspike11 a git repo with one commit), the broker at /run/drydock; DISABLE_AUTOUPDATER and CLAUDE_ENV_FILE unset
+
+== C1.19  Check 1: eight first runs at once
+   auto: in a fresh container ddspike11-<run>-r: eight drydock-claude-which at once as vscode, DRYDOCK_SHIM_TRACE=1 and DRYDOCK_SHIM_RACE_SLEEP=1 (every run passes the check before any ln, so seven must meet EEXIST); then the links and the volume (no link made inside the volume: share/share, state/state)
+   auto: C1.20: as vscode with a scratch HOME whose ~/.local/share/claude is a directory, then one whose link points elsewhere: what runs, what is left as it was
+
+== C1.22  Check 1, a control: the version locks when the binary runs at its install path (XDG naming the volume, no link)
+   auto: in ddspike11-<run>-r, as vscode, XDG_DATA_HOME=/home/vscode/.claude/xdg/data and XDG_STATE_HOME=/home/vscode/.claude/xdg/state: the pinned build installs <older> there; that version, run by its own path for 15 s, then SIGKILLed: its locks, and after
+   auto: then a rebuild keeping the volume; a process started on the stale lock's pid (on purpose); claude install --force of the locked version, then claude update, both with the same XDG: what the stale lock does
+   auto: workspace container ddspike11-<run>-n: config volume ddspike11-<run>-n-cfg at /home/vscode/.claude, workspace volume ddspike11-<run>-n-ws at /workspaces (/workspaces/ddspike11 a git repo with one commit), the broker at /run/drydock; DISABLE_AUTOUPDATER and CLAUDE_ENV_FILE unset
+
+== C1.21  Check 1: a remote user other than vscode (node, uid 1001), whose image has content in ~/.local
+   auto: a fresh container ddspike11-<run>-n, its config volume made node's (chown by root, as Drydock makes it its uid's); as node, HOME=/home/node: drydock-claude-which, claude install <older> through the shim, which again; ~/.local before and after
+
+== L1h.0  L1h, signed out: does claudeimage's logout run a hook or an apiKeyHelper from the config?
+   auto: a scratch config volume ddspike11-<run>-h-cfg (no login), seeded with a SessionStart hook, a SessionEnd hook and an apiKeyHelper, each leaving a marker in $CLAUDE_CONFIG_DIR/l1h/
+   auto: claude auth logout in claudeimage's image with the helper's flags (Drydock's uid, --cap-drop ALL, read-only root, the volume at /home/vscode/.claude, the environment given whole): the markers it leaves
+   auto: the control: claude -p in the same image with the same flags and config: it must leave each marker, or a missing one reads inconclusive

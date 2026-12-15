@@ -266,8 +266,8 @@ design's choice (*Chosen by this design*):
   filesystem; nothing depends on it surviving.
 - **The remote user's home.** `~/.local/share/claude` and `~/.local/state/claude` are links into
   the volume, made under the home of whoever runs `claude` (`$HOME` at run time, not
-  `/home/vscode`: an image's remote user may be `node`, `ubuntu` or `root`), by the shim below, on
-  its first run in a container. The shim:
+  `/home/vscode`: an image's remote user may be `node` or `ubuntu`), by the shim below, on its
+  first run in a container. Root never gets them (the first rule below). The shim:
   - **acts only when its uid owns the volume** (Drydock's uid, §6 step 4). Any other uid, `root`
     included, runs the pinned build, makes no link and writes nothing on the volume, and the card
     says *(the Feature's fallback)*. Otherwise root's updater would write root-owned versions and
@@ -288,10 +288,13 @@ design's choice (*Chosen by this design*):
   and `/usr/local/bin/claude`). The shim runs the volume's install when there is one, and the pinned
   build otherwise: the version the installer's `~/.local/bin/claude` link names, if it names one
   in the volume; else the highest version in the volume's `share/versions/`; else the pinned build.
-  (Which of those matches the installer's own notion of current is check 1.) It runs the chosen
-  version **by its `$HOME/.local/share/claude/versions/<version>` path**, through the link, never by
-  the volume's own path, so the native binary sees itself at the path it installed to and keeps
-  updating itself (check 1 confirms it does). So every entry point runs the same binary on one
+  (Which of those matches the installer's own notion of current is check 1: it does until a
+  rebuild after a downgrade, when the launcher is gone and the highest wins, C1.9.) It runs the
+  chosen version **by its `$HOME/.local/share/claude/versions/<version>` path**, through the link,
+  never by the volume's own path, so the native binary sees itself at the path it installed to and
+  keeps updating itself. **Check 1 found half of that**: it updates itself (C1.5, C1.10), but by the
+  volume's own path too (C1.11), and its executable resolves through the link, so it does **not**
+  see itself at its install path and takes no version lock (C1.12, against C1.22). So every entry point runs the same binary on one
   config: the session, `claude` typed in a VS Code terminal, a laptop `claude -p` or Spike 10's
   fork, stage 2's *Sign in*, the `auth status` exec and the running container's logout. Without
   the shim, a months-old pinned build would rewrite a `.claude.json` and transcripts a newer one
@@ -322,12 +325,14 @@ design's choice (*Chosen by this design*):
   undocumented in the table above. One of them is silent: the installer's own paths.
 - **The installer's paths are undocumented.** If a release moves them, updates land off the volume
   or where the shim does not look, and the version stops moving or falls back at the next rebuild,
-  with only the card to show it. So `harness-11-per-workspace`'s 7.x rows re-check them: once the
+  with only the card to show it. So `harness-11-per-workspace`'s 7.x rows and
+  `harness-11b-stage2-checks`'s C1 rows re-check them: once the
   mode is built, the §11.1 bump ritual gains them while the shared mode lives, and after stage 3
   they run on each bump of the Feature's fallback version, which is what remains of the ritual.
-- **Unmeasured.** Checks 1–2 of stage 2's first PR
-  ([below](#stage-2s-first-pr-what-it-must-check)): the layout and the shim, a session started from
-  the updated binary, and an update that replaces the binary the shim runs while a session runs.
+- **Measured offline; owed signed in.** Checks 1–2 of stage 2's first PR
+  ([below](#what-the-offline-run-found)): the layout and the shim, a session started from the
+  updated binary, and an update that replaces the binary the shim runs while a session runs, all
+  measured signed out; Remote Control and the app on the updated binary are the owner's rows.
   After the owner switches the mode: whether the version actually moves over days (7.9, check P1).
 
 ### What this does to #217
@@ -564,9 +569,12 @@ The pid-namespace question is **moot**: each config belongs to one container, as
 ### Stage 2's first PR: what it must check
 
 The owner decided the three gaps the run left (decisions 11–13). Each decision rests on something
-no run has measured. Stage 2's first PR checks what can be checked before the mode is relied on, by
-new rows in `harness-11-per-workspace` (owner rows where a login is needed), with their results in
-the [Spike 11 report](../spikes/11-phone-terminal.md):
+no run has measured. Stage 2's first PR checks what can be checked before the mode is relied on, in
+Spike 11b's harness, [`harness-11b-stage2-checks/`](../spikes/harness-11b-stage2-checks/) (a
+sibling of `harness-11-per-workspace`, sharing its record, label and name guard; owner rows where a
+login is needed), with their results in the
+[Spike 11 report](../spikes/11-phone-terminal.md#stage-2s-pre-build-checks). What its offline run
+found is [below the checks](#what-the-offline-run-found):
 
 - **L1, first: does `claude auth logout` remove a login server-side?** An owner row, run before
   the `logout` helper kind is built, with **three counts** of the Claude Code logins claude.ai
@@ -581,8 +589,11 @@ the [Spike 11 report](../spikes/11-phone-terminal.md):
   drop at the logout is a logout that only deleted local files: decision 13 then does nothing at
   claude.ai, and goes back to the owner before anything is built for it. The same run seeds the
   throwaway config with a hook and an `apiKeyHelper` that each leave a marker, and checks that the
-  logout left none; the control is the same config under an interactive `claude`, which must leave
-  one. A check rather than a cut-down config view: which files `auth logout` reads is itself
+  logout left none; the control is the same config under `claude`, which must leave **each**
+  marker: one it does not leave makes that marker's result inconclusive, not a pass. The control
+  runs with the logout's own build and container flags, as `claude -p`, since the helper's
+  container has no terminal (Spike 11b's harness; offline it leaves all three). A check rather
+  than a cut-down config view: which files `auth logout` reads is itself
   undocumented, and a view would need a subpath mount per file; if the check finds it runs a hook,
   the view is built then. Its row is in the report now
   ([L1](../spikes/11-phone-terminal.md#the-logout-l1)).
@@ -625,6 +636,44 @@ the [Spike 11 report](../spikes/11-phone-terminal.md):
    `claude -p` in the folder after it; then list the project directory, and see what `--continue`
    and the newest file each pick. If either picks wrong, the fix is decided then, before the mode
    ships.
+
+#### What the offline run found
+
+Run `20261215T044732Z` (2026-12-15), signed out, every account-free row: the
+[report](../spikes/11-phone-terminal.md#what-the-offline-run-found) has each. In short, decisions
+11 and 12 hold, with three gaps for the owner before the mode is built:
+
+- **Holds.** The auto-updater, run by the fallback, installs into the volume through the links
+  within seconds; the shim then runs it, across a rebuild; `claude update` works through it; the
+  guards (root, a uid that does not own the volume, an image's own directory, `EEXIST`) hold; a
+  `node` user keeps its `~/.local`; an update beside a running session leaves it running and the
+  next start records the new version; a killed install's leftovers block nothing. The resume rule
+  holds: `--session-id` with an id in use fails loudly (exit 1), a crash before the transcript
+  restarts the same new conversation, and `--continue` follows a `/clear`. `--continue` skips
+  `claude -p` transcripts and a worktree's, so it is the better of the two rules; the fallback,
+  the newest file, would pick a `-p` one-off. claudeimage's logout ran no seeded hook or
+  `apiKeyHelper` (signed out; the control left each marker).
+- **Gap 1, no version lock through the links.** The installer's settings are only
+  `XDG_DATA_HOME`/`XDG_STATE_HOME`/`XDG_CACHE_HOME` (nothing narrower), and through the links the
+  binary's own path resolves into the volume, so a running session takes no version lock, and the
+  installer's cleanup (which keeps three versions) may remove the version a session runs. Linux
+  keeps the running file, so nothing failed; the protection is lost. The options, for the owner:
+  accept it; mount the volume's `share/` and `state/` at the remote user's paths with Docker's
+  volume subpaths instead of links (the binary then runs at its install path, as C1.22's control
+  shows for `XDG_*`; the mounts themselves unmeasured; Drydock must know the remote user's `$HOME`
+  at `up`); or `XDG_*` naming the volume, which reaches every command.
+- **Gap 2, the version rule after a rebuild.** The shim follows the installer's launcher while it
+  exists; after a rebuild it runs the highest version, which is not the installer's current after
+  a downgrade (or any install leaving a newer version beside the current). A fix within the
+  design's choices: the shim keeps a copy of the launcher's target on the volume and prefers it.
+- **Gap 3, an interactive `claude` in the folder** (a VS Code terminal one-off) becomes what the
+  next restart's `--continue` opens. Whether to accept it (it is "the most recent conversation in
+  the folder") or filter, the owner decides; check 4's owner row (sub-agents) is still owed.
+
+Implementation details the prototype decided, for the build: a version counts only as a non-empty
+executable (the installer writes an empty placeholder before downloading); links are made with
+`ln -sn`; the installer also stages downloads in `~/.cache/claude/staging`, which stays on the
+container's filesystem.
 
 **After the owner switches the mode** (they cannot come earlier: real use needs the switch, and the
 switch is a clean slate):
@@ -670,7 +719,14 @@ are owner checks, recorded in the
   **If a Console login is ever done on the real fleet anyway**, recover before anything else:
   1. *Sign in* again, choosing the Claude subscription.
   2. Check `claude auth status --json` on the shared volume reads `authMethod: claude.ai` with an
-     `orgId`. **If it still shows the API key**, the owner, and only the owner, by hand:
+     `orgId`. **Where**: on the Drydock host, never in a workspace's container, in a one-off
+     container of Drydock's own Claude image (`docker image ls drydock-claude` names it) with the
+     shared volume mounted as the login helper mounts it:
+     `docker run --rm -it --user <drydock's uid>:<gid> --mount
+     type=volume,source=<--claude-volume>,target=/home/vscode/.claude --env
+     CLAUDE_CONFIG_DIR=/home/vscode/.claude --env HOME=/tmp --env DISABLE_AUTOUPDATER=1
+     --entrypoint claude <that image> auth status --json`. The logout below is the same command
+     with `auth logout`. **If it still shows the API key**, the owner, and only the owner, by hand:
      - **This signs out every workspace.** Run `claude auth logout` against the shared volume
        (`--claude-volume`). This is the one owner-run exception to the shared volume's rules:
        Drydock never runs it, and no agent does. CLAUDE.md's rules for that volume stand for

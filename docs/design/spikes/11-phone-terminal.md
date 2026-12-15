@@ -35,6 +35,10 @@ the server-side renderer.**
   points (S1, S6) were not in the run ([their rows](#stage-1s-points-s1-and-s6), owed by the
   owner). Three findings were design gaps, which the owner has since decided
   ([*What the owner's run found*](#what-the-owners-run-found)).
+- **Stage 2's pre-build checks** (the per-workspace design's checks 1–4, L1 and L1h) are
+  [their own part](#stage-2s-pre-build-checks), with their own harness,
+  [`harness-11b-stage2-checks/`](harness-11b-stage2-checks/): the offline rows measured on
+  2026-12-15, the owner's owed.
 
 ---
 
@@ -442,29 +446,195 @@ are a `docker exec` into the container. The rows are judgements, so they are the
 
 <!-- per-workspace rows: end -->
 
-### Stage 1's points: S1 and S6
+## Stage 2's pre-build checks
 
-Not in the run: they are stage 1's (the per-workspace design's *Stage 1, as decided*), owner
-checks: S1 on the next real *Sign in* through the UI, S6 optional and only on a throwaway second
-Drydock instance, never the real fleet. The design's
-[*The owner's check of S1 and S6*](../per-workspace-claude/per-workspace-claude-design.md#the-owners-check-of-s1-and-s6)
-says what to look at. Record each result here, with the date and Drydock's and Claude Code's
-versions, and nothing that identifies the account.
+**Status (2026-12-15): the offline rows measured; the owner's owed (H).** The
+[per-workspace design](../per-workspace-claude/per-workspace-claude-design.md#stage-2s-first-pr-what-it-must-check)
+requires these of stage 2's first PR, before the mode's code is built: the native installer and
+the Feature's `claude` shim (check 1), a session from the updated binary (2), the resume rule (3),
+what "newest" picks (4), and the logout (L1, L1h). The harness is
+[`harness-11b-stage2-checks/`](harness-11b-stage2-checks/), a sibling of `harness-11-per-workspace`
+sharing its record, label and name guard; its README names the steps.
+
+- **The offline rows:** `./run.sh offline`, Docker and the network only, about 4 minutes. Measured
+  2026-12-15 on this devcontainer's docker-in-docker (Docker 29.8.2), run record
+  `20261215T044732Z-11b-offline`: the Feature's pinned `2.1.289` as the fallback, the latest
+  release `2.1.347`, `2.1.345` for the downgrade, `2.1.340`, `2.1.300` and `2.1.346` for the killed
+  installs, tmux 3.3a. Claude Code is real and **signed out**: its config is seeded with the
+  first-run flags only, never a credential. Signed out, interactive `claude` takes a turn
+  (answering *Not logged in*), writes its transcript and registry row, ignores `--remote-control`,
+  and its auto-updater runs, so all but Remote Control and the app is measured without an account.
+  The shim (`claude-shim`) is a prototype written to the design's text; the wrapper
+  (`drydock-session`) is the one decisions 11, 12 and 14 describe.
+- **The owner's rows** (H): `./run.sh l1` (L1 and L1h, about 15 minutes, one sign-in), or
+  `./run.sh owner` (L1 and L1h, then checks 2–4 signed in, about 1 h 45 min, two sign-ins). Every
+  volume the run signs in is logged out before it is removed.
+
+### What the offline run found
+
+- **The installer honours `XDG_DATA_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME`**, and nothing
+  narrower (C1.1, C1.2). Its launcher is always `$HOME/.local/bin/claude` (`XDG_BIN_HOME` is not
+  read). It has **a third directory**, `~/.cache/claude/staging`, where downloads land before
+  being copied into `versions/`; on the container's filesystem it does no harm (C1.5), but a killed
+  install leaves its staging there until a rebuild (C1.12–C1.15).
+- **The links work for updating.** From the fallback, the auto-updater put `2.1.347` into the
+  volume through the links 13 s after the first start (C1.5); the shim then ran it (C1.6), after a
+  rebuild too (C1.7); `claude update` updated itself both through the link and by the volume's own
+  path (C1.10, C1.11); a remote user `node` got its links under its own `$HOME`, and its image's
+  `~/.local` content stayed (C1.21).
+- **But through the links the binary does not see itself at its install path.** Its executable
+  resolves to the volume's path (C1.6), and a claude running through the shim **takes no version
+  lock** (C1.12), where the same binary run at its install path, with `XDG_*` naming the volume
+  directly, takes two (C1.22, the control). The design's *"so the native binary sees itself at the
+  path it installed to"* does not hold. What the lock is for: the installer's cleanup kept three
+  versions and removed the newest, `2.1.347`, when older ones were installed (C1.14), so nothing
+  stops a cleanup from removing the version a session runs. Linux keeps a running process's file,
+  so the session runs on (C2.2): this is the installer's protection lost, not a measured failure.
+  **A design gap for the owner.**
+- **The shim's version rule can disagree with the installer's.** After a downgrade the installer's
+  current is the older version (its launcher names it); after a rebuild the launcher is gone and
+  the shim runs the highest in the volume instead (C1.9). The same follows from any install that
+  leaves a newer version beside the current one. **A design gap for the owner.**
+- **A killed install leaves an empty `versions/<v>` placeholder**, which the next install of that
+  version replaces (C1.12–C1.15); the shim skips it (C1.16), as the prototype decides.
+- **Locks persisted after a kill block nothing**: a killed install left no lock (C1.12); a stale
+  version lock whose pid is alive again after a rebuild (a process started on it on purpose)
+  blocked neither a `--force` install of that version nor an update, and the update cleared it
+  (C1.22).
+- **The shim's guards hold**: root and a uid that does not own the volume run the pinned build and
+  leave the volume unchanged (C1.17, C1.18); a second run counts its links as its own (C1.4); eight
+  first runs at once all succeed and agree, seven through `EEXIST`, with no link made inside the
+  volume (C1.19); an image's own `~/.local/share/claude` is left alone (C1.20).
+- **An update under a running session** (C2.2): the session's `claude` stays the same process, on
+  its old binary, and still takes a turn; the next start records the new version and `volume`
+  (C2.3).
+- **The resume rule holds offline** (C3.1–C3.7). `--session-id` with an id already in use fails
+  loudly, exit 1, *Session ID … is already in use*, interactive and `-p` alike (C3.1), so a lookup
+  that misses the transcript fails into the crash budget, never silently. A New session whose
+  `claude` dies before its transcript exists starts the same new conversation again, not the older
+  one beside it (C3.2). Once `<uuid>.jsonl` exists the wrapper uses `--continue`, which opens it
+  (C3.3), the conversation after a `/clear` (C3.4), even a `/clear` with no turn after it, whose
+  transcript exists (C3.5), and after End and Restart the one running at End (C3.6).
+- **What "newest" picks** (C4.1–C4.4, C4.6). `--continue` takes the most recently **modified**
+  transcript (C4.4: touching an older one made it the choice) among the interactive ones: a
+  `claude -p` one-off in the folder, though it was the newest file, was **skipped** (C4.1); its
+  transcript is marked `entrypoint: sdk-cli` against the session's `cli` (C4.2). A `claude -p` in a
+  worktree writes to the worktree's own project directory, which the folder's `--continue` does
+  not see (C4.3). **But an interactive `claude` in the folder** (a laptop one-off in VS Code's
+  terminal) becomes what the next restart opens (C4.6). So `--continue` is better than the design's
+  fallback, *the newest transcript's id*, which would have picked the `-p` one-off (C4.1), and the
+  operator's own interactive runs in the folder are the way left for a restart to reopen the wrong
+  conversation. Sub-agents are the owner's row (C4.5).
+- **The logout, signed out** (L1h.0): claudeimage's `claude auth logout`, with the helper's flags,
+  ran none of the seeded `SessionStart` hook, `SessionEnd` hook or `apiKeyHelper`; the control
+  (`claude -p`, the same build, flags and config) left all three. A seeded `apiKeyHelper` makes
+  `auth status` report `authMethod: api_key_helper` (seen while building the harness), so if the
+  signed-in L1 reads *no*, `run.sh l1 --no-l1h` repeats it unseeded.
+
+<!-- stage-2 checks rows: begin -->
+
+### Check 1 — the installer and the shim
 
 | # | Measurement | Result | Mode |
 |---|---|---|---|
-| S1 | trust under the shared layout: whether the sign-in asked to trust `/signin`; which `projects` entries carry `hasTrustDialogAccepted: true` after it; whether interactive `claude` in a new subfolder of a workspace's clone asks to trust it; **control**: `claude` in `/tmp/s1-control`, in the same container, must ask | owed | owner |
-| S6 | a Console (API key) login through *Sign in*, on a throwaway second instance (its own `--db`, `--label-prefix`, `--claude-volume`): what the identity check reports, and whether the terminal page shows S6's sentence; torn down after, the minted key revoked | owed, optional (only with a Console account) | owner |
+| C1.1 | the installer's directories with `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `XDG_BIN_HOME` set | **honoured but the last**: versions in `$XDG_DATA_HOME/claude/versions`, locks in `$XDG_STATE_HOME/claude/locks`, staging in `$XDG_CACHE_HOME/claude/staging`; the launcher in `$HOME/.local/bin/claude` (`XDG_BIN_HOME` not read) | offline |
+| C1.2 | a Claude-specific setting naming those directories (the pinned binary's variable names; static) | **none**: of the 44 `CLAUDE_*` names mentioning install, version, native, launcher, bin, data, state, local, prefix or home, none names them | offline |
+| C1.3 | the shim on a fresh volume, run by its owner | made both links into `drydock-install/`; ran the pinned `2.1.289`, *(no version in the volume yet)* | offline |
+| C1.4 | a second run: its own links | counted as its own, nothing remade | offline |
+| C1.5 | the auto-updater, run by the fallback (signed out) | **`2.1.347` landed in the volume through the links, 13 s after the first start**; the launcher names `~/.local/share/claude/versions/2.1.347` | offline |
+| C1.6 | the shim after it | runs `2.1.347` from the volume, by argv `~/.local/share/claude/versions/2.1.347`; **its executable resolves to the volume's path** | offline |
+| C1.7 | after a rebuild keeping the volume | links and launcher gone; the shim remade the links and ran `2.1.347` | offline |
+| C1.8 | a downgrade (`claude install 2.1.345` through the shim) | launcher → `2.1.345`, both versions kept, the installer's current and the shim's choice `2.1.345` | offline |
+| C1.9 | a rebuild after the downgrade | **the shim ran `2.1.347`** (the highest), while the installer's current was `2.1.345`: the rule disagrees with the installer once its launcher is gone | offline |
+| C1.10 | `claude update` through the shim (`2.1.345` by its link path) | *Successfully updated from 2.1.345 to version 2.1.347*; launcher → `2.1.347` | offline |
+| C1.11 | comparison: the same by the volume's own path | the same: updated, launcher → `~/.local/share/claude/versions/2.1.347` | offline |
+| C1.12 | a claude running through the shim: its version locks; an install SIGKILLed midway | **no lock** while it ran (15 s) or after; the killed install left an empty `versions/2.1.340` placeholder and its staging directory, no lock | offline |
+| C1.13 | the next install of that version, at once | succeeded; the placeholder replaced; the staging left | offline |
+| C1.14 | another killed (`2.1.300`), `docker restart`, its install | succeeded; **the cleanup then kept three versions and removed `2.1.347`, the newest** | offline |
+| C1.15 | another killed (`2.1.346`), a rebuild, its install | succeeded; the rebuild dropped the staging leftovers | offline |
+| C1.16 | the shim beside the leftovers | skipped the empty placeholder, ran `2.1.347` | offline |
+| C1.17 | the shim as root | the pinned build, *(root never uses the volume)*; no link under `/root`; the volume unchanged (every path, size, owner, mtime) | offline |
+| C1.18 | the shim as uid 1001, not the volume's owner | the pinned build; no link; the volume unchanged | offline |
+| C1.19 | eight first runs at once | all exit 0 with the same answer; links made 2, `EEXIST` then own 14; nothing made inside the volume | offline |
+| C1.20 | an image's own `~/.local/share/claude` (a directory; a link elsewhere) | left as it was, the pinned build run, each time | offline |
+| C1.21 | remote user `node` (uid 1001), content in `~/.local` | links under `/home/node`; `claude install 2.1.345` landed in the volume and the shim ran it; the image's `~/.local` content all kept; `vscode` in that container gets the fallback | offline |
+| C1.22 | control: the binary at its install path (`XDG_*` naming the volume, no link) | **takes two version locks** (`2.1.345.lock`, `2.1.345#<pid>.lock`), left after its SIGKILL; after a rebuild with that pid alive again, `install 2.1.345 --force` and `update` both succeeded, and the update cleared the locks | offline |
+
+### Check 2 — a session from the updated binary
+
+| # | Measurement | Result | Mode |
+|---|---|---|---|
+| C2.1 | the wrapper's version record | from the fallback: `2.1.289 (Claude Code) / fallback 2.1.289 …`; from the volume: `2.1.347 (Claude Code) / volume 2.1.347 …` | offline |
+| C2.2 | `claude update` beside a running session started from the volume (`2.1.345`) | the same process, still on its old binary, and it took a turn after the update | offline |
+| C2.3 | the next start | `--continue`, recorded `2.1.347` and `volume` | offline |
+| C2.4 | signed in: the record, Remote Control, an app turn | owed (H) | owner |
+| C2.5 | resume across a rebuild keeping the volume | owed (H) | owner |
+| C2.6 | an update beside the live session: answering, the same process; the next start's record | owed (H) | owner |
+
+### Check 3 — the resume rule
+
+| # | Measurement | Result | Mode |
+|---|---|---|---|
+| C3.1 | `--session-id` given an id in use | **refused, exit 1**: *Error: Session ID … is already in use.*, interactive and `-p`; the control (a fresh id) runs | offline |
+| C3.2 | New session dying before its transcript, beside an older conversation | run 2 `--session-id <uuid>` again, the new conversation, not the older one | offline |
+| C3.3 | once `<uuid>.jsonl` exists | `--continue`, which opened it | offline |
+| C3.4 | `/clear` and a turn, then a crash | a new local id and transcript; `--continue` opened the conversation after the `/clear` | offline |
+| C3.5 | `/clear` with no turn, then a crash | its transcript exists; `--continue` opened that, the cleared one | offline |
+| C3.6 | End, then Restart session | state `ended`; `--continue` opened the conversation running at End | offline |
+| C3.7 | control: `--continue` with no transcript | *No conversation found to continue*, exit 1 | offline |
+| C3.8 | `--continue --remote-control` after End: the app session, the conversation | owed (H) | owner |
+| C3.9 | after a SIGKILL | owed (H) | owner |
+| C3.10 | after `docker restart` | owed (H) | owner |
+| C3.11 | after a rebuild keeping the volume | owed (H) | owner |
+| C3.12 | after `/clear` and a turn | owed (H) | owner |
+| C3.13 | after a conversation the app started | owed (H) | owner |
+| C3.14 | New session dying before its transcript, signed in | owed (H) | owner |
+| C3.15 | the fallback `--resume <newest>`, only if `--continue` did not reattach | owed (H) | owner |
+
+### Check 4 — what "newest" picks
+
+| # | Measurement | Result | Mode |
+|---|---|---|---|
+| C4.1 | `claude -p` in the folder after the session | its transcript in the folder's project directory, the newest file; **`--continue` skipped it** and opened the session's conversation | offline |
+| C4.2 | what tells them apart | `entrypoint`: `cli` for the session's, `sdk-cli` for `claude -p`'s | offline |
+| C4.3 | `claude -p` in a git worktree of the folder | its own project directory (`…--claude-worktrees-wt`); the folder's `--continue` opened the session's conversation | offline |
+| C4.4 | an older transcript touched | **`--continue` opened it**: "newest" is the file's modification time | offline |
+| C4.6 | an interactive `claude` in the folder (a laptop one-off), a turn, `/exit` | **`--continue` opened the one-off** | offline |
+| C4.5 | a sub-agent in a worktree, then `claude -p`: the project directory, `--continue` and the newest file | owed (H) | owner |
 
 ### The logout (L1)
 
 Owed before the per-workspace design's `logout` helper is built (its decision 13 and check L1):
-whether `claude auth logout` removes a login server-side, or only deletes local files. Run it on
-a throwaway config volume, never the shared one, the logout with `claudeimage`'s pinned build;
-record counts only, nothing that identifies the account. The +1 at the sign-in is the positive
-control: without it, L1 is inconclusive.
+whether `claude auth logout` removes a login server-side, or only deletes local files. It runs on a
+throwaway config volume, never the shared one, the logout with `claudeimage`'s pinned build;
+counts only, nothing that identifies the account. The +1 at the sign-in is the positive control:
+without it, L1 is inconclusive. L1h's control must leave **each** marker; a marker it does not
+leave makes that marker's row inconclusive.
 
 | # | Measurement | Result | Mode |
 |---|---|---|---|
-| L1 | Claude Code logins claude.ai lists: before the sign-in; after a throwaway volume's sign-in (must be +1, the control); after `claude auth logout` on it, run with `claudeimage`'s pinned build | owed | owner |
-| L1h | the same logout runs no hook and no `apiKeyHelper` from the throwaway config (each would leave a marker); control: an interactive `claude` on that config leaves one | owed | owner |
+| L1h.0 | signed out: claudeimage's logout over a seeded config | ran **no** `SessionStart` hook, `SessionEnd` hook or `apiKeyHelper`; the control (`claude -p`, the same build, flags, config) left all three | offline |
+| L1.1 | logins claude.ai lists, before the sign-in | owed (H) | l1 |
+| L1.2 | after the throwaway sign-in (the control: +1) | owed (H) | l1 |
+| L1.3 | after `claude auth logout` with claudeimage's build | owed (H) | l1 |
+| L1.4 | `auth status` after the logout | owed (H) | l1 |
+| L1.5 | verdict | owed (H) | l1 |
+| L1h.1 | signed in: the markers the logout left | owed (H) | l1 |
+| L1h.2 | the control: each marker | owed (H) | l1 |
+| L1h.3 | the verdict, per marker | owed (H) | l1 |
+
+### Stage 1's points: S1 and S6
+
+Not scripted: S1 runs on the next real *Sign in* through the UI, S6 optionally and only on a
+throwaway second Drydock instance, never the real fleet. The harness README's *S1* and *S6* give
+the owner's steps, and the design's
+[*The owner's check of S1 and S6*](../per-workspace-claude/per-workspace-claude-design.md#the-owners-check-of-s1-and-s6)
+what to look at. Record each result here, with the date and Drydock's and Claude Code's versions,
+and nothing that identifies the account.
+
+| # | Measurement | Result | Mode |
+|---|---|---|---|
+| S1 | trust under the shared layout: whether the sign-in asked to trust `/signin`; which `projects` entries carry `hasTrustDialogAccepted: true` after it; whether interactive `claude` in a new subfolder of a workspace's clone asks to trust it; **control**: `claude` in `/tmp/s1-control`, in the same container, must ask | owed (H) | manual |
+| S6 | a Console (API key) login through *Sign in*, on a throwaway second instance (its own `--db`, `--label-prefix`, `--claude-volume`): what the identity check reports, and whether the terminal page shows S6's sentence; torn down after, the minted key revoked | owed (H), optional (only with a Console account) | manual |
+
+<!-- stage-2 checks rows: end -->

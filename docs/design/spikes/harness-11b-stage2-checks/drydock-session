@@ -1,0 +1,205 @@
+#!/bin/sh
+# drydock-session <uuid> <name> — a STAND-IN for the per-workspace mode's
+# wrapper as the design now has it (decisions 11, 12 and 14 of
+# docs/design/per-workspace-claude/per-workspace-claude-design.md, "The
+# wrapper, drydock-session, is the loop"). Its predecessor,
+# ../harness-11-per-workspace/drydock-session, is the wrapper before those
+# decisions, kept as the record of what Spike 11's rows measured. Drydock
+# would start this one as:
+#
+#   tmux new-session -d -s drydock -c <folder> -- drydock-session <uuid> <name>
+#
+# Each start, the first and every restart, runs in a fresh subshell that:
+#   1. removes the fetch marker, fetches the secrets again,
+#      eval "$(drydock-secrets export || echo exit 69)", then writes the
+#      marker, before claude starts;
+#   2. records `claude --version` and which binary the shim runs
+#      (drydock-claude-which: "volume <v> …" or "fallback <v> …");
+#   3. chooses the conversation: until <uuid>.jsonl exists under
+#      $CLAUDE_CONFIG_DIR/projects/, `--session-id <uuid>`; once it exists,
+#      `--continue` (or, with DRYDOCK_SESSION_RESUME=newest, `--resume` with
+#      the newest transcript's id in that project directory: the design's
+#      fallback if --continue does not reattach), always with
+#      --remote-control <name>.
+# On claude's exit: 0 ends the session; 69 with no fetch marker parks it,
+# open, with the prelude's line and the wrapper's sentence in the pane (a
+# broker outage, decision 14); anything else (69 after the marker
+# included) is a crash, resumed after a backoff of 2 s doubling to 60 s.
+# Five consecutive crashes park it; a run of 10 minutes resets the count.
+# SIGTERM (End session) stops the loop and is forwarded to claude. State,
+# one word (running, backoff, parked, ended), and the version record go to
+# files the card reads.
+#
+# Additions of the stand-in, none of which changes what claude is given: a
+# log ($dir/log); DDS11_DEBUG_DIR adds --debug-file; test knobs with the
+# design's values as defaults: DDS11_CLAUDE (the binary), DDS11_WHICH (the
+# shim's which), DDS11_BACKOFF_START (2), DDS11_BACKOFF_CAP (60),
+# DDS11_RESET_AFTER (600), DDS11_PARK_AFTER (5), DDS11_SLEEP (the backoff's
+# sleep command).
+set -u
+
+if [ $# -ne 2 ]; then
+	echo "usage: drydock-session <uuid> <name>" >&2
+	exit 64
+fi
+uuid=$1
+name=$2
+case $uuid in
+????????-????-????-????-????????????) ;;
+*)
+	echo "drydock-session: not a session uuid: $uuid" >&2
+	exit 64
+	;;
+esac
+case $uuid in
+*[!0123456789abcdef-]*)
+	echo "drydock-session: not a lowercase session uuid: $uuid" >&2
+	exit 64
+	;;
+esac
+
+dir=${DRYDOCK_SESSION_DIR:-/tmp/drydock-session}
+claude=${DDS11_CLAUDE:-claude}
+which=${DDS11_WHICH:-drydock-claude-which}
+resume=${DRYDOCK_SESSION_RESUME:-continue}
+backoff0=${DDS11_BACKOFF_START:-2}
+cap=${DDS11_BACKOFF_CAP:-60}
+reset=${DDS11_RESET_AFTER:-600}
+park=${DDS11_PARK_AFTER:-5}
+nap=${DDS11_SLEEP:-sleep}
+cfg=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+mkdir -p "$dir" || exit 1
+
+state() { printf '%s\n' "$1" >"$dir/state.tmp" && mv "$dir/state.tmp" "$dir/state"; }
+log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$dir/log"; }
+# transcript: the path of <uuid>.jsonl, if any project directory holds it.
+transcript() {
+	for f in "$cfg"/projects/*/"$uuid".jsonl; do
+		[ -f "$f" ] && {
+			printf '%s\n' "$f"
+			return 0
+		}
+	done
+	return 1
+}
+
+child=''
+stopping=0
+caught=0
+on_term() {
+	stopping=1
+	caught=1
+	[ -n "$child" ] && kill -TERM "$child" 2>/dev/null
+}
+trap on_term TERM HUP
+
+wait_child() {
+	while :; do
+		caught=0
+		wait "$child"
+		rc=$?
+		if [ "$rc" -le 128 ] || [ "$caught" = 0 ]; then
+			return 0
+		fi
+	done
+}
+
+# hold MESSAGE: parked, open, until End session.
+hold() {
+	state parked
+	echo "$1" >&2
+	while [ "$stopping" = 0 ]; do
+		sleep 3600 &
+		child=$!
+		wait_child
+		child=''
+	done
+	state ended
+	log "ended: End session while parked"
+	exit 0
+}
+
+exec 3<&0
+
+log "wrapper uuid=$uuid name=$name pid=$$ resume=$resume"
+crashes=0
+delay=$backoff0
+n=0
+while :; do
+	n=$((n + 1))
+	state running
+	start=$(date +%s)
+	rm -f "$dir/fetched"
+	(
+		eval "$(drydock-secrets export || echo exit 69)"
+		: >"$dir/fetched"
+		v=$("$claude" --version 2>/dev/null </dev/null | head -n 1)
+		w=$("$which" 2>/dev/null </dev/null | head -n 1)
+		printf '%s\n%s\n' "${v:-unknown}" "${w:-unknown}" >"$dir/version"
+		if t=$(transcript); then
+			if [ "$resume" = newest ]; then
+				# shellcheck disable=SC2012 # names are <uuid>.jsonl
+				newest=$(ls -t "${t%/*}"/*.jsonl 2>/dev/null | head -n 1)
+				newest=${newest##*/}
+				mode="resume ${newest%.jsonl}"
+				set -- --resume "${newest%.jsonl}" --remote-control "$name"
+			else
+				mode='continue'
+				set -- --continue --remote-control "$name"
+			fi
+		else
+			mode=new
+			set -- --session-id "$uuid" --remote-control "$name"
+		fi
+		if [ -n "${DDS11_DEBUG_DIR:-}" ]; then
+			mkdir -p "$DDS11_DEBUG_DIR" && set -- "$@" --debug-file "$DDS11_DEBUG_DIR/claude-$start-$n.log"
+		fi
+		log "start $n $mode version=${v:-unknown} which=${w%% *}"
+		exec "$claude" "$@" 0<&3 3<&-
+	) &
+	child=$!
+	wait_child
+	child=''
+	dur=$(($(date +%s) - start))
+	log "exit $n status=$rc after=${dur}s"
+	if [ "$stopping" = 1 ]; then
+		state ended
+		log "ended: End session"
+		exit 0
+	fi
+	case $rc in
+	0)
+		state ended
+		log "ended: claude exited 0"
+		exit 0
+		;;
+	69)
+		if [ ! -e "$dir/fetched" ]; then
+			log "parked: exit 69 before the fetch completed (no broker)"
+			hold "drydock-session: parked: the session could not start, because its secrets could not be fetched (the line above says why). Press Restart session."
+		fi
+		;;
+	esac
+	if [ "$dur" -ge "$reset" ]; then
+		crashes=0
+		delay=$backoff0
+	fi
+	crashes=$((crashes + 1))
+	if [ "$crashes" -ge "$park" ]; then
+		log "parked: $crashes crashes in a row, last status $rc"
+		hold "drydock-session: parked: claude crashed $crashes times in a row (last exit status $rc). Press Restart session."
+	fi
+	state backoff
+	log "backoff ${delay}s after crash $crashes of $park"
+	$nap "$delay" &
+	child=$!
+	wait_child
+	child=''
+	if [ "$stopping" = 1 ]; then
+		state ended
+		log "ended: End session during backoff"
+		exit 0
+	fi
+	delay=$((delay * 2))
+	[ "$delay" -le "$cap" ] || delay=$cap
+done

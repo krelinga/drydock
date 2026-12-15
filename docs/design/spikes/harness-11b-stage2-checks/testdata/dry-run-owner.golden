@@ -1,0 +1,64 @@
+DRY RUN (owner): the plan. Nothing is touched; every prompt is shown.
+
+== 0  Before anything
+   auto: tools here: docker (a daemon that answers), go, curl, jq, od; and this checkout's commit
+   auto: another run's containers (labelled dd-spike-11=1, this harness's or the sibling's) running: refuse, naming the run
+   auto: build the stand-in image dd-spike-11b: Debian 12, tmux, the Feature's own install.sh (feature/src/drydock, as root, _REMOTE_USER=vscode), then this harness's claude-shim in place of the Feature's claude links (the pinned build out of PATH, as decision 11 has it), drydock-session (the wrapper as decisions 11, 12 and 14 have it), the sibling's standin-claude and broker-standin; users vscode (1000) and node (1001, with content in ~/.local)
+   auto: build claudeimage's image from internal/claudeimage's own Dockerfile text (go run ./claudeimage: Drydock's default base, pinned by digest, and its pinned Claude Code, npm-installed), tagged as Drydock tags it: L1's logout runs in it
+   auto: read the latest release (https://downloads.claude.ai/claude-code-releases/latest) and the stable one (--older's default)
+   auto: the broker stand-in ddspike11-<run>-broker on volume ddspike11-<run>-broker: GET-SECRETS answers DDSPIKE11_CANARY (random for the run) and DDSPIKE11_QUOTED ("it's a value")
+
+== L1.1  L1, first: does claude auth logout remove a login server-side?
+   DO:   In a browser, open claude.ai, then Settings, and find where it lists Claude Code logins (devices or sessions): the page Spike 11 counted 17 on.
+   ? [QL1.1] How many Claude Code logins does it list now, before the sign-in? (a whole number; x if you cannot tell)
+   auto: workspace container ddspike11-<run>-l: config volume ddspike11-<run>-l-cfg at /home/vscode/.claude, workspace volume ddspike11-<run>-l-ws at /workspaces (/workspaces/ddspike11 a git repo with one commit), the broker at /run/drydock; DISABLE_AUTOUPDATER and CLAUDE_ENV_FILE unset
+   auto: in ddspike11-<run>-l: tmux new-session -d -s signin -c /workspaces/ddspike11 -- claude (plain interactive claude, the Feature's: the shim, which runs the pinned build on a fresh volume)
+   DO:   This terminal now attaches to it. Go through whatever claude shows: the theme, the login (open the URL, sign in to your Anthropic account, paste the code back), the folder trust. Choose your Claude subscription, never a Console (API key) login. Then type /exit.
+         Detaching (Ctrl-b, then d) instead of /exit brings you back here and asks to re-attach. Ctrl-C reaches claude, not tmux.
+   auto: ddspike11-<run>-l: auth status (loggedIn, authMethod, orgId present): the sign-in must open the gate
+   DO:   Reload that claude.ai page.
+   ? [QL1.2] How many does it list now, after the sign-in? (the control: one more than before) (a whole number; x if you cannot tell)
+   auto: L1h: seed ddspike11-<run>-l's config with a SessionStart hook, a SessionEnd hook and an apiKeyHelper, each leaving a marker (seeded after the sign-in and its count: an apiKeyHelper changes what auth status reports)
+   auto: End nothing (no session runs in ddspike11-<run>-l); claude auth logout on ddspike11-<run>-l-cfg in claudeimage's image (<claudeimage>) with the logout helper's flags; then auth status there, and the markers
+   DO:   Reload that claude.ai page.
+   ? [QL1.3] How many does it list now, after the logout? (a whole number; x if you cannot tell)
+
+== C2.4  Check 2: a signed-in session from the updated binary (workspace A)
+   auto: workspace container ddspike11-<run>-a: config volume ddspike11-<run>-a-cfg at /home/vscode/.claude, workspace volume ddspike11-<run>-a-ws at /workspaces (/workspaces/ddspike11 a git repo with one commit), the broker at /run/drydock; DISABLE_AUTOUPDATER and CLAUDE_ENV_FILE unset
+   auto: in ddspike11-<run>-a: tmux new-session -d -s signin -c /workspaces/ddspike11 -- claude (plain interactive claude, the Feature's: the shim, which runs the pinned build on a fresh volume)
+   DO:   This terminal now attaches to it. Go through whatever claude shows: the theme, the login (open the URL, sign in to your Anthropic account, paste the code back), the folder trust. Choose your Claude subscription, never a Console (API key) login. Then type /exit.
+         Detaching (Ctrl-b, then d) instead of /exit brings you back here and asks to re-attach. Ctrl-C reaches claude, not tmux.
+   auto: A: auth status must open the gate; then, if the shim still runs the fallback (no update landed during the sign-in), claude update through it; which
+   auto: New session in A (drydock-session ddspike11-<run>-a); Remote Control up; a turn typed in the pane (remember QUOKKA<n>); a turn from the app
+   DO:   When asked: in the Claude app, open the session named ddspike11-<run>-a and send: Reply with exactly APP2 and nothing else.
+
+== C3.8  Check 3: --continue with --remote-control reattaches the same app session?
+   auto: each time: the app session (the registry's bridge id) before and after, the local id, the conversation ("What word did I ask you to remember?" answered QUOKKA<n>), the wrapper's flag and record
+   auto: C3.8 End then Restart session; C3.9 SIGKILL of claude (the wrapper resumes by itself); C3.10 docker restart then Restart; C3.11 a rebuild keeping the volumes then Restart (C2.5: the record after it)
+
+== C3.12  Check 3: after /clear and a turn, the restart opens the newest conversation
+   auto: type /clear, then "Remember the word WOMBAT<n>. Reply with exactly OK2"; End, Restart: which conversation (asked for the word most recently: WOMBAT<n> is after the /clear, QUOKKA<n> before) and which app session
+
+== C3.13  Check 3: after a conversation the app started
+   DO:   In the app, in ddspike11-<run>-a: start a new conversation (a new-chat control, or send /clear), then send: Remember the word NUMBAT<n>. Reply with exactly APPNEW and nothing else.
+   ? [Q3.13] In the app, is ddspike11-<run>-a still one session, now showing the conversation you started there? (y/n/o)
+         y  yes
+         n  no
+         o  something else: say what at the last question
+
+== C4.5  Check 4: a sub-agent in a worktree, then claude -p in the folder
+   auto: type in A's pane: a sub-agent with worktree isolation that replies SUBDONE; then claude -p in /workspaces/ddspike11 (a laptop one-off); the project directories; End, Restart: what --continue opens, and the newest file
+   DO:   Approve its tool prompts (in the app, or the pane) until it answers SUBDONE.
+
+== C2.6  Check 2: an update beside the live session
+   auto: claude install <older> through the shim (a downgrade, so an update is due), End and Restart session (the record: <older>); then claude update in a second exec while the session runs; a turn typed after it, from the same process?; End, Restart: the record
+
+== C3.14  Check 3: New session dying before its transcript, beside the older conversations (signed in)
+   auto: End; New session with a fresh uuid; SIGKILL its claude as soon as it runs; the wrapper's run 2: the flag, what it opens, Remote Control
+
+== C3.15  Check 3: the fallback, --resume <the newest transcript's id>
+   auto: only if --continue gave a NEW app session in C3.8-C3.11: the same End and Restart, with the wrapper's DRYDOCK_SESSION_RESUME=newest
+
+== C0  Before cleanup
+   ? [Q0.1] Anything else to record (anything odd in the app or the terminals)? (a line of text; Enter alone for "none")
+   DO:   After cleanup: reload the claude.ai page. The run logs out every volume it signed in before removing it; revoke anything of this run still listed.
