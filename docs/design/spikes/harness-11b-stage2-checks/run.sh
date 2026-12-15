@@ -130,7 +130,8 @@ MARK3="NUMBAT$(od -An -N2 -tu2 /dev/urandom | tr -d ' ')"
 if dry; then CANARY='DDS11CANARY<random>' MARK1='QUOKKA<n>' MARK2='WOMBAT<n>' MARK3='NUMBAT<n>'; fi
 BROKER="$P-broker"
 LATEST='<latest>'
-CI_IMAGE=dd-spike-11b-claudeimage # claudeimage's build, under this harness's own tag (never Drydock's)
+CI_REPO=dd-spike-11b-claudeimage  # claudeimage's build, in this harness's own repository (never Drydock's)
+CI_IMAGE="$CI_REPO:<v>-<hash>"     # ensure_ci fills in Drydock's version-and-hash suffix
 [ -n "$OLDER" ] || { dry && OLDER='<older>'; }
 NORMAL_END=0 ANSWER='' NAME_A='' UUID_A='' AUTH='' S11_SCRUB=''
 
@@ -274,11 +275,19 @@ build_images() {
   rec_set ver.latest "$LATEST (older, for the downgrade: $OLDER; killed installs: $K1, $K2, $K3)"
 }
 
-# ensure_ci: claudeimage's image under this harness's own tag ($CI_IMAGE),
-# built from internal/claudeimage's Dockerfile text if it is not here. Never
-# Drydock's tag: on a Drydock host that would stand in for the image
-# Drydock's own Ensure builds.
+# ensure_ci: claudeimage's image as $CI_REPO:<v>-<hash>, the suffix Drydock
+# derives from the Dockerfile's own text (go run ./claudeimage -tag), so a
+# version or base bump is a new tag and an old build is never reused; built
+# from internal/claudeimage's Dockerfile text if it is not here. Never
+# Drydock's repository: on a Drydock host that would stand in for the image
+# Drydock's own Ensure builds. Sets CI_IMAGE.
 ensure_ci() {
+  local t
+  if [ "$CI_IMAGE" = "$CI_REPO:<v>-<hash>" ]; then
+    t=$(cd "$REPO" && go run ./docs/design/spikes/harness-11b-stage2-checks/claudeimage -tag) || return 1
+    case $t in drydock-claude:?*) ;; *) echo "unexpected claudeimage tag: $t" >&2; return 1 ;; esac
+    CI_IMAGE="$CI_REPO:${t#drydock-claude:}"
+  fi
   docker image inspect "$CI_IMAGE" > /dev/null 2>&1 && return 0
   (cd "$REPO" && go run ./docs/design/spikes/harness-11b-stage2-checks/claudeimage > "$TMP/ci.Dockerfile") || return 1
   docker build -q -t "$CI_IMAGE" - < "$TMP/ci.Dockerfile" > "$TMP/ci.log" 2>&1 || { tail -n 20 "$TMP/ci.log" >&2; return 1; }
@@ -294,7 +303,7 @@ ensure_ci() {
 # exit trap and `sweep` both run it, so a run killed with SIGKILL and swept
 # leaves no login listed either.
 cleanup_run() {
-  local run=${1:-$RUN_ID} filt c v left='' bad='' outs='' n
+  local run=${1:-$RUN_ID} filt c v left='' bad='' outs='' n want lo
   filt="label=$LABEL.run=$run"
   [ "$run" = all ] && filt="label=$LABEL=1"
   for c in $(docker ps -q --filter "$filt" 2> /dev/null); do
@@ -314,7 +323,16 @@ cleanup_run() {
       continue
     fi
     if [ -n "$(docker run --rm --label "$LABEL=1" -v "$v:/v:ro" --entrypoint sh "$CI_IMAGE" -c 'ls /v/.credentials.json 2>/dev/null')" ]; then
-      outs="$outs; logout of $v: $(logout_volume "$v" "$(docker volume inspect -f '{{index .Labels "dd-spike-11.run"}}' "$v" 2> /dev/null)" | scrub | tail -n 1)"
+      # The label the volume must carry: the run being cleaned, or, for a
+      # sweep of every run, the volume's own (the list filter already held
+      # it to this namespace).
+      want=$run
+      [ "$run" = all ] && want=$(docker volume inspect -f '{{index .Labels "dd-spike-11.run"}}' "$v" 2> /dev/null)
+      lo=$(logout_volume "$v" "$want" | scrub | tail -n 1)
+      case $lo in
+        'NOT done: timed out'*) outs="$outs; $v: NOT logged out ($lo): revoke its login at claude.ai by hand" ;;
+        *) outs="$outs; logout of $v: $lo" ;;
+      esac
     fi
   done
   for c in $(docker ps -aq --filter "$filt" 2> /dev/null); do
@@ -355,16 +373,32 @@ logout_volume() {
   fi
   helper "$v" auth logout
 }
-# helper VOL ARG…: claudeimage's claude with the logout helper's flags.
+# helper VOL ARG…: claudeimage's claude with the logout helper's flags, bounded.
+# `timeout` alone does not bound it: it signals only the docker CLI, which
+# passes the signal on and waits, and node as PID 1 ignores a SIGTERM it has
+# no handler for (measured: 25 s past a 5 s timeout). So the container gets
+# --init, a name this harness's guard admits ($P-logout-<n>), the CLI gets
+# `timeout -k`, and a helper still there after the bound is removed by that
+# name. A timeout prints "NOT done: timed out after <s> s" and returns 124.
+HELPER_TIMEOUT=${DDS11B_HELPER_TIMEOUT:-60} HELPER_KILL=${DDS11B_HELPER_KILL:-10}
 helper() {
-  local v=$1
+  local v=$1 name rc
   shift
   ours_name "$v" || { echo "refused: $v is not this harness's"; return 1; }
-  timeout 60 docker run --rm --label "$LABEL=1" --label "$LABEL.run=$RUN_ID" \
+  name="$P-logout-${BASHPID}-${RANDOM}"
+  ours_name "$name" || { echo "refused: no helper name ($name)"; return 1; }
+  timeout -k "$HELPER_KILL" "$HELPER_TIMEOUT" docker run --rm --init --name "$name" --label "$LABEL=1" --label "$LABEL.run=$RUN_ID" \
     --read-only --tmpfs /tmp:rw,nosuid,nodev,size=64m --cap-drop ALL --security-opt no-new-privileges \
     --user 1000:1000 --mount "type=volume,source=$v,target=$CFG_IN" --workdir /tmp \
     --env CLAUDE_CONFIG_DIR="$CFG_IN" --env HOME=/tmp --env DISABLE_AUTOUPDATER=1 \
     --entrypoint claude "$CI_IMAGE" "$@" < /dev/null 2>&1
+  rc=$?
+  if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+    docker rm -f "$name" > /dev/null 2>&1
+    echo "NOT done: timed out after $HELPER_TIMEOUT s (helper $name removed)"
+    return 124
+  fi
+  return "$rc"
 }
 
 on_exit() {
@@ -1312,20 +1346,22 @@ l1_main() {
 
 main() {
   if [ "$MODE" = sweep ]; then
-    local running
+    local running c
     if [ -n "$SWEEP_RUN" ]; then
       dry && { echo "DRY RUN: sweep would end run $SWEEP_RUN's sessions, stop its containers, log out every config volume of it still holding a credential (claudeimage's build, the logout helper's flags), then remove its containers and volumes (labelled $LABEL.run=$SWEEP_RUN, named ddspike11-<run>-<part>)"; return 0; }
       cleanup_run "$SWEEP_RUN"
       return
     fi
-    dry && { echo "DRY RUN: sweep would do the same for every run (labelled $LABEL=1, named ddspike11-<run>-<part>): end the sessions, stop the containers, log out every config volume still holding a credential, remove the containers and volumes, then the $CI_IMAGE image; refused while one runs unless --all-running"; return 0; }
+    dry && { echo "DRY RUN: sweep would do the same for every run labelled $LABEL=1 (named ddspike11-<run>-<part>), this harness's and the sibling harness-11-per-workspace's alike: end the sessions, stop the containers, log out every config volume still holding a credential (the sibling's throwaway logins included, and with --all-running a sibling run's still in progress), remove the containers and volumes, then every $CI_REPO image; refused while one runs unless --all-running"; return 0; }
     running=$(other_runs_running)
     if [ -n "$running" ] && [ "$SWEEP_ALL" != 1 ]; then
       echo "run.sh: refusing: a run is still running: $running" >&2
       exit 1
     fi
     cleanup_run all
-    if docker image rm "$CI_IMAGE" > /dev/null 2>&1; then echo "removed the $CI_IMAGE image"; fi
+    for c in $(docker image ls "$CI_REPO" --format '{{.Repository}}:{{.Tag}}' 2> /dev/null); do
+      case $c in "$CI_REPO":*) if docker image rm "$c" > /dev/null 2>&1; then echo "removed the $c image"; fi ;; esac
+    done
     return 0
   fi
   if dry; then

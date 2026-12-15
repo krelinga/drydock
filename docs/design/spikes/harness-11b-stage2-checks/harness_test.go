@@ -292,10 +292,29 @@ func TestClaudeimageIsDrydocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"go run ./docs/design/spikes/harness-11b-stage2-checks/claudeimage", "--cap-drop ALL", "--read-only", "--entrypoint claude \"$CI_IMAGE\""} {
+	for _, s := range []string{"go run ./docs/design/spikes/harness-11b-stage2-checks/claudeimage", "--cap-drop ALL", "--read-only", "--init", "--entrypoint claude \"$CI_IMAGE\""} {
 		if !bytes.Contains(script, []byte(s)) {
 			t.Errorf("run.sh lacks %q", s)
 		}
+	}
+	// The tag carries the recipe's hash, as Drydock's does, in this
+	// harness's own repository: a bump of the version or the base is a new
+	// tag, so an old build is never reused.
+	tag, err := (&claudeimage.Builder{Base: config.DefaultClaudeBaseImage, Version: classify.ClaudeCodeVersion}).Tag()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotTag, err := exec.Command(gobin, "run", "./claudeimage", "-tag").Output()
+	if err != nil || strings.TrimSpace(string(gotTag)) != tag {
+		t.Fatalf("go run ./claudeimage -tag = %q (%v), want %q", gotTag, err, tag)
+	}
+	stub := filepath.Join(t.TempDir(), "docker")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got := runSh(t, `ensure_ci && echo "$CI_IMAGE"`, "PATH="+filepath.Dir(stub)+":"+os.Getenv("PATH"))
+	if want := "dd-spike-11b-claudeimage:" + strings.TrimPrefix(tag, "drydock-claude:") + "\n"; got != want {
+		t.Fatalf("run.sh's claudeimage tag %q, want %q", got, want)
 	}
 }
 
@@ -385,11 +404,13 @@ func TestSignInFeedsTheScrub(t *testing.T) {
 	}
 }
 
-// Cleanup, the exit trap's and sweep's: End the sessions, stop the
-// containers, log out every config volume holding a credential, and only
-// then remove anything. Against a docker that records what it is asked.
-func TestCleanupLogsOutBeforeRemoving(t *testing.T) {
-	d := t.TempDir()
+// cleanupStub writes a docker that records what it is asked into d/log. It
+// lists three config volumes: this run's, another run's (as a filter that
+// failed would), and one whose name is not the harness's; all three hold a
+// credential. With d/hang present, `auth logout` hangs ignoring SIGTERM, as
+// node as PID 1 without --init does.
+func cleanupStub(t *testing.T, d string) string {
+	t.Helper()
 	bin := filepath.Join(d, "bin")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
@@ -404,26 +425,58 @@ case "$1 $2" in
 "exec -u") exit 1 ;;
 "stop -t") : > "$D/stopped" ;;
 "rm -f") : > "$D/removed" ;;
-"volume ls") [ -e "$D/vrm" ] || echo ddspike11-1215000000-a-cfg ;;
-"volume inspect") echo 20261215T000000Z ;;
+"volume ls") [ -e "$D/vrm" ] || printf '%s\n' ddspike11-1215000000-a-cfg ddspike11-1215000001-b-cfg notours-cfg ;;
+"volume inspect") eval "last=\${$#}"; case $last in ddspike11-1215000001-b-cfg) echo 20261215T000001Z ;; *) echo 20261215T000000Z ;; esac ;;
 "volume rm") : > "$D/vrm" ;;
 "image inspect") exit 0 ;;
-"run --rm") case "$*" in *"auth logout"*) echo 'Successfully logged out from your Anthropic account.' ;; *credentials*) echo /v/.credentials.json ;; esac ;;
+"run --rm")
+  case "$*" in
+  *"auth logout"*)
+    if [ -e "$D/hang" ]; then trap '' TERM; sleep 30 > /dev/null 2>&1 < /dev/null & wait; fi
+    echo 'Successfully logged out from your Anthropic account.' ;;
+  *credentials*) echo /v/.credentials.json ;;
+  esac ;;
 esac
 exit 0
 `
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	out := runSh(t, `cleanup_run 20261215T000000Z`, "PATH="+bin+":"+os.Getenv("PATH"))
-	if !strings.Contains(out, "removed every container and volume; logout of ddspike11-1215000000-a-cfg: Successfully logged out") {
+	return "PATH=" + bin + ":" + os.Getenv("PATH")
+}
+
+// Cleanup, the exit trap's and sweep's: End the sessions, stop the
+// containers, log out every config volume of this run holding a credential,
+// and only then remove anything. Against a docker that records what it is
+// asked. The negatives: another run's volume and a foreign-named one are
+// never logged out, even listed.
+func TestCleanupLogsOutBeforeRemoving(t *testing.T) {
+	d := t.TempDir()
+	path := cleanupStub(t, d)
+	out := runSh(t, `P=ddspike11-1215999999 CI_IMAGE=dd-spike-11b-claudeimage:test; cleanup_run 20261215T000000Z`, path)
+	if !strings.Contains(out, "logout of ddspike11-1215000000-a-cfg: Successfully logged out") {
 		t.Fatalf("cleanup said %q", out)
+	}
+	if !strings.Contains(out, "logout of ddspike11-1215000001-b-cfg: refused: ddspike11-1215000001-b-cfg is not run 20261215T000000Z's") {
+		t.Fatalf("another run's volume was not refused: %q", out)
 	}
 	b, err := os.ReadFile(filepath.Join(d, "log"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	log := string(b)
+	var logouts []string
+	for _, l := range strings.Split(log, "\n") {
+		if strings.Contains(l, "auth logout") {
+			logouts = append(logouts, l)
+		}
+	}
+	if len(logouts) != 1 || !strings.Contains(logouts[0], "source=ddspike11-1215000000-a-cfg,") || !strings.Contains(logouts[0], "--init") {
+		t.Fatalf("want one logout, of this run's volume, with --init; got %q", logouts)
+	}
+	if strings.Contains(log, "-v notours-cfg:") {
+		t.Fatalf("a foreign-named volume was even looked at:\n%s", log)
+	}
 	at := func(s string) int {
 		i := strings.Index(log, s)
 		if i < 0 {
@@ -435,11 +488,43 @@ exit 0
 	if !(term < stop && stop < logout && logout < at("rm -f") && logout < rm) {
 		t.Fatalf("out of order (End %d, stop %d, logout %d, remove %d):\n%s", term, stop, logout, rm, log)
 	}
-	// Sweep's dry run says the same.
 	bash := need(t, "bash")
 	dry, err := exec.Command(bash, "run.sh", "sweep", "--run", "20261215T000000Z", "--dry-run").CombinedOutput()
 	if err != nil || !strings.Contains(string(dry), "log out every config volume of it still holding a credential") {
 		t.Fatalf("sweep's dry run: %v\n%s", err, dry)
+	}
+	dry, err = exec.Command(bash, "run.sh", "sweep", "--dry-run").CombinedOutput()
+	if err != nil || !strings.Contains(string(dry), "the sibling harness-11-per-workspace's alike") {
+		t.Fatalf("sweep's dry run (every run) does not say it reaches the sibling's volumes: %v\n%s", err, dry)
+	}
+}
+
+// A logout that hangs, ignoring SIGTERM, ends at the bound: the helper is
+// removed by its name, the volume is recorded as not logged out, and the
+// cleanup goes on to remove everything.
+func TestCleanupBoundsAHungLogout(t *testing.T) {
+	d := t.TempDir()
+	path := cleanupStub(t, d)
+	if err := os.WriteFile(filepath.Join(d, "hang"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	out := runSh(t, `P=ddspike11-1215999999 CI_IMAGE=dd-spike-11b-claudeimage:test; cleanup_run 20261215T000000Z`, path, "DDS11B_HELPER_TIMEOUT=1", "DDS11B_HELPER_KILL=1")
+	if took := time.Since(start); took > 15*time.Second {
+		t.Fatalf("cleanup took %v against a 1 s bound (+1 s kill)", took)
+	}
+	if !strings.Contains(out, "ddspike11-1215000000-a-cfg: NOT logged out (NOT done: timed out after 1 s") || !strings.Contains(out, "revoke its login at claude.ai by hand") {
+		t.Fatalf("cleanup said %q", out)
+	}
+	b, err := os.ReadFile(filepath.Join(d, "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^rm -f ddspike11-[0-9]{10}-logout-[0-9]+-[0-9]+$`).Match(b) {
+		t.Fatalf("the hung helper was not removed by its name:\n%s", b)
+	}
+	if !strings.Contains(string(b), "volume rm ddspike11-1215000000-a-cfg") {
+		t.Fatalf("the cleanup did not go on to remove the volume:\n%s", b)
 	}
 }
 

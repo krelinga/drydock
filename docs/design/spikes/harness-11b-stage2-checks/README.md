@@ -28,7 +28,7 @@ cd docs/design/spikes/harness-11b-stage2-checks
 ./run.sh owner --dry-run     # the owner's whole run
 ./run.sh owner               # L1 and L1h, then checks 2-4 signed in: about 1 h 45 min, two sign-ins
 ./run.sh sweep --run <id>    # after a run killed with SIGKILL: log out and remove that run's leftovers
-./run.sh sweep               # every run's, then the dd-spike-11b-claudeimage image
+./run.sh sweep               # every run's, the sibling's included (logged out too), then the claudeimage builds
 go test ./docs/design/spikes/harness-11b-stage2-checks   # the harness's own checks (no Docker)
 ```
 
@@ -95,9 +95,16 @@ shim and the wrapper as the mode will.
 for it, stops this run's containers, logs out every config volume that still holds a credential
 (claudeimage's build, the logout helper's flags), then removes the containers and volumes, and
 writes the record. **After a SIGKILL**, `./run.sh sweep --run <id>` runs the same cleanup, logout
-included, so no login of the run is left listed. If the logout cannot run there (no `go` to build
-claudeimage's image), sweep says *NOT logged out* for that volume: revoke that login at claude.ai
-by hand.
+included, so no login of the run is left listed. A logout only ever reaches a volume named as
+this harness's and carrying the run's own label. If it cannot run (no `go` to build claudeimage's
+image) or times out (60 s), the record says *NOT logged out* for that volume: revoke that login at
+claude.ai by hand.
+
+**`./run.sh sweep` with no `--run`** reaches every run labelled `dd-spike-11`, which includes
+**the sibling harness's** (`harness-11-per-workspace`, the same label): it logs out the sibling's
+config volumes that still hold a credential too, before removing them. Those are throwaway logins
+as well. It refuses while any run is running; with `--all-running` it goes ahead, and then logs out
+a sibling run **still in progress**, mid-measurement. Use `--run <id>` to touch one run only.
 
 ## S1 and S6: owner steps, not scripted
 
@@ -190,9 +197,17 @@ Every question the run can ask, by id; the record keeps each answer verbatim.
 - **The logout helper** is claudeimage's image, built from `internal/claudeimage`'s own Dockerfile
   text (`go run ./claudeimage`), run with the login helper's flags: Drydock's uid, `--cap-drop
   ALL`, `--read-only`, the volume at `/home/vscode/.claude`, the environment given whole. It is
-  tagged `dd-spike-11b-claudeimage`, **never Drydock's own `drydock-claude:<v>-<hash>`**: on a
-  Drydock host an image under that tag would stand in for the one Drydock's `Ensure` builds, and
-  would show in S1's `docker image ls drydock-claude`. `sweep` with no `--run` removes it.
+  tagged `dd-spike-11b-claudeimage:<v>-<hash>`, Drydock's own version-and-hash suffix
+  (`go run ./claudeimage -tag`) in this harness's repository: a bump of the pinned version or the
+  base is a new tag, so an old build is never reused, and it is **never Drydock's own
+  `drydock-claude:<v>-<hash>`**, which on a Drydock host would stand in for the image Drydock's
+  `Ensure` builds and would show in S1's `docker image ls drydock-claude`. `sweep` with no `--run`
+  removes every `dd-spike-11b-claudeimage` image.
+- **Every helper run is bounded.** `timeout` alone does not bound `docker run`: it signals the CLI,
+  which waits on the container, and node as PID 1 ignores SIGTERM. So the helper runs with
+  `--init`, under a name the harness's guard admits (`ddspike11-<run>-logout-<n>`), with
+  `timeout -k 10 60`; a helper still there after that is removed by name, and its volume is
+  recorded *NOT logged out … revoke its login at claude.ai by hand*. The cleanup then goes on.
 - **The broker** is the sibling's stand-in; `standin-claude` (the sibling's) runs only in the
   host-side wrapper tests.
 - **"Rebuild"** is the container removed and a new one started from the same image on the same
@@ -223,9 +238,11 @@ Every question the run can ask, by id; the record keeps each answer verbatim.
 - `harness_test.go` — shellcheck (a positive control first), the dry runs (`offline`, `owner`,
   `l1`, `l1 --no-l1h`) against `testdata/dry-run-*.golden` with a `docker`, `go` and `curl` that
   fail the test if called, the questions here against `run.sh`'s, the record's rows against the
-  report's, claudeimage's Dockerfile against `internal/claudeimage`, the verdicts, the sign-in
-  check feeding the scrub list in the parent shell, the cleanup's order against a recording
-  `docker` (End, stop, logout, then removal) and sweep's dry run saying so, the shim on the host
+  report's, claudeimage's Dockerfile and tag against `internal/claudeimage`, the verdicts, the
+  sign-in check feeding the scrub list in the parent shell, the cleanup against a recording
+  `docker` (End, stop, logout, then removal; another run's volume and a foreign-named one never
+  logged out; a logout hanging past SIGTERM ended at the bound and recorded *NOT logged out*) and
+  sweep's dry runs saying so, the shim on the host
   (fresh volume, the version rule, the image's own directory, a uid that does not own the volume,
   eight first runs racing) and the wrapper on the host against the sibling's `standin-claude` and the Feature's real
   `drydock-secrets` (the record, the transcript rule, `--resume <newest>`, the outage parking open,
