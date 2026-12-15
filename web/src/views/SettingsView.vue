@@ -185,7 +185,16 @@ async function signOut(everywhere: boolean): Promise<void> {
 
     <!-- The shared Claude login (design §7.3, frontend §5). The fleet banner's
          one Sign in to Claude lands here. -->
-    <section id="claude" class="block" aria-labelledby="claude-h" data-test="claude-identity">
+    <!-- The per-workspace mode has no fleet-wide login: each workspace signs
+         in on its own card (per-workspace-claude design). -->
+    <section v-if="identity.perWorkspace" id="claude" class="block" aria-labelledby="claude-h" data-test="claude-per-workspace">
+      <div class="sec-label"><span id="claude-h">Claude</span></div>
+      <p class="state-line">
+        Each workspace has its own Claude Code login, on a volume of its own: sign in, and start a session, from the
+        workspace's card. Deleting a workspace logs it out.
+      </p>
+    </section>
+    <section v-else id="claude" class="block" aria-labelledby="claude-h" data-test="claude-identity">
       <div class="sec-label"><span id="claude-h">Claude</span></div>
       <p class="state-line" data-test="claude-state">{{ identitySentence(id) }}</p>
       <dl v-if="id !== null" class="facts">

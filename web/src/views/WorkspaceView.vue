@@ -41,6 +41,8 @@ import PortCount from '../components/PortCount.vue'
 import ResourceLine from '../components/ResourceLine.vue'
 import ReadOnlyNote from '../components/ReadOnlyNote.vue'
 import OpenInVSCode from '../components/OpenInVSCode.vue'
+import ClaudeSection from '../components/ClaudeSection.vue'
+import { useIdentityStore } from '../stores/identity'
 import { githubAccess } from '../lib/githubAccess'
 import * as api from '../api/client'
 import type { BuildLogBody } from '../core/types'
@@ -62,7 +64,7 @@ const id = computed(() => String(route.params.id ?? ''))
 const ws = computed(() => stream.entities.workspaces[id.value] ?? null)
 const deleted = computed(() => stream.entities.gone[id.value] !== undefined)
 const load = computed(() => workspaces.detail[id.value] ?? { status: 'idle', error: null })
-const status = computed(() => (ws.value !== null ? cardStatus(ws.value, stream.entities.identity?.state ?? null) : null))
+const status = computed(() => (ws.value !== null ? cardStatus(ws.value, stream.entities.identity?.state ?? null, identity.perWorkspace || ws.value.claude !== null) : null))
 /** The preview the device was opening when authorize sent it here, if it is this workspace's. */
 const openedPreview = computed(() => {
   const q = route.query.preview
@@ -181,6 +183,7 @@ const runRows = computed(() => {
   return names.map((step) => ({ step, title: actionStepTitle(step), rec: r.steps[step] ?? null }))
 })
 const RUN_TITLE: Record<string, string> = { stop: 'Stop', delete: 'Delete' }
+const identity = useIdentityStore()
 
 // Rebuild beside the card's action, where it can work and is not already it:
 // from running or stopped, with no stop in progress (design §5).
@@ -273,6 +276,7 @@ watch(id, () => {
         <p v-if="status.since" class="note" data-test="waiting-since">Waiting since {{ relativeTime(status.since) }}.</p>
         <WorkspaceAction :workspace="ws" :action="status.action" :link="status.link" primary />
         <OpenInVSCode :workspace="ws" note />
+        <ClaudeSection v-if="identity.perWorkspace || ws.claude !== null" :workspace="ws" />
         <dl class="facts">
           <div><dt>Workspace</dt><dd class="mono">{{ ws.id }}</dd></div>
           <div v-if="ws.containerId"><dt>Container</dt><dd class="mono" :title="ws.containerId">{{ shortId(ws.containerId) }}</dd></div>

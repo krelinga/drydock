@@ -321,6 +321,19 @@ exit 0
 `, { mode: 0o755 })
   }
 
+  /**
+   * The Claude Code mode `drydock serve` is started in. Shared unless a spec
+   * switches it (claudemode.spec.ts: stop, `drydock claude-mode`, start), as
+   * an operator would.
+   */
+  claudeMode: 'shared' | 'per-workspace' = 'shared'
+
+  /** `drydock claude-mode` against this stack's database: Drydock must be stopped. */
+  setClaudeMode(mode: 'shared' | 'per-workspace'): void {
+    execFileSync(this.bin, ['claude-mode', '--db', this.db, mode], { stdio: ['ignore', 'ignore', 'inherit'] })
+    this.claudeMode = mode
+  }
+
   async startDrydock(): Promise<void> {
     const log = path.join(this.root, 'drydock.log')
     const out = openSync(log, 'a')
@@ -340,6 +353,7 @@ exit 0
       '--label-prefix', this.labelPrefix,
       '--secrets-key', this.secretsKey,
       '--claude-volume', this.claudeVolume,
+      '--claude-mode', this.claudeMode,
     ], { stdio: ['ignore', out, out], env: { ...process.env, PATH: `${this.fakeBin}:${process.env.PATH ?? ''}` } })
     const sock = path.join(this.run, 'http.sock')
     await waitFor('drydock serve', () => unixAnswers(sock, UI_HOST), log)

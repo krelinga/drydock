@@ -14,7 +14,7 @@ assets); an adversarial security review (`docs/design/security-review.md`); an e
 non-root Docker (`docs/design/rootless-docker/`, declined for now); options for keeping Claude Code
 current without a manual bump each time (`docs/design/claude-updates/`, proposed); an exploration of
 one Claude Code per workspace, run in tmux and signed in through a web terminal
-(`docs/design/per-workspace-claude/`, the owner's decisions recorded, not built); and eleven spikes with
+(`docs/design/per-workspace-claude/`, the owner's decisions recorded, built as `--claude-mode per-workspace`); and eleven spikes with
 re-runnable harnesses under `docs/design/spikes/`. Read the overall design before making
 architectural decisions — most "why is it like this?" questions are answered there. When a change
 contradicts it, update the doc in the same change.
@@ -389,11 +389,11 @@ These come from §2 (Claude Code constraints) and §13.5 (non-negotiables). Most
   on `2.1.289`.** **Re-run all four Claude Code harnesses (`00`–`03`) on every bump** and update the
   version here, in the Feature, in `internal/classify`, in `internal/claudetest` (with its pins), and
   in each spike report. Spike `04` is about browser behaviour and has its own trigger (testing §11.6).
-  **This holds in full for the shared mode, which is the only one built.** The per-workspace mode
-  (per-workspace-claude design, decision 11; not built) departs from it deliberately: there the
+  **This holds in full for the shared mode.** The per-workspace mode
+  (per-workspace-claude design, decision 11) departs from it deliberately: there the
   session runs the user-level install Claude Code's updater keeps on the workspace's own volume, and
   the Feature's pin is only the first boot's fallback. That exception covers only that mode's
-  workspaces, and takes effect only once it is built.
+  workspaces.
 - **The shared credential volume must be a local Docker volume — never NFS or CIFS.** Claude Code's
   cross-container refresh lock is a `mkdir(2)` lockfile at `$CLAUDE_CONFIG_DIR/.oauth_refresh.lock`,
   and network filesystems do not make `mkdir` atomic (Spike 00). Enforced twice: step 4 refuses a
@@ -492,7 +492,7 @@ Design §14 orders the phases so the riskiest unknown resolves first.
    `--spawn worktree` or sub-agent worktree under the clone needs no trust record of its own; S6, a
    Console login, the owner skipped). Logins coexist, refresh and
    resume hold, and one login can take over another workspace's app session (one trust domain).
-   The owner decided the three gaps it left, all for the per-workspace mode (not built): auto-update
+   The owner decided the three gaps it left, all for the per-workspace mode (since built): auto-update
    to be made to work there (the updater's install kept on the workspace's volume, run through a
    Feature shim), a restart to resume the newest conversation in the folder, and a delete to log out
    first; what each rests on unmeasured is for stage 2's first PR, or the owner after the switch, to

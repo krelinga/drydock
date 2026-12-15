@@ -68,8 +68,8 @@
 // a rebuild keeps it, and a delete removes it in a claude_volume sub-step
 // after its broker socket closes — refusing, and keeping, one labelled for
 // anything else. Provisioning then never makes, mounts or removes the shared
-// volume (Sign in and the identity watch still use it until stage 2 moves
-// them into the workspace's container). Step 7
+// volume (Sign in and the sign-in check are the workspace's own, in its
+// container: internal/wsclaude). Step 7
 // also reads the Feature's own record of its options (FeatureEnvPath),
 // refusing requireBroker false and a claudeMode other than Drydock's — a
 // repository can declare the Drydock Feature and set its options itself —
@@ -366,8 +366,8 @@ type Provisioner struct {
 	// volume (container.EnsureWorkspaceClaudeVolume) in place of the shared
 	// one, up mounts that at the same CLAUDE_CONFIG_DIR, and a delete removes
 	// it (SubClaudeVolume). Provisioning then never makes, mounts or removes
-	// ClaudeVolume, the shared volume; Sign in and the identity watch, which
-	// are not provisioning, still use it until stage 2 moves them.
+	// ClaudeVolume, the shared volume; Sign in and the sign-in check run in
+	// the workspace's own container (internal/wsclaude).
 	PerWorkspaceClaude bool
 	// ClaudeLogout is the per-workspace mode's logout on delete (decision
 	// 13): `claude auth logout` with the workspace's own config, by exec in

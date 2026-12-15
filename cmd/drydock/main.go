@@ -157,7 +157,7 @@ func serve(args []string) int {
 	fs.StringVar(&cfg.BotEmail, "bot-email", cfg.BotEmail, "git user.email in workspaces: <bot-user-id>+<app-slug>[bot]@users.noreply.github.com")
 	fs.DurationVar(&cfg.ProvisionTimeout, "provision-timeout", cfg.ProvisionTimeout, "how long one clone-to-running run may take")
 	fs.StringVar(&cfg.CleanupImage, "cleanup-image", cfg.CleanupImage, "image, pinned by digest, a delete runs as root to remove files the drydock user cannot")
-	fs.Var(&cfg.ClaudeMode, "claude-mode", "how workspaces run Claude Code: shared (one login on --claude-volume for every workspace) or per-workspace (a config volume and login each; refused until it is built); recorded at first run, and changed only by `drydock claude-mode` while no workspace exists")
+	fs.Var(&cfg.ClaudeMode, "claude-mode", "how workspaces run Claude Code: shared (one login on --claude-volume for every workspace) or per-workspace (a config volume and login each); recorded at first run, and changed only by `drydock claude-mode` while no workspace exists")
 	fs.StringVar(&cfg.ClaudeVolume, "claude-volume", cfg.ClaudeVolume, "the shared Claude credential volume every workspace mounts and the identity watch reads (a local Docker volume, never NFS; made if absent)")
 	fs.StringVar(&cfg.ClaudeBaseImage, "claude-base-image", cfg.ClaudeBaseImage, "image, pinned by digest, Drydock builds its Claude Code image from")
 	fs.DurationVar(&cfg.IdentityInterval, "identity-interval", cfg.IdentityInterval, "how often to check the shared Claude login")

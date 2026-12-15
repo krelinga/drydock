@@ -27,6 +27,8 @@ import ReadOnlyNote from '../components/ReadOnlyNote.vue'
 import OpenInVSCode from '../components/OpenInVSCode.vue'
 import WorkspaceAction from '../components/WorkspaceAction.vue'
 import WorkspaceIdentityNote from '../components/WorkspaceIdentityNote.vue'
+import ClaudeSection from '../components/ClaudeSection.vue'
+import { useIdentityStore } from '../stores/identity'
 import { catalogEvent, useCatalogStore, type CatalogRow } from '../stores/catalog'
 import { becameRunning, type Workspace } from '../core/reducer'
 import { useStreamStore } from '../stores/stream'
@@ -52,10 +54,13 @@ useStreamRefetch({ refetch: () => workspaces.loadList(), when: (ev) => becameRun
 // The fleet's Claude login (frontend §6.6), from the identity store #37's
 // watch feeds: it overrides the session half of every running card.
 const stream = useStreamStore()
-const status = (w: Workspace) => cardStatus(w, stream.entities.identity?.state ?? null)
+const status = (w: Workspace) => cardStatus(w, stream.entities.identity?.state ?? null, perWorkspace(w))
+// The per-workspace mode: each running card carries its own Claude half.
+const identity = useIdentityStore()
+const perWorkspace = (w: Workspace) => identity.perWorkspace || w.claude !== null
 // A row's action at the cap: Clone (or a Start) becomes the pointer to Stop.
 const shownRowAction = (r: CatalogRow) => {
-  const a = rowAction(r)
+  const a = rowAction(r, r.workspace !== null && perWorkspace(r.workspace))
   return a === 'clone' ? withRoom('clone', null, catalog.capacity.full) : a
 }
 const wsLink = (w: Workspace) => ({ name: 'workspace', params: { id: w.id } })
@@ -95,6 +100,7 @@ function rowNote(r: CatalogRow): string | null {
             </span>
           </div>
           <p v-if="status(r.workspace).note" class="detail">{{ status(r.workspace).note }}</p>
+          <ClaudeSection v-if="perWorkspace(r.workspace)" :workspace="r.workspace" compact />
           <ResourceLine :workspace="r.workspace" />
           <PortCount :workspace="r.workspace" />
           <ReadOnlyNote :workspace="r.workspace" />
@@ -202,7 +208,7 @@ function rowNote(r: CatalogRow): string | null {
             />
             <MakeRoom v-else-if="shownRowAction(r) === 'make_room'" />
             <WorkspaceAction
-              v-else-if="r.workspace" :workspace="r.workspace" :action="rowAction(r) as CardAction"
+              v-else-if="r.workspace" :workspace="r.workspace" :action="rowAction(r, perWorkspace(r.workspace)) as CardAction"
               :link="status(r.workspace).link"
             />
             <p v-if="rowNote(r)" class="detail" data-test="removed-note">

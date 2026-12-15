@@ -13,7 +13,9 @@ import { FakeEventSource } from '../test/fakeEventSource'
 import { freshBackend, settle, useMockApi } from '../test/setup'
 import { playScript, WS_FAILED, WS_RUNNING, type MockBackend } from '../mocks/backend'
 import { useStreamStore } from './stream'
-import { deleteKey, rebuildKey, sessionKey, settlesJob, startKey, stopKey, useWorkspacesStore } from './workspaces'
+import {
+  claudeCheckKey, claudeSessionKey, deleteKey, rebuildKey, sessionKey, settlesJob, startKey, stopKey, useWorkspacesStore,
+} from './workspaces'
 
 useMockApi()
 
@@ -142,5 +144,43 @@ describe('the mock ends every job with one workspace.job, as the server does', (
     expect(kinds.indexOf('workspace.job')).toBeLessThan(kinds.indexOf('workspace.action'))
     expect(kinds[kinds.length - 1]).toBe('workspace.job')
     expect(deleteKey(WS_RUNNING) in stream.inFlight).toBe(false)
+  })
+})
+
+describe('the per-workspace presses (per-workspace-claude design)', () => {
+  it('New, End and Restart session each settle on their own job kind', async () => {
+    freshBackend({ signedIn: true, scriptMode: 'manual' })
+    const stream = useStreamStore()
+    const ws = useWorkspacesStore()
+    const cases: Array<[() => Promise<void>, string, string]> = [
+      [() => ws.newClaudeSession(WS_RUNNING), 'session_new', 'session_end'],
+      [() => ws.endClaudeSession(WS_RUNNING), 'session_end', 'session_restart'],
+      [() => ws.restartClaudeSession(WS_RUNNING), 'session_restart', 'session_new'],
+    ]
+    for (const [press, kind, other] of cases) {
+      await press()
+      expect(claudeSessionKey(WS_RUNNING) in stream.inFlight).toBe(true)
+      stream.receive(jobEnd(WS_RUNNING, other))
+      expect(claudeSessionKey(WS_RUNNING) in stream.inFlight).toBe(true)
+      stream.receive(jobEnd(WS_RUNNING, kind, 'ok'))
+      expect(claudeSessionKey(WS_RUNNING) in stream.inFlight).toBe(false)
+    }
+  })
+
+  it('Check now settles on its verdict or claude_checked, never on a periodic check', async () => {
+    freshBackend({ signedIn: true, scriptMode: 'manual' })
+    const stream = useStreamStore()
+    const ws = useWorkspacesStore()
+    const ev = (kind: string, data: Record<string, unknown> = {}): StreamEvent => ({
+      id: stream.lastEventId + 1, level: 'info', kind, message: 'm', workspace_id: WS_RUNNING, data, at: new Date().toISOString(),
+    })
+    for (const settling of ['workspace.claude', 'workspace.claude_checked']) {
+      await ws.checkClaude(WS_RUNNING)
+      expect(claudeCheckKey(WS_RUNNING) in stream.inFlight).toBe(true)
+      stream.receive(ev(settling, { source: 'periodic' }))
+      expect(claudeCheckKey(WS_RUNNING) in stream.inFlight).toBe(true)
+      stream.receive(ev(settling))
+      expect(claudeCheckKey(WS_RUNNING) in stream.inFlight).toBe(false)
+    }
   })
 })

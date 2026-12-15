@@ -21,7 +21,7 @@ path, so it runs *the* reducer, not a similar one. It holds `types.ts` (the wire
 and `resources.ts`, `settle.ts` (each action's `OVER` predicate and its `settles*`, re-exported by
 the stores so no call site names it), `marks.ts` (the in-flight marks, on an injected `Clock`),
 `errors.ts` (`ApiError`, re-exported by `api/client.ts`), `messages.ts` (sentence per error code),
-and `lib/` — `workspaceCard`, `capacity`, `identity`, `portDiagnosis`, `time`, `approval` (what a
+and `lib/` — `workspaceCard`, `claudeCard`, `capacity`, `identity`, `portDiagnosis`, `time`, `approval` (what a
 host-access request says, rendered by the web card and the extension's review document alike)
 and `text` (`escapeFormat`: control, separator and Unicode format characters in
 repository-written text shown as `\uXXXX`, so none can forge a line or reorder what is read).
@@ -102,7 +102,7 @@ event id. Unknown is *"—"*, never 0; stale says so; memory only for `running`.
   `components/WorkspaceAction.vue`, chosen by `core/lib/workspaceCard.ts`.
 - `core/lib/workspaceCard.ts` is §6.1's table as a pure function of both halves: `supervisorHalf()`
   reads the reducer's supervisor entity (`supervisor.state` events, the views' `supervisor`), never
-  `workspace.state`, and `cardStatus(w, fleet)` takes the fleet login (`stream.entities.identity`)
+  `workspace.state`, and `cardStatus(w, fleet, perWorkspace)` takes the fleet login (`stream.entities.identity`)
   for §6.6's override: a signed-out fleet leaves the card *Running* with no session action, and
   *"Waiting on Claude sign-in."* is `WorkspaceIdentityNote`'s alone, never also the card's line. A
   view with no `supervisor` field (a server older than Phase 5) keeps the workspace half. The
@@ -146,6 +146,20 @@ event id. Unknown is *"—"*, never 0; stale says so; memory only for `running`.
   re-attaches when its stream drops (a new id starts clean; one that ended while the stream was
   down shows its `terminal.ended`, kept off the event stream, or says it ended unseen). Frames
   are never entities. The code-paste handshake it replaced is gone, reducer field and all (S7).
+- **The per-workspace mode** (per-workspace-claude design). The server answers `GET
+  /api/auth/claude` `409 claude_per_workspace`, which `stores/identity.ts` records as
+  `perWorkspace` (configuration, not entity state): no fleet banner, and Settings' Claude section
+  says each workspace signs in on its own card. A workspace's `claude` (its `ClaudeView`) is an
+  entity field written by views and `workspace.claude` (the whole view each time, newest wins);
+  *Restart to apply secret changes* is the server's `secrets_changed` or, live, a `secret.*` event
+  newer than the session's start (`reducer.secretsChanged`, the server's rule). `lib/claudeCard.ts`
+  maps it to a line and the presses that can work, which `components/ClaudeSection.vue` renders
+  (compact on the running card, whole on the workspace's page, the `tmux attach -t drydock` line
+  included); `cardStatus(w, fleet, perWorkspace)` then never offers the shared mode's session
+  server. New, End and Restart session settle on their `workspace.job` (`session_new`,
+  `session_end`, `session_restart`); *Check now* on its `workspace.claude` or
+  `workspace.claude_checked`, never a periodic one. Sign in and View session open the workspace's
+  own terminal (`POST /api/terminals` with `workspace_id`), whose page leads back to the workspace.
 
 ## Ports: `src/components/PortsPanel.vue`, `src/stores/ports.ts`
 

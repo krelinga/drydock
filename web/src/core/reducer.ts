@@ -275,6 +275,63 @@ export interface Workspace {
   vscode: VSCode | null
   /** The snapshot position that last wrote `vscode`. */
   vscodeAt: number
+  /**
+   * The workspace's own Claude Code in the per-workspace mode — its sign-in
+   * and its session — or null (the shared mode, or nothing known yet). Every
+   * workspace.claude event carries the whole of it, so the newest wins.
+   */
+  claude: Claude | null
+  /** The event id (or snapshot position) that last wrote `claude`. */
+  claudeAt: number
+}
+
+/** A workspace's own Claude Code (internal/workspace ClaudeView), validated. */
+export interface Claude {
+  signin: 'signed_in' | 'signed_out' | 'no_organization' | 'unknown' | null
+  signinCheckedAt: string | null
+  session: 'none' | 'running' | 'backoff' | 'parked' | 'unknown' | null
+  sessionStartedAt: string | null
+  sessionDetail: string | null
+  version: string | null
+  versionFallback: boolean
+  /** As the server derived it when it wrote this; see `secretsChanged`. */
+  secretsChanged: boolean
+}
+
+const SIGNINS = ['signed_in', 'signed_out', 'no_organization', 'unknown'] as const
+const SESSIONS = ['none', 'running', 'backoff', 'parked', 'unknown'] as const
+
+/** A ClaudeView as the server sends it, held to its words; null for anything else. */
+export function toClaude(v: unknown): Claude | null {
+  if (v === null || typeof v !== 'object') return null
+  const c = v as Record<string, unknown>
+  const signin = (SIGNINS as readonly unknown[]).includes(c.signin) ? c.signin as Claude['signin'] : null
+  const session = (SESSIONS as readonly unknown[]).includes(c.session) ? c.session as Claude['session'] : null
+  return {
+    signin, signinCheckedAt: str(c.signin_checked_at), session, sessionStartedAt: str(c.session_started_at),
+    sessionDetail: str(c.session_detail), version: str(c.version), versionFallback: c.version_fallback === true,
+    secretsChanged: c.secrets_changed === true,
+  }
+}
+
+/** Whether a workspace's session is one a secret change reaches only through a restart. */
+export function sessionLive(c: Claude | null): boolean {
+  return c !== null && (c.session === 'running' || c.session === 'backoff' || c.session === 'parked')
+}
+
+/**
+ * *Restart to apply secret changes* (per-workspace-claude design, *Secrets*):
+ * the server's verdict when it wrote the workspace, or a secret change seen
+ * on the stream since the live session started — secret.* events write no
+ * workspace.claude, so a client following the stream derives it from them,
+ * by the same rule (internal/workspace's markSecrets).
+ */
+export function secretsChanged(w: Workspace, e: Entities): boolean {
+  const c = w.claude
+  if (!sessionLive(c)) return false
+  if (c!.secretsChanged) return true
+  return e.secretsChangedAt !== null && c!.sessionStartedAt !== null &&
+    Date.parse(e.secretsChangedAt) > Date.parse(c!.sessionStartedAt)
 }
 
 /** A workspace's VS Code link (internal/vscode): validated, never taken raw. */
@@ -482,6 +539,12 @@ export interface Entities {
    * reopens the stream, and the reopen refetches the list.
    */
   cap: number | null
+  /**
+   * The time of the newest secret.created, secret.rotated, secret.grants or
+   * secret.deleted seen on the stream, or null: what `secretsChanged`
+   * compares a live session's start with.
+   */
+  secretsChangedAt: string | null
   /** Null until GET /api/auth/claude or an auth.identity event has been applied. */
   identity: ClaudeIdentity | null
   /** The event id (or snapshot position) that last wrote `identity`. */
@@ -540,6 +603,7 @@ export function emptyEntities(): Entities {
     secretFault: null,
     secretFaultAt: 0,
     cap: null,
+    secretsChangedAt: null,
     identity: null,
     identityAt: 0,
     resources: {},
@@ -706,7 +770,7 @@ function stub(id: string): Workspace {
     steps: {}, containerId: null, createdAt: null, adopted: false, stateAt: 0, stepAt: 0, containerAt: 0,
     action: null, lastAction: null, stateEventId: 0,
     supervisor: null, supervisorAt: 0, supervisorKnown: false, session: null, sessionAt: 0, approval: null,
-    vscode: null, vscodeAt: 0,
+    vscode: null, vscodeAt: 0, claude: null, claudeAt: 0,
   }
 }
 
@@ -886,6 +950,10 @@ function applyEvent(prev: Entities, ev: StreamEvent): Entities {
     }
   }
 
+  if (ev.kind === 'secret.created' || ev.kind === 'secret.rotated' || ev.kind === 'secret.grants' || ev.kind === 'secret.deleted') {
+    const changed = base.secretsChangedAt === null || Date.parse(ev.at) > Date.parse(base.secretsChangedAt)
+    if (changed) return applySecretEvent({ ...base, secretsChangedAt: ev.at }, ev)
+  }
   if (ev.kind.startsWith('secret.')) return applySecretEvent(base, ev)
   if (ev.kind === 'api_token.created' || ev.kind === 'api_token.revoked') return applyTokenEvent(base, ev)
   if (ev.kind.startsWith('auth.identity')) return applyIdentityEvent(base, ev)
@@ -999,6 +1067,12 @@ function applyEvent(prev: Entities, ev: StreamEvent): Entities {
     case 'workspace.action':
       next = withAction(next, ev)
       break
+    case 'workspace.claude': {
+      // The whole ClaudeView, every time: the newest replaces it.
+      const c = toClaude(data.claude)
+      if (c !== null && ev.id > cur.claudeAt) next = { ...next, claude: c, claudeAt: ev.id }
+      break
+    }
     case 'workspace.adopted': {
       // A known row matched to its container at boot; the state is unchanged.
       const containerId = str(data.container_id)
@@ -1262,9 +1336,17 @@ function mergeView(cur: Workspace | undefined, at: number, v: WorkspaceView): Wo
     vscode = toVSCode(v.vscode)
     vscodeAt = at
   }
+  // Claude: by the rule every field has. A body without the field (an older
+  // server) says nothing either way.
+  let claude = base.claude
+  let claudeAt = base.claudeAt
+  if (v.claude !== undefined && base.claudeAt <= at) {
+    claude = toClaude(v.claude)
+    claudeAt = at
+  }
   return {
     ...base,
-    vscode, vscodeAt,
+    vscode, vscodeAt, claude, claudeAt,
     supervisor, supervisorAt, supervisorKnown, session, sessionAt,
     action: staleRun ? null : base.action,
     lastAction,

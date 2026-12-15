@@ -101,6 +101,7 @@ export const OVER = {
  * (internal/provision's Job* kinds) — one per button that starts a job.
  */
 export type JobKind = 'create' | 'start' | 'rebuild' | 'approve' | 'stop' | 'delete' | 'supervisor'
+  | 'session_new' | 'session_end' | 'session_restart'
 
 /**
  * The end of the job a press started: a `workspace.job` of this kind, for
@@ -113,6 +114,18 @@ export type JobKind = 'create' | 'start' | 'rebuild' | 'approve' | 'stop' | 'del
  */
 export function settlesJob(id: string, kind: JobKind, since: number): (ev: StreamEvent) => boolean {
   return (ev) => ev.kind === 'workspace.job' && ev.workspace_id === id && ev.id > since && ev.data?.kind === kind
+}
+
+/**
+ * What settles a per-workspace sign-in check someone asked for (*Check now*
+ * on a card): its verdict, `workspace.claude`, or `workspace.claude_checked`
+ * when it could record none — never a periodic check's, which nobody asked
+ * for (`source: "periodic"`).
+ */
+export function settlesClaudeCheck(id: string, since: number): (ev: StreamEvent) => boolean {
+  return (ev) => ev.id > since && ev.workspace_id === id &&
+    (ev.kind === 'workspace.claude' || ev.kind === 'workspace.claude_checked') &&
+    (ev.data ?? {}).source !== 'periodic'
 }
 
 export function settlesBy(id: string, over: (o: Outcome) => boolean): (ev: StreamEvent) => boolean {

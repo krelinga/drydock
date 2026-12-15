@@ -50,6 +50,17 @@ const ended = computed(() => view.value?.state === 'ended')
 const running = computed(() => view.value?.state === 'running' && !endedUnseen.value)
 const otherDevices = computed(() => terminals.open.find((t) => t.terminal_id === id.value && !t.mine) ?? null)
 
+// A workspace's own terminal, in the per-workspace mode: its *Sign in* or
+// its *View session*. It leads back to the workspace, not to Settings, and
+// a sign-in's verdict is the workspace's own.
+const workspaceId = computed(() => view.value?.workspace_id ?? otherDevices.value?.workspace_id ?? null)
+const isSession = computed(() => (view.value?.kind ?? otherDevices.value?.kind) === 'session')
+const title = computed(() => (isSession.value ? 'Claude Code session' : 'Sign in to Claude'))
+const back = computed(() => (workspaceId.value !== null
+  ? { to: { name: 'workspace', params: { id: workspaceId.value } }, label: 'Back to the workspace' }
+  : { to: { name: 'settings', hash: '#claude' }, label: 'Back to Settings' }))
+const wsClaude = computed(() => (workspaceId.value !== null ? stream.entities.workspaces[workspaceId.value]?.claude ?? null : null))
+
 // After a sign-in whose Claude Code exited by itself (an `/exit`), the
 // identity watch checks the volume (S6), and the verdict is the reducer's
 // identity once a check after the end has answered. Any other end — a
@@ -63,8 +74,12 @@ const after = (at: string | null | undefined) => {
 }
 // A check that failed is no verdict on the sign-in: its own sentence.
 const checkFailed = computed(() => (identity.value?.checkError && after(identity.value.checkError.at) ? identity.value.checkError : null))
-const checkedAfterEnd = computed(() => checkFailed.value === null && after(identity.value?.lastCheckedAt))
-const signedIn = computed(() => ['ok', 'expiring', 'expired'].includes(identity.value?.state ?? ''))
+const checkedAfterEnd = computed(() => (workspaceId.value !== null
+  ? after(wsClaude.value?.signinCheckedAt)
+  : checkFailed.value === null && after(identity.value?.lastCheckedAt)))
+const signedIn = computed(() => (workspaceId.value !== null
+  ? wsClaude.value?.signin === 'signed_in'
+  : ['ok', 'expiring', 'expired'].includes(identity.value?.state ?? '')))
 
 let abort: AbortController | null = null
 let retry: ReturnType<typeof setTimeout> | null = null
@@ -240,22 +255,26 @@ function isCursor(i: number): boolean {
 
 <template>
   <main class="page" data-test="terminal" :data-state="view?.state ?? (gone ? 'gone' : 'loading')">
-    <h1 class="title">Sign in to Claude</h1>
+    <h1 class="title">{{ title }}</h1>
 
     <template v-if="gone">
       <div class="msg warn" role="status" data-test="terminal-gone">
         <span class="glyph" aria-hidden="true">!</span>
-        <span v-if="otherDevices">This sign-in terminal is open on another device, and only that device can see it.</span>
+        <span v-if="otherDevices">This terminal is open on another device, and only that device can see it.</span>
         <span v-else>This terminal is not open on this device: it has ended.</span>
       </div>
       <ActionButton v-if="otherDevices" label="End it" :flight-key="endTerminalKey(id)" :run="end" />
-      <RouterLink :to="{ name: 'settings', hash: '#claude' }" class="btn">Back to Settings</RouterLink>
+      <RouterLink :to="back.to" class="btn" data-test="terminal-back">{{ back.label }}</RouterLink>
     </template>
 
     <template v-else>
       <p v-if="view?.state === 'starting' || frame === null" class="state" role="status" data-test="terminal-starting">
         <span class="spinner" aria-hidden="true" />
         Starting Claude Code… The first time, Drydock builds the image it runs in, which can take a few minutes.
+      </p>
+      <p v-else-if="running && isSession" class="note" data-test="session-note">
+        This is the workspace's Claude Code conversation, running in tmux. Leaving this page leaves it running;
+        End session on the workspace ends it. Type in portrait: in landscape the keyboard covers the screen.
       </p>
       <p v-else-if="running" class="note">
         Choose a text style, choose your <b>Claude account</b> to sign in with (not an Anthropic Console
@@ -285,9 +304,9 @@ function isCursor(i: number): boolean {
       <template v-if="endedUnseen">
         <div class="msg warn" role="status" data-test="terminal-ended-unseen">
           <span class="glyph" aria-hidden="true">!</span>
-          <span>The terminal ended while this page was disconnected, so its last screen was not seen. Settings shows whether the sign-in worked.</span>
+          <span>The terminal ended while this page was disconnected, so its last screen was not seen.{{ isSession ? '' : workspaceId !== null ? ' The workspace shows whether the sign-in worked.' : ' Settings shows whether the sign-in worked.' }}</span>
         </div>
-        <RouterLink :to="{ name: 'settings', hash: '#claude' }" class="btn">Back to Settings</RouterLink>
+        <RouterLink :to="back.to" class="btn" data-test="terminal-back">{{ back.label }}</RouterLink>
       </template>
 
       <template v-else-if="ended && view">
@@ -303,14 +322,14 @@ function isCursor(i: number): boolean {
             <span class="spinner" aria-hidden="true" /> Checking the sign-in…
           </p>
           <p v-else-if="signedIn" class="msg ok" role="status" data-test="signin-ok">
-            <span class="glyph" aria-hidden="true">✓</span><span>Signed in. Every workspace uses this login.</span>
+            <span class="glyph" aria-hidden="true">✓</span><span>{{ workspaceId !== null ? 'Signed in. This workspace uses this login; start a session from its page.' : 'Signed in. Every workspace uses this login.' }}</span>
           </p>
           <p v-else class="msg warn" role="status" data-test="signin-not-claude">
             <span class="glyph" aria-hidden="true">!</span>
             <span>The sign-in ended without a Claude account login. Sign in again and choose your Claude subscription: Remote Control cannot use an Anthropic Console API key.</span>
           </p>
         </template>
-        <RouterLink :to="{ name: 'settings', hash: '#claude' }" class="btn">Back to Settings</RouterLink>
+        <RouterLink :to="back.to" class="btn" data-test="terminal-back">{{ back.label }}</RouterLink>
       </template>
 
       <template v-else-if="running">

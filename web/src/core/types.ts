@@ -81,6 +81,11 @@ export type ErrorCode =
   | 'previews_not_configured'
   | 'port_loopback'
   | 'too_many_terminals'
+  | 'not_signed_in'
+  | 'no_session'
+  | 'not_running'
+  | 'claude_per_workspace'
+  | 'claude_shared'
   | 'terminal_not_running'
   | 'terminal_backlog'
   | 'unavailable'
@@ -188,6 +193,31 @@ export interface WorkspaceView {
    * server says nothing about VS Code.
    */
   vscode?: VSCodeView | null
+  /**
+   * The workspace's own Claude Code in the per-workspace mode
+   * (internal/workspace ClaudeView): its sign-in and its session. Null in the
+   * shared mode, and before anything is known; absent from an older server.
+   */
+  claude?: ClaudeView | null
+}
+
+/** A workspace's own Claude Code (internal/workspace ClaudeView); every field null until known. */
+export interface ClaudeView {
+  signin: string | null
+  signin_checked_at: string | null
+  session: string | null
+  session_started_at: string | null
+  session_detail: string | null
+  version: string | null
+  version_fallback: boolean
+  secrets_changed: boolean
+}
+
+/** GET /api/meta (internal/api Meta): this server, and the instance's Claude Code mode. */
+export interface MetaView {
+  version: string
+  api: number
+  claude_mode?: string
 }
 
 /** A view's VS Code state (internal/workspace VSCodeLink). */

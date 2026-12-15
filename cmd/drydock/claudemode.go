@@ -41,12 +41,6 @@ func claudeMode(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "drydock claude-mode: %v\n", err)
 			return 2
 		}
-		// Not until the mode works: a database switched to it now could
-		// only be switched back by deleting every workspace.
-		if err := config.CheckClaudeModeBuilt(m); err != nil {
-			fmt.Fprintf(stderr, "drydock claude-mode: %v\n", err)
-			return 1
-		}
 		want = m
 	}
 
