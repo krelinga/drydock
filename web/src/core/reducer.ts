@@ -1111,9 +1111,15 @@ export function stopFailed(w: Workspace): boolean {
     a !== null && a.name === 'stop' && a.status === 'failed'
 }
 
-/** Whether an event belongs in a workspace's feed: everything but port discovery's (`data.source: "discovery"`). */
+/**
+ * Whether an event belongs in a workspace's feed: everything but what is
+ * ambient by design — port discovery's (`data.source: "discovery"`) and the
+ * per-workspace mode's six-hourly sign-in checks (`"periodic"`), which the
+ * server's Feed leaves out alike.
+ */
 export function inFeed(ev: StreamEvent): boolean {
-  return (ev.data as Record<string, unknown> | null | undefined)?.source !== 'discovery'
+  const source = (ev.data as Record<string, unknown> | null | undefined)?.source
+  return source !== 'discovery' && source !== 'periodic'
 }
 
 /** Merges events into a feed: by id, newest first, capped. Returns `feed` itself when nothing changed. */

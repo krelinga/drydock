@@ -465,6 +465,15 @@ var Table = []Route{
 		Auth: AuthRequired, Mutating: true, Scope: auth.ScopeLifecycle,
 		Name: "claude.identity.check", Doc: "POST /api/auth/claude/check",
 	},
+	{
+		Method: "POST", Pattern: "/api/workspaces/{id}/claude/check", Mux: MuxAPI,
+		// The per-workspace mode's *Check now*: the workspace's own sign-in,
+		// read by `claude auth status --json` in its container. 202, settled
+		// by its workspace.claude event; 409 claude_shared in the shared
+		// mode, not_running for a workspace with no container up.
+		Auth: AuthRequired, Mutating: true, Scope: auth.ScopeLifecycle,
+		Name: "workspaces.claude.check", Doc: "POST /api/workspaces/:id/claude/check",
+	},
 
 	// ---- the web terminal (per-workspace-claude design, stage 1) -------
 	//

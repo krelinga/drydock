@@ -331,4 +331,15 @@ CREATE TABLE api_token (
 ALTER TABLE instance ADD COLUMN claude_mode TEXT NOT NULL DEFAULT 'shared'
   CHECK (claude_mode IN ('shared','per-workspace'));
 `,
+
+	// 11 — a workspace's own Claude Code sign-in, in the per-workspace mode
+	// (per-workspace-claude design, *Operations*): what the latest `claude
+	// auth status --json` in its container said, and when. Null in the
+	// shared mode, and until a first check. A stopped workspace keeps its
+	// last, dated.
+	`
+ALTER TABLE workspace ADD COLUMN claude_signin TEXT
+  CHECK (claude_signin IN ('signed_in','signed_out','no_organization','unknown'));
+ALTER TABLE workspace ADD COLUMN claude_signin_at TEXT;
+`,
 }

@@ -610,6 +610,14 @@ func (r *runState) verify(ctx context.Context, w workspace.Workspace) error {
 		return workspace.Public("The probe inside the container failed: the clone's origin is not the repository.",
 			fmt.Errorf("git remote -v has no %q", want))
 	}
+	out, err = exec("cat", FeatureEnvPath)
+	if err != nil {
+		r.p.logTail(ctx, w.ID, "probe", []byte(out))
+		return workspace.Public("The probe inside the container failed: Drydock could not read the Drydock Feature's settings.", err)
+	}
+	if err := r.p.checkFeatureEnv(out); err != nil {
+		return err
+	}
 	out, err = exec("claude", "--version")
 	if err != nil {
 		r.p.logTail(ctx, w.ID, "probe", []byte(out))
@@ -619,6 +627,47 @@ func (r *runState) verify(ctx context.Context, w workspace.Workspace) error {
 		r.p.logTail(ctx, w.ID, "probe", []byte(out))
 		return workspace.Public(fmt.Sprintf("The probe inside the container failed: Claude Code is not version %s, the one Drydock was built for.", v),
 			fmt.Errorf("claude --version said %q", strings.TrimSpace(out)))
+	}
+	return nil
+}
+
+// FeatureEnvPath is where the Drydock Feature records the options it was
+// installed with (feature/src/drydock/install.sh).
+const FeatureEnvPath = "/usr/local/drydock/etc/feature.env"
+
+// checkFeatureEnv is step 7's look at the options the Feature was installed
+// with. A repository can declare the Drydock Feature in its own
+// devcontainer.json and set its options there, and Drydock's --additional-
+// features does not override them, so the container's own record is what
+// counts: REQUIRE_BROKER must not be false (a container whose probe passes
+// with no broker would run without GitHub access or secrets, saying so only
+// in its build log), and CLAUDE_MODE must be the mode Drydock runs in (a
+// shared-mode Feature in a per-workspace workspace pins Claude Code and seeds
+// the config; the other way round, no session server could start). A key the
+// file lacks is the default of a Feature from before it: REQUIRE_BROKER true,
+// CLAUDE_MODE shared.
+func (p *Provisioner) checkFeatureEnv(out string) error {
+	vals := map[string]string{"REQUIRE_BROKER": "true", "CLAUDE_MODE": "shared"}
+	for _, line := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			if _, known := vals[k]; known {
+				vals[k] = v
+			}
+		}
+	}
+	if vals["REQUIRE_BROKER"] != "true" {
+		return workspace.Public("The Drydock Feature in this container was installed with requireBroker set to false, "+
+			"so it would run without GitHub access or secrets. The repository's dev container configuration sets that option; remove it, then rebuild.",
+			fmt.Errorf("feature.env REQUIRE_BROKER=%q", vals["REQUIRE_BROKER"]))
+	}
+	want := "shared"
+	if p.PerWorkspaceClaude {
+		want = "per-workspace"
+	}
+	if got := vals["CLAUDE_MODE"]; got != want {
+		return workspace.Public(fmt.Sprintf("The Drydock Feature in this container was installed with claudeMode %q, but Drydock runs in the %q mode. "+
+			"The repository's dev container configuration sets that option; remove it, then rebuild.", got, want),
+			fmt.Errorf("feature.env CLAUDE_MODE=%q, want %q", got, want))
 	}
 	return nil
 }
@@ -640,6 +689,15 @@ func (r *runState) cloneURL(fullName string) string {
 func (r *runState) sessionServer(ctx context.Context, w workspace.Workspace) error {
 	if r.p.StartSupervisor == nil {
 		return workspace.Note("No session supervisor is configured, so no session server was started.")
+	}
+	if r.p.PerWorkspaceClaude {
+		// The per-workspace mode starts no server, and a start or rebuild
+		// resumes no session (decision 10): StartSupervisor asks for the
+		// workspace's sign-in check, which runs beside the step.
+		if err := r.p.StartSupervisor(ctx, w); err != nil {
+			return workspace.Public("Drydock could not ask for the workspace's Claude Code sign-in check.", err)
+		}
+		return workspace.Note("No Claude Code session starts on its own: press New session, or Restart session to resume the last one. Drydock is checking the workspace's sign-in.")
 	}
 	if err := r.p.StartSupervisor(ctx, w); err != nil {
 		return workspace.Public("Drydock could not hand the workspace to the session supervisor.", err)

@@ -3,6 +3,7 @@ package workspace
 import (
 	"fmt"
 	"io"
+	"regexp"
 	"time"
 
 	"github.com/krelinga/drydock/internal/sys"
@@ -19,3 +20,9 @@ func NewID(now time.Time, random io.Reader) (string, error) {
 	}
 	return id, nil
 }
+
+// idPattern is a ULID, the only shape a workspace id takes.
+var idPattern = regexp.MustCompile(`^[0-9A-HJKMNP-TV-Z]{26}$`)
+
+// ValidID reports whether s can be a workspace id.
+func ValidID(s string) bool { return idPattern.MatchString(s) }

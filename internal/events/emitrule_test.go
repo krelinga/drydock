@@ -60,6 +60,8 @@ var bare = []bareAllowance{
 		"terminal.opened and terminal.ended: a web terminal lives in memory only, no row"},
 	{bareCall{"internal/server/server.go", "Server.Serve", "Emit"}, 0,
 		"system.reconcile: a boot warning, no row"},
+	{bareCall{"internal/wsclaude/wsclaude.go", "Checker.skipped", "Emit"}, 0,
+		"workspace.claude_checked settles a sign-in check someone asked for that recorded nothing (a paused container, a workspace stopped meanwhile) and describes no change; a verdict is workspace.claude, in workspace's Commit"},
 	{bareCall{"internal/workspace/job.go", "Store.EndJob", "Append"}, 0,
 		"workspace.job, the job's end, when its last commit did not carry it: the event is the record, no row"},
 	{bareCall{"internal/workspace/steps.go", "Store.stepEvent", "Append"}, 0,

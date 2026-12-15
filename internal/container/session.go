@@ -190,6 +190,35 @@ func (m Manager) StartSession(ctx context.Context, r subproc.PTYRunner, s Sessio
 	return r.StartPTY(ctx, subproc.Cmd{Name: "devcontainer", Args: withDockerPath(args, dp)}, cols, rows)
 }
 
+// ExecCmd is the `devcontainer exec` command that runs argv in a workspace's
+// container as its remote user, in its folder, through the docker guard — for
+// a caller that starts it itself: the per-workspace mode's web terminals, on
+// a PTY (terminal.StartProc), and its short execs. s.Capacity and s.PidFile
+// are not used. argv is passed as given, never through a shell; the caller
+// spells every word.
+func (m Manager) ExecCmd(s SessionSpec, argv []string) (subproc.Cmd, error) {
+	if !workspaceIDPattern.MatchString(s.WorkspaceID) || !strings.HasPrefix(s.Folder, "/") || len(argv) == 0 {
+		return subproc.Cmd{}, errors.New("container: exec needs a workspace id, an absolute folder and a command")
+	}
+	args := []string{"exec", "--workspace-folder", s.Folder, "--id-label", m.key(LabelWorkspace) + "=" + s.WorkspaceID}
+	if s.OverrideConfig != "" {
+		if !strings.HasPrefix(s.OverrideConfig, "/") {
+			return subproc.Cmd{}, fmt.Errorf("container: override config %q must be absolute", s.OverrideConfig)
+		}
+		args = append(args, "--override-config", s.OverrideConfig)
+	}
+	env, err := remoteEnvArgs(s.RemoteEnv)
+	if err != nil {
+		return subproc.Cmd{}, err
+	}
+	args = append(append(append(args, env...), "--"), argv...)
+	dp, err := m.dockerPath(s.Folder)
+	if err != nil {
+		return subproc.Cmd{}, err
+	}
+	return subproc.Cmd{Name: "devcontainer", Args: withDockerPath(args, dp)}, nil
+}
+
 // SessionSignal names the signals SignalSession sends. Alive sends none and
 // only asks.
 type SessionSignal string

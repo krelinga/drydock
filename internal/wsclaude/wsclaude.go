@@ -1,0 +1,297 @@
+// Package wsclaude is the server's half of the per-workspace mode
+// (per-workspace-claude design, stage 2): each workspace's own Claude Code,
+// on its own config volume, signed in and run inside its own container.
+//
+// In this package so far:
+//
+//   - **The sign-in check** (Checker). `claude auth status --json`, run by
+//     `devcontainer exec` in the workspace's container as its remote user —
+//     through the Feature's shim, so the version the session would run — is
+//     read by classify.ClassifySignIn and recorded on the workspace's row
+//     (workspace.Store.SetClaudeSignIn: the row and its workspace.claude
+//     event, one Commit). It runs at each start (§6 step 8 asks for it), after
+//     each *Sign in* terminal ends, every Interval (six hours), and on *Check
+//     now*; each ask is a request to one worker (a life.Coalescer in Serve's
+//     group), never work under a caller's context. A run checks at most
+//     Parallel workspaces at once, each exec bounded by Timeout on the
+//     injected clock, so one wedged container costs its own slot for one
+//     Timeout, never every other workspace's check a minute each. A check
+//     that cannot run or whose output the classifier refuses records unknown
+//     — but not over a workspace that stopped meanwhile, which keeps its last
+//     state, dated. Only running workspaces are checked, and none whose
+//     container is paused (Paused): Docker does not exec into a paused
+//     container, so the check could only wait out its bound and say unknown
+//     about a login that is still there, and the probe shares the exec's
+//     bound. Every Interval, on the injected clock, a run sweeps every
+//     running workspace — the interval's own run, or an asked one once the
+//     sweep is due, so asks inside every window never postpone the others'
+//     checks — and the checks nobody asked for carry events.SourcePeriodic,
+//     which the activity feed leaves out. A check someone asked for always
+//     settles: with its workspace.claude verdict, or, when it could record
+//     none (a paused container, a workspace stopped before it ran), a
+//     workspace.claude_checked event saying which. Boot asks for no run of its own: its resume of every running
+//     workspace (provision's ResumeSupervisors, after reconciliation) asks for
+//     each one's, so a row reconciliation is about to mark stopped is never
+//     checked first. The container could fake its own answer, which harms
+//     only its own card.
+//   - **Sign in** (SignInLauncher), the web terminal's signin kind for a
+//     workspace: `devcontainer exec` on the relay's PTY running `tmux
+//     new-session -A -s signin claude` — plain interactive `claude` in the
+//     workspace folder, on the workspace's own config, whose first run (the
+//     theme, the login, the folder's trust) a human reads and answers, then
+//     /exit. tmux holds it if the relay's process is lost; opening the
+//     terminal again attaches to it. An end Drydock caused (End, idle, sign
+//     out, the workspace stopping, shutdown) kills the tmux session too; an
+//     /exit has ended it already. Only a running workspace's.
+//
+// No secret is in any argv here: the sign-in runs no prelude, and the check
+// runs `claude auth status` alone.
+package wsclaude
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/krelinga/drydock/internal/classify"
+	"github.com/krelinga/drydock/internal/events"
+	"github.com/krelinga/drydock/internal/life"
+	"github.com/krelinga/drydock/internal/sys"
+	"github.com/krelinga/drydock/internal/workspace"
+)
+
+// AuthStatusArgv is the check's command, run in the workspace's container.
+var AuthStatusArgv = []string{"claude", "auth", "status", "--json"}
+
+// Exec runs argv in a running workspace's container as its remote user,
+// writing its stdout to stdout, and returns its exit status. An error is a
+// command that could not be run (no container, Docker refusing, cancelled).
+type Exec func(ctx context.Context, workspaceID string, argv []string, stdout io.Writer) (int, error)
+
+// Default bounds.
+const (
+	// DefaultTimeout bounds one check's exec. `auth status` answers in a
+	// second or two; the exec's own start can take several on a busy daemon.
+	DefaultTimeout = time.Minute
+	// DefaultParallel is how many checks run at once: enough that a wedged
+	// container or two leaves the rest prompt, few enough that a fleet's
+	// checks are not a burst of devcontainer CLIs (each a Node process).
+	DefaultParallel = 4
+	// maxOutput bounds what a check reads.
+	maxOutput = 64 << 10
+)
+
+// Checker runs and records the sign-in checks. Set the fields, then Start it.
+type Checker struct {
+	Workspaces *workspace.Store
+	Clock      sys.Clock
+	Exec       Exec
+	// Interval is how often every running workspace is checked unasked
+	// (six hours, config.IdentityInterval). Zero: never unasked.
+	Interval time.Duration
+	// Timeout bounds each exec; zero is DefaultTimeout.
+	Timeout time.Duration
+	// Parallel is how many checks one run makes at once; zero is
+	// DefaultParallel.
+	Parallel int
+	// Paused reports whether a workspace's container is paused, read
+	// before each check; nil checks every running workspace.
+	Paused func(ctx context.Context, id string) (bool, error)
+	Logf   func(string, ...any)
+	// Events settles an asked check that recorded nothing
+	// (workspace.claude_checked).
+	Events *events.Log
+
+	c life.Coalescer[struct{}, string]
+	// lastSweep is when the last sweep of every running workspace began;
+	// read and written by the worker alone.
+	lastSweep time.Time
+}
+
+// Start runs the worker under g. Call it once.
+func (c *Checker) Start(g *life.Group) error {
+	c.c.Work = c.work
+	c.c.Clock = c.Clock
+	c.c.Interval = c.Interval
+	c.lastSweep = c.Clock.Now()
+	return c.c.Start(g, "claude sign-in checks")
+}
+
+// Check asks for workspace id's check, and returns at once: the result is its
+// workspace.claude event. ErrNotStarted or ErrStopping refuse it.
+func (c *Checker) Check(id string) error {
+	if id == "" {
+		return errors.New("wsclaude: no workspace")
+	}
+	_, err := c.c.TriggerWith(id)
+	return err
+}
+
+// Asked is how many runs have been asked for, for a test.
+func (c *Checker) Asked() life.Ticket { return c.c.Asked() }
+
+func (c *Checker) logf(f string, a ...any) {
+	if c.Logf != nil {
+		c.Logf(f, a...)
+	}
+}
+
+func (c *Checker) work(ctx context.Context, asks []string) (struct{}, error) {
+	// A sweep of every running workspace: the interval's own run, or an
+	// asked one once Interval has passed since the last sweep. The
+	// coalescer re-arms its interval after every run, asked ones included,
+	// so without this a workspace asked about within every window would
+	// postpone every other workspace's check for good.
+	now := c.Clock.Now()
+	sweep := len(asks) == 0 || (c.Interval > 0 && now.Sub(c.lastSweep) >= c.Interval)
+	if sweep {
+		c.lastSweep = now
+	}
+	ws, err := c.Workspaces.List(ctx)
+	if err != nil {
+		return struct{}{}, err
+	}
+	n := c.Parallel
+	if n <= 0 {
+		n = DefaultParallel
+	}
+	slots := make(chan struct{}, n)
+	var wg sync.WaitGroup
+	for _, w := range ws {
+		if ctx.Err() != nil {
+			break
+		}
+		asked := slices.Contains(asks, w.ID)
+		if !sweep && !asked {
+			continue
+		}
+		if w.State != workspace.Running {
+			if asked {
+				c.skipped(ctx, w.ID, "not_running")
+			}
+			continue
+		}
+		slots <- struct{}{}
+		wg.Add(1)
+		go func(id string) {
+			defer func() { <-slots; wg.Done() }()
+			if why := c.checkOne(ctx, id, !asked); why != "" && asked && ctx.Err() == nil {
+				c.skipped(ctx, id, why)
+			}
+		}(w.ID)
+	}
+	// The run ends with its checks: a ticket is answered only once the
+	// checks it asked for are recorded.
+	wg.Wait()
+	return struct{}{}, nil
+}
+
+// skipped settles an asked check that recorded nothing, saying why.
+func (c *Checker) skipped(ctx context.Context, id, why string) {
+	if c.Events == nil {
+		return
+	}
+	msg := "Drydock did not check Claude Code's sign-in: the workspace is not running."
+	if why == "paused" {
+		msg = "Drydock did not check Claude Code's sign-in: the workspace's container is paused."
+	}
+	if _, err := c.Events.Emit(ctx, id, events.Info, events.KindWorkspaceClaudeChecked, msg, map[string]any{"reason": why}); err != nil {
+		c.logf("drydock: workspace %s: settling its sign-in check: %v", id, err)
+	}
+}
+
+// checkOne runs one workspace's check and records it. It returns "" once
+// it has recorded a verdict, else why not: paused, not_running, or
+// shutdown.
+func (c *Checker) checkOne(ctx context.Context, id string, periodic bool) string {
+	d := c.Timeout
+	if d <= 0 {
+		d = DefaultTimeout
+	}
+	// One bound for the probe and the exec: a daemon that stops answering
+	// costs this slot one Timeout, never the run.
+	cctx, cancel := sys.WithTimeout(ctx, c.Clock, d)
+	defer cancel()
+	if c.Paused != nil {
+		paused, err := c.Paused(cctx, id)
+		if err != nil {
+			c.logf("drydock: workspace %s: whether its container is paused: %v", id, err)
+		}
+		if ctx.Err() != nil {
+			return "shutdown"
+		}
+		if paused {
+			return "paused" // keeps its last state; no exec reaches a paused container
+		}
+	}
+	out := &capped{n: maxOutput}
+	_, err := c.Exec(cctx, id, AuthStatusArgv, out)
+	timedOut := sys.TimedOut(cctx)
+	if ctx.Err() != nil {
+		return "shutdown" // no verdict
+	}
+	state := "unknown"
+	switch {
+	case timedOut:
+		c.logf("drydock: workspace %s: claude auth status: timed out after %s", id, d)
+	case err != nil:
+		c.logf("drydock: workspace %s: claude auth status: %v", id, err)
+	default:
+		// The exit status is not read: `auth status` may exit non-zero
+		// signed out, and the classifier refuses what it cannot read.
+		s, err := classify.ClassifySignIn(bytes.TrimSpace(out.b.Bytes()))
+		if err != nil {
+			c.logf("drydock: workspace %s: claude auth status: %v", id, err)
+		} else {
+			state = string(s)
+		}
+	}
+	if state == "unknown" {
+		// A check that could not read anything says nothing about a
+		// workspace that stopped meanwhile: it keeps its last state.
+		if w, err := c.Workspaces.Get(ctx, id); err != nil || w.State != workspace.Running {
+			return "not_running"
+		}
+	}
+	if err := c.Workspaces.SetClaudeSignIn(ctx, id, state, c.Clock.Now(), periodic); err != nil {
+		if !errors.Is(err, workspace.ErrNotFound) {
+			c.logf("drydock: workspace %s: recording its sign-in: %v", id, err)
+		}
+		return "not_running"
+	}
+	return ""
+}
+
+// capped keeps the first n bytes written and drops the rest.
+type capped struct {
+	b bytes.Buffer
+	n int
+}
+
+func (w *capped) Write(p []byte) (int, error) {
+	if room := w.n - w.b.Len(); room > 0 {
+		if len(p) > room {
+			w.b.Write(p[:room])
+		} else {
+			w.b.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+// LaunchError is a sign-in that could not start, with Drydock's sentence
+// (terminal.Sentencer). Detail goes to the service log only.
+type LaunchError struct {
+	Message string
+	Detail  string
+}
+
+func (e *LaunchError) Error() string    { return "wsclaude: " + e.Detail }
+func (e *LaunchError) Sentence() string { return e.Message }
+
+var errNotRunning = fmt.Errorf("the workspace is not running")

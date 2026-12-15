@@ -17,9 +17,11 @@ import (
 // input past the manager's own limit as the real one does.
 type stubTerminals struct {
 	inputs []terminal.Input
+	opened []terminal.OpenRequest
 }
 
-func (s *stubTerminals) Open(context.Context, terminal.OpenRequest) (terminal.View, error) {
+func (s *stubTerminals) Open(_ context.Context, req terminal.OpenRequest) (terminal.View, error) {
+	s.opened = append(s.opened, req)
 	return terminal.View{}, nil
 }
 func (s *stubTerminals) Watch(string, string) (*terminal.Watcher, error) {

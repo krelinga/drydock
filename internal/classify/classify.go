@@ -6,7 +6,9 @@
 // dependencies in the design — a scrape of Claude Code's TUI, one JSON
 // contract with the `devcontainer` CLI — into table-driven unit tests over a
 // recorded corpus. (A fifth, the login handshake's URL and verdict scrape,
-// went with the handshake: *Sign in* is read by a human now.)
+// went with the handshake: *Sign in* is read by a human now.) A fifth again,
+// ClassifySignIn, reads `claude auth status --json` alone for the
+// per-workspace mode's sign-in gate: `loggedIn` and `orgId`.
 //
 // Every function here is `func(input) (state, error)` with no clock, no
 // filesystem, and no process. One classifier per file, deliberately: they are
