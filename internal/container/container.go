@@ -170,6 +170,13 @@
 // volume-nocopy. feature/prepare-test-volumes.sh carries the same line for the
 // Feature's tests, compared by a Go test.
 //
+// In the per-workspace mode, EnsureWorkspaceClaudeVolume does the same for a
+// workspace's own volume, WorkspaceClaudeVolume (<prefix>-claude-<id>,
+// labelled <prefix>.claude-config=<id>), refusing one whose label names
+// another workspace or is the shared volume's; RemoveWorkspaceClaudeVolume,
+// the delete's, removes only that name carrying that label, and confirms by a
+// listing that it is gone. Nothing removes the shared volume.
+//
 // Address (address.go) is the preview proxy's resolution, per dial: docker ps
 // for exactly one *running* container with the workspace's label (none is
 // ErrNotRunning, two ErrAmbiguous), then docker inspect of it for an address

@@ -140,6 +140,7 @@ volume)
     [ -e "$v/$2.json" ] || printf '{"Name":"%s","Driver":"local","Labels":{"%s":"%s"}}' "$2" "${label%%=*}" "${label#*=}" >"$v/$2.json"
     echo "$2" ;;
   inspect) printf '[%s]\n' "$(cat "$v/$4.json")" ;;
+  rm) rm "$v/$4.json" || exit 1 ;;
   *) exit 64 ;;
   esac ;;
 *) exit 64 ;;

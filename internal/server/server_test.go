@@ -854,6 +854,40 @@ func TestRefusesAChangedLabelPrefix(t *testing.T) {
 	again.DB.Close()
 }
 
+// A database records the Claude Code mode it was first started in, and a boot
+// under the other is refused before anything touches a container: every
+// workspace was built for the recorded layout (per-workspace-claude design,
+// *Operations*). The mode on a fresh database is the flag's.
+func TestRefusesAChangedClaudeMode(t *testing.T) {
+	dir := t.TempDir()
+	cfg := testConfig(t, dir)
+	cfg.ClaudeMode = config.ClaudePerWorkspace
+	srv, err := New(context.Background(), cfg, sys.Production())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := srv.DB.ClaudeMode(context.Background()); m != string(config.ClaudePerWorkspace) {
+		t.Errorf("recorded %q, want the flag's", m)
+	}
+	srv.apiLn.Close()
+	srv.prevLn.Close()
+	srv.DB.Close()
+
+	cfg.ClaudeMode = config.ClaudeShared
+	if _, err := New(context.Background(), cfg, sys.Production()); !errors.Is(err, store.ErrModeMismatch) {
+		t.Errorf("New in the other mode: %v; want ErrModeMismatch", err)
+	}
+	// Control: the recorded mode still starts.
+	cfg.ClaudeMode = config.ClaudePerWorkspace
+	again, err := New(context.Background(), cfg, sys.Production())
+	if err != nil {
+		t.Fatalf("control: the recorded mode was refused: %v", err)
+	}
+	again.apiLn.Close()
+	again.prevLn.Close()
+	again.DB.Close()
+}
+
 // TestRepoListEndToEnd: the App configured, the catalog refreshed at boot
 // from a fake GitHub, and GET /api/repos through the real gate and socket.
 // Without an App the same route says so, rather than answering an empty list.

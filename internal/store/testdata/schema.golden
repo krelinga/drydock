@@ -129,7 +129,8 @@ CREATE TABLE instance (
   id           INTEGER PRIMARY KEY CHECK (id = 1),
   label_prefix TEXT NOT NULL,
   created_at   TEXT NOT NULL
-);
+, claude_mode TEXT NOT NULL DEFAULT 'shared'
+  CHECK (claude_mode IN ('shared','per-workspace')));
 
 -- table operator
 CREATE TABLE operator (

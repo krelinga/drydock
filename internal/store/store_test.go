@@ -358,6 +358,74 @@ func TestTransactionsTakeTheWriteLockAtBegin(t *testing.T) {
 	}
 }
 
+// TestClaudeModeIsClaimedOnce: the first boot records its mode; a later boot
+// with the other is refused, naming both and the command that changes it; and
+// that command is refused while any workspace exists, in any state. Each
+// refusal has its control in the same function: the recorded mode boots, and
+// the change goes through once the last workspace is gone.
+func TestClaudeModeIsClaimedOnce(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "drydock.db")
+	db, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if m, err := db.ClaudeMode(ctx); err != nil || m != "" {
+		t.Fatalf("before any claim: %q, %v; want nothing recorded", m, err)
+	}
+	if changed, err := db.SetClaudeMode(ctx, "per-workspace"); err != nil || changed {
+		t.Fatalf("a change before the first boot: changed %v, %v; want a no-op", changed, err)
+	}
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	if err := db.ClaimInstance(ctx, "drydock", "per-workspace", now); err != nil {
+		t.Fatalf("first claim: %v", err)
+	}
+	if m, _ := db.ClaudeMode(ctx); m != "per-workspace" {
+		t.Fatalf("recorded %q, want per-workspace", m)
+	}
+	if err := db.ClaimInstance(ctx, "drydock", "per-workspace", now); err != nil {
+		t.Errorf("control: the recorded mode again: %v", err)
+	}
+	err = db.ClaimInstance(ctx, "drydock", "shared", now)
+	var mm *ModeMismatchError
+	if !errors.As(err, &mm) || !errors.Is(err, ErrModeMismatch) || mm.Recorded != "per-workspace" || mm.Asked != "shared" {
+		t.Fatalf("a boot in the other mode: %v; want a ModeMismatchError", err)
+	}
+	if !strings.Contains(err.Error(), "drydock claude-mode") {
+		t.Errorf("the refusal does not name the command that changes the mode: %v", err)
+	}
+
+	// A workspace in any state holds the mode; deleting counts.
+	if _, err := db.ExecContext(ctx, `INSERT INTO repository (id, installation_id, full_name, default_branch) VALUES (1, 1, 'o/r', 'main')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO workspace (id, repository_id, host_path, branch, state)
+		VALUES ('01J0000000000000000000000A', 1, '/x', 'main', 'deleting')`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.SetClaudeMode(ctx, "shared")
+	var we *WorkspacesExistError
+	if !errors.As(err, &we) || we.Count != 1 || !errors.Is(err, ErrWorkspacesExist) {
+		t.Fatalf("a change with a workspace: %v; want WorkspacesExistError{1}", err)
+	}
+	if m, _ := db.ClaudeMode(ctx); m != "per-workspace" {
+		t.Fatalf("the refused change wrote %q", m)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM workspace`); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := db.SetClaudeMode(ctx, "shared"); err != nil || !changed {
+		t.Fatalf("control: a change with none: changed %v, %v", changed, err)
+	}
+	if err := db.ClaimInstance(ctx, "drydock", "shared", now); err != nil {
+		t.Errorf("a boot in the new mode: %v", err)
+	}
+	if _, err := db.SetClaudeMode(ctx, "neither"); err == nil {
+		t.Error("the schema accepted a mode that is neither")
+	}
+}
+
 func TestLabelPrefixIsClaimedOnce(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "drydock.db")
@@ -366,10 +434,10 @@ func TestLabelPrefixIsClaimedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)
-	if err := db.ClaimLabelPrefix(ctx, "drydock", now); err != nil {
+	if err := db.ClaimInstance(ctx, "drydock", "shared", now); err != nil {
 		t.Fatalf("first claim: %v", err)
 	}
-	if err := db.ClaimLabelPrefix(ctx, "drydock", now); err != nil {
+	if err := db.ClaimInstance(ctx, "drydock", "shared", now); err != nil {
 		t.Errorf("the same prefix again: %v", err)
 	}
 	db.Close()
@@ -380,7 +448,7 @@ func TestLabelPrefixIsClaimedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.ClaimLabelPrefix(ctx, "drydock.other", now); err == nil {
+	if err := db.ClaimInstance(ctx, "drydock.other", "shared", now); err == nil {
 		t.Error("a different prefix was accepted for a database that already has one")
 	}
 }

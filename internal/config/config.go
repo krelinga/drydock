@@ -19,6 +19,11 @@
 // VSCodeSSHHost, the Open in VS Code link's SSH address: ParseSSHHost holds
 // it to [user@]host[:port], since it is spliced into a URL, and the installer
 // asks the same function through `drydock check-vscode-ssh-host`.
+//
+// ClaudeMode (--claude-mode, shared or per-workspace) is recorded at first run
+// like LabelPrefix (store.ClaimInstance) and changed only by `drydock
+// claude-mode` while Drydock is stopped and no workspace exists: the two
+// layouts share nothing, so a switch is a clean slate.
 package config
 
 import (
@@ -192,6 +197,17 @@ type Config struct {
 	// long with no byte in either direction (PF §10.7).
 	PreviewIdleTimeout time.Duration
 
+	// ClaudeMode is how workspaces run Claude Code (per-workspace-claude
+	// design): ClaudeShared, every workspace on one login in the shared
+	// volume with a `claude remote-control` server each, or
+	// ClaudePerWorkspace, each workspace on its own config volume with its
+	// own login and one conversation in tmux. Recorded at first run, like
+	// LabelPrefix, and a boot with another is refused
+	// (store.ClaimInstance): the two layouts share no containers, rows or
+	// volumes, so the switch is a clean slate, made by `drydock
+	// claude-mode` while no workspace exists.
+	ClaudeMode ClaudeMode
+
 	// VSCodeSSHHost is where the operator's VS Code reaches this server
 	// over Remote-SSH, [user@]host[:port] (ParseSSHHost): with it each
 	// running workspace's card carries an *Open in VS Code* link
@@ -257,6 +273,44 @@ func (h SSHHost) String() string {
 	return s
 }
 
+// ClaudeMode is the instance's Claude Code layout (Config.ClaudeMode).
+type ClaudeMode string
+
+const (
+	// ClaudeShared is today's layout and the default: one login on the
+	// shared volume (ClaudeVolume) for every workspace.
+	ClaudeShared ClaudeMode = "shared"
+	// ClaudePerWorkspace gives each workspace a config volume and a login
+	// of its own (per-workspace-claude design, stage 2).
+	ClaudePerWorkspace ClaudeMode = "per-workspace"
+)
+
+// ParseClaudeMode reads a --claude-mode value, refusing anything but the two
+// spellings.
+func ParseClaudeMode(s string) (ClaudeMode, error) {
+	switch m := ClaudeMode(s); m {
+	case ClaudeShared, ClaudePerWorkspace:
+		return m, nil
+	}
+	return "", fmt.Errorf("claude mode %q must be %q or %q", s, ClaudeShared, ClaudePerWorkspace)
+}
+
+// String is the flag's spelling.
+func (m ClaudeMode) String() string { return string(m) }
+
+// Set reads the flag (flag.Value).
+func (m *ClaudeMode) Set(s string) error {
+	v, err := ParseClaudeMode(s)
+	if err != nil {
+		return err
+	}
+	*m = v
+	return nil
+}
+
+// PerWorkspace reports whether each workspace has its own Claude config.
+func (m ClaudeMode) PerWorkspace() bool { return m == ClaudePerWorkspace }
+
 // DefaultClaudeVolume is the shared Claude credential volume's name (§6).
 const DefaultClaudeVolume = "drydock-claude-config"
 
@@ -314,6 +368,7 @@ func Default() Config {
 		ProvisionTimeout: 30 * time.Minute,
 		CleanupImage:     DefaultCleanupImage,
 
+		ClaudeMode:             ClaudeShared,
 		ClaudeVolume:           DefaultClaudeVolume,
 		ClaudeBaseImage:        DefaultClaudeBaseImage,
 		IdentityInterval:       6 * time.Hour,
@@ -396,6 +451,9 @@ func (c Config) Validate() error {
 	}
 	if !cleanupImagePattern.MatchString(c.CleanupImage) {
 		return fmt.Errorf("cleanup image %q must be pinned by digest (name@sha256:<64 hex>): it runs as root with a host directory mounted", c.CleanupImage)
+	}
+	if _, err := ParseClaudeMode(string(c.ClaudeMode)); err != nil {
+		return err
 	}
 	// Without the shared volume every workspace would need its own login,
 	// and the Feature refuses a container with nothing at CLAUDE_CONFIG_DIR.

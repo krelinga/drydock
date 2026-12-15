@@ -568,6 +568,135 @@ esac`
 	}
 }
 
+// TestPerWorkspaceVolumes is §6 step 4 and the delete in the per-workspace
+// mode (per-workspace-claude design, *Operations*): each workspace gets a
+// volume of its own, <prefix>-claude-<id>, labelled with its id, mounted at
+// the Feature's CLAUDE_CONFIG_DIR; a rebuild keeps it; a delete removes that
+// workspace's volume and nothing else — not another workspace's, not the
+// shared one — in a claude_volume sub-step after its containers. The shared
+// volume is never made in this mode. The control is the shared mode on the
+// same harness, whose delete has no claude_volume sub-step and removes no
+// volume.
+func TestPerWorkspaceVolumes(t *testing.T) {
+	e := newEnv(t)
+	e.p.PerWorkspaceClaude = true
+	e.cli.exec = `case " $* " in
+*" drydock-probe "*) exit 0 ;;
+*" claude --version "*) echo '2.1.289 (Claude Code)' ;;
+*" remote -v "*) for a; do case $a in DRYDOCK_REPO=*) r=${a#DRYDOCK_REPO=} ;; esac; done
+  printf 'origin\t%s/%s.git (fetch)\n' '` + e.fake.URL + `' "$r" ;;
+*) exit 9 ;;
+esac`
+	e.wire(t)
+	// The shared volume exists, as on a host switched from the shared mode,
+	// which leaves it for the operator to remove by hand.
+	seedVolume(e, `{"Name":"`+claudeVolume+`","Driver":"local","Labels":{"drydock.test.provision.claude-config":"true"}}`)
+	ctx := context.Background()
+	vol := func(id string) string { return "drydock.test.provision-claude-" + id }
+	exists := func(name string) bool {
+		_, err := os.Stat(filepath.Join(e.cli.dir, "vols", name+".json"))
+		return err == nil
+	}
+
+	first := e.create(t, alpha, "")
+	second := e.create(t, plain, "")
+	if err := e.p.Rebuild(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.p.idle()
+	var creates []string
+	for _, a := range e.cli.callsTo(t, "docker") {
+		if len(a) > 2 && a[1] == "volume" && a[2] == "create" {
+			creates = append(creates, strings.Join(a[1:], " "))
+		}
+	}
+	want := []string{
+		"volume create --driver local --label drydock.test.provision.claude-config=" + first.ID + " -- " + vol(first.ID),
+		"volume create --driver local --label drydock.test.provision.claude-config=" + second.ID + " -- " + vol(second.ID),
+	}
+	if strings.Join(creates, "\n") != strings.Join(want, "\n") {
+		t.Errorf("volume creates\n got %q\nwant %q", creates, want)
+	}
+	for _, id := range []string{first.ID, second.ID} {
+		v := e.view(t, id)
+		if v.State != workspace.Running {
+			t.Fatalf("%s: %s (%s)", id, v.State, deref(v.StateDetail))
+		}
+	}
+	if d := e.view(t, second.ID).Steps[workspace.StepCredentialVolume].Detail; d != "Created the workspace's Claude Code volume "+vol(second.ID)+"." {
+		t.Errorf("second's credential_volume says %q", d)
+	}
+	if d := e.view(t, first.ID).Steps[workspace.StepCredentialVolume].Detail; d != "The workspace's Claude Code volume "+vol(first.ID)+" is there." {
+		t.Errorf("the rebuild's credential_volume says %q", d)
+	}
+	ups := e.cli.callsTo(t, "up")
+	if len(ups) != 3 {
+		t.Fatalf("up calls: %d", len(ups))
+	}
+	for i, id := range []string{first.ID, second.ID, first.ID} {
+		mounts := flag(ups[i], "--mount")
+		if len(mounts) != 2 || mounts[1] != "type=volume,source="+vol(id)+",target="+container.ClaudeConfigMountPoint {
+			t.Errorf("up %d mounts %v", i, mounts)
+		}
+	}
+
+	if err := e.p.Delete(ctx, first.ID, "krelinga/alpha"); err != nil {
+		t.Fatal(err)
+	}
+	e.p.idle()
+	if _, err := e.p.Workspaces.Get(ctx, first.ID); !errors.Is(err, workspace.ErrNotFound) {
+		t.Fatalf("the row survived: %v; actions %v", err, e.actions(t, first.ID))
+	}
+	seq := sequence(ActDelete, SubSessionServer, SubContainers, SubClaudeVolume, SubBrokerSocket, SubFiles)
+	if got := e.actions(t, first.ID); strings.Join(got, " ") != strings.Join(seq, " ") {
+		t.Errorf("actions\n got %v\nwant %v", got, seq)
+	}
+	if d := e.actionDetail(t, first.ID, ActDelete, SubClaudeVolume); !strings.Contains(d, "Removed the workspace's Claude Code volume") {
+		t.Errorf("claude_volume said %q", d)
+	}
+	if exists(vol(first.ID)) {
+		t.Error("the deleted workspace's volume is still there")
+	}
+	if !exists(vol(second.ID)) || !exists(claudeVolume) {
+		t.Error("the delete removed a volume that was not the workspace's")
+	}
+
+	// A volume of the deleted workspace's name labelled for another is kept,
+	// and the delete stops there, naming it.
+	third := e.create(t, alpha, "")
+	seedVolumeNamed(e, vol(third.ID), `{"Name":"`+vol(third.ID)+`","Driver":"local","Labels":{"drydock.test.provision.claude-config":"`+second.ID+`"}}`)
+	if err := e.p.Delete(ctx, third.ID, "krelinga/alpha"); err != nil {
+		t.Fatal(err)
+	}
+	e.p.idle()
+	if v := e.view(t, third.ID); v.State != workspace.Deleting || !strings.Contains(deref(v.StateDetail), "not labelled as this workspace's") {
+		t.Errorf("a foreign volume: %s (%s)", v.State, deref(v.StateDetail))
+	}
+	if !exists(vol(third.ID)) {
+		t.Error("a volume labelled for another workspace was removed")
+	}
+
+	// Control: the shared mode deletes with no claude_volume sub-step.
+	e.p.PerWorkspaceClaude = false
+	if err := e.p.Delete(ctx, second.ID, "krelinga/plain"); err != nil {
+		t.Fatal(err)
+	}
+	e.p.idle()
+	seq = sequence(ActDelete, SubSessionServer, SubContainers, SubBrokerSocket, SubFiles)
+	if got := e.actions(t, second.ID); strings.Join(got, " ") != strings.Join(seq, " ") {
+		t.Errorf("shared-mode actions\n got %v\nwant %v", got, seq)
+	}
+	if !exists(vol(second.ID)) || !exists(claudeVolume) {
+		t.Error("a shared-mode delete removed a volume")
+	}
+}
+
+// seedVolumeNamed puts a volume of any name on the fake docker.
+func seedVolumeNamed(e *env, name, json string) {
+	os.MkdirAll(filepath.Join(e.cli.dir, "vols"), 0o700)
+	os.WriteFile(filepath.Join(e.cli.dir, "vols", name+".json"), []byte(json), 0o600)
+}
+
 // TestEachRealStepNamesItsFailure extends the workspace package's "every
 // step writes an event naming itself" from stubs to the real step functions:
 // one scripted failure per step that can fail, each asserting the step that

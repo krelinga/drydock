@@ -41,7 +41,7 @@ printf "%s\n" "$PW" | ./drydock passwd --db x.db  # set the operator password (n
 | `internal/sys` | `Clock`, `DiskUsage`, `Random`, and `Cleanup` (the context rule's rule 3). Never call `time.Now()` directly; `TestContextRule` enforces it. |
 | `internal/life` | `Group` (goroutines stopped and waited for as one: nothing starts after `Stop`, `Wait` names stragglers on an injected-clock deadline) and `Coalescer` (periodic + on demand on one worker; a ticket is answered only by a run begun after it, and its payload, if `TriggerWith` gave one, reaches that run alone; `Await` of ticket 0 is `ErrNoTicket`). A `Child` is released once its own `Wait` finds it ended, so a child per job must be waited for. Not exempt from the context rule. |
 | `internal/subproc` | Invocations as data, resolved by `PATH` or a `Resolver`. No shell anywhere; `Env` replaces rather than inherits; `StartPTY` is the one PTY start. |
-| `internal/config` | Settings that must not be constants (`LabelPrefix` first); `Validate` refuses configs that silently undo a design property (`CrossSite`, lowercase origins, a `VSCodeSSHHost` that is not `[user@]host[:port]`). |
+| `internal/config` | Settings that must not be constants (`LabelPrefix` first, then `ClaudeMode`, `shared` or `per-workspace`, recorded at first run beside it and changed only by `drydock claude-mode` while stopped and with no workspace); `Validate` refuses configs that silently undo a design property (`CrossSite`, lowercase origins, a `VSCodeSSHHost` that is not `[user@]host[:port]`). |
 | `internal/store` | SQLite in WAL mode, the single-instance lock, §4's schema with enums as `CHECK`s. Every transaction opens `IMMEDIATE`; a golden snapshot pins the schema. |
 | `internal/classify` | The four classifiers over the recorded corpus. They refuse rather than guess. |
 | `internal/claudetest`, `internal/pty` | `fakeclaude`, replaying the corpus on a real PTY, its replays pinned by SHA-256; and the PTY itself. |
@@ -69,7 +69,7 @@ printf "%s\n" "$PW" | ./drydock passwd --db x.db  # set the operator password (n
 | `internal/secrets` | Repository secrets (§10): sealed, validated on write, default deny. Any undeliverable row refuses everything. |
 | `internal/server` | Assembles the front door: two `0660` sockets and no TCP listener, asserted on the running process. |
 | `internal/web` | Serves the embedded UI from `internal/web/dist`, which is **committed build output**: never hand-edit it; rebuild. |
-| `cmd/drydock` | `serve`, `passwd`, `count-secrets`, `check-preview-domain`, `check-vscode-ssh-host`, `version` — and the docker guard when run as `docker`. Nothing binds TCP or sets a password over HTTP. |
+| `cmd/drydock` | `serve`, `passwd`, `count-secrets`, `claude-mode`, `check-preview-domain`, `check-vscode-ssh-host`, `version` — and the docker guard when run as `docker`. Nothing binds TCP or sets a password over HTTP. |
 | `web/` ([README](web/README.md)) | The Vue app. The reducer is the one writer of entity state; an in-flight mark ends on the settling event, never the `202`. |
 | `extension/` ([README](extension/README.md)) | The VS Code extension (E1, in progress). Only `src/adapter` imports `vscode`; the rest is pure, over ports, sharing `web/src/core` by path. The token goes only to the origin it was stored for, on a path `contract.json` names (which `TestExtensionContract` holds to the server); a mutating command runs only in a local or SSH window. Its `version` is Drydock's (release-please `extra-files`). |
 | `feature/` ([README](feature/README.md)) | The devcontainer Feature and its in-container clients. **Bump its `version` with any change**, and never declare `dependsOn`. |
@@ -397,7 +397,9 @@ These come from §2 (Claude Code constraints) and §13.5 (non-negotiables). Most
   cross-container refresh lock is a `mkdir(2)` lockfile at `$CLAUDE_CONFIG_DIR/.oauth_refresh.lock`,
   and network filesystems do not make `mkdir` atomic (Spike 00). Enforced twice: step 4 refuses a
   non-local driver or driver options, and `drydock-preflight` refuses a network filesystem at
-  `CLAUDE_CONFIG_DIR`. Nothing in Drydock removes the volume.
+  `CLAUDE_CONFIG_DIR`. Nothing in Drydock removes the shared volume; in the per-workspace mode each
+  workspace's own volume (`<prefix>-claude-<id>`, labelled with its id) follows the same rules, and
+  a delete removes that one, by name and label, and nothing else.
 - **Anything Drydock writes into the shared `.claude.json` takes Claude Code's own lock**
   (`$CLAUDE_CONFIG_DIR/.claude.json.lock`, a `mkdir` lock, re-reading under it), then writes temp +
   `rename(2)`, merging so `oauthAccount` survives. It waits and never steals the lock.

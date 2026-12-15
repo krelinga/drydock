@@ -1,8 +1,10 @@
-// Command drydock is the whole server: one binary, six subcommands.
+// Command drydock is the whole server: one binary, seven subcommands.
 //
 //	drydock serve         [flags]   run the front door on its two Unix sockets
 //	drydock passwd        [flags]   set the operator password
 //	drydock count-secrets [flags]   print how many secrets are stored (read-only)
+//	drydock claude-mode   [flags] [shared|per-workspace]
+//	                                print or change the recorded Claude Code mode
 //	drydock check-preview-domain [flags]
 //	                                refuse a preview domain same-site with the UI
 //	drydock check-vscode-ssh-host [flags]
@@ -35,6 +37,13 @@
 // passwd deliberately skips the instance lock so it works while the server
 // runs; --if-unset makes it a no-op that never reads stdin once a password
 // exists, which is what keeps an installer re-run from signing everyone out.
+//
+// claude-mode --db prints the recorded Claude Code mode, and with an
+// argument changes it (per-workspace-claude design, *Operations*): refused
+// while any workspace exists, since the switch is a clean slate, and — unlike
+// passwd — it takes the instance lock, so it is refused while Drydock runs: a
+// running server would go on creating workspaces in the mode it booted in.
+// The next serve must then pass the same --claude-mode.
 //
 // check-preview-domain --ui-host H --preview-domain D exits 0 only when
 // config.CrossSite passes, 1 naming why, 2 on a malformed call;
@@ -88,6 +97,8 @@ func main() {
 		os.Exit(passwd(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	case "count-secrets":
 		os.Exit(countSecrets(os.Args[2:], os.Stdout, os.Stderr))
+	case "claude-mode":
+		os.Exit(claudeMode(os.Args[2:], os.Stdout, os.Stderr))
 	case "check-preview-domain":
 		os.Exit(checkPreviewDomain(os.Args[2:], os.Stderr))
 	case "check-vscode-ssh-host":
@@ -108,6 +119,8 @@ func usage(w io.Writer) {
   drydock serve         [flags]   run the front door on its two Unix sockets
   drydock passwd        [flags]   set the operator password (ends every session)
   drydock count-secrets [flags]   print how many secrets are stored (read-only; for the installer)
+  drydock claude-mode   [flags] [shared|per-workspace]
+                                  print, or change while Drydock is stopped and no workspace exists, the Claude Code mode
   drydock check-preview-domain [flags]
                                   refuse a preview domain same-site with the UI host (for the installer)
   drydock check-vscode-ssh-host [flags]
@@ -142,6 +155,7 @@ func serve(args []string) int {
 	fs.StringVar(&cfg.BotEmail, "bot-email", cfg.BotEmail, "git user.email in workspaces: <bot-user-id>+<app-slug>[bot]@users.noreply.github.com")
 	fs.DurationVar(&cfg.ProvisionTimeout, "provision-timeout", cfg.ProvisionTimeout, "how long one clone-to-running run may take")
 	fs.StringVar(&cfg.CleanupImage, "cleanup-image", cfg.CleanupImage, "image, pinned by digest, a delete runs as root to remove files the drydock user cannot")
+	fs.Var(&cfg.ClaudeMode, "claude-mode", "how workspaces run Claude Code: shared (one login on --claude-volume for every workspace) or per-workspace (a config volume and login each); recorded at first run, and changed only by `drydock claude-mode` while no workspace exists")
 	fs.StringVar(&cfg.ClaudeVolume, "claude-volume", cfg.ClaudeVolume, "the shared Claude credential volume every workspace mounts and the identity watch reads (a local Docker volume, never NFS; made if absent)")
 	fs.StringVar(&cfg.ClaudeBaseImage, "claude-base-image", cfg.ClaudeBaseImage, "image, pinned by digest, Drydock builds its Claude Code image from")
 	fs.DurationVar(&cfg.IdentityInterval, "identity-interval", cfg.IdentityInterval, "how often to check the shared Claude login")

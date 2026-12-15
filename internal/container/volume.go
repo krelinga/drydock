@@ -76,6 +76,104 @@ func (m Manager) EnsureClaudeVolume(ctx context.Context, name string) (created b
 	return created, m.ensureOwner(ctx, name)
 }
 
+// WorkspaceClaudeVolume is the name of a workspace's own config volume in the
+// per-workspace mode (per-workspace-claude design, *Operations*):
+// <prefix>-claude-<id>. It is labelled <prefix>.claude-config=<id>, so the
+// label says whose it is, where the shared volume's says only that this
+// Drydock made it. The id must be a workspace id (a ULID), so the name can
+// never be one an operator chose, the shared volume's included.
+func (m Manager) WorkspaceClaudeVolume(id string) (string, error) {
+	if !workspaceIDPattern.MatchString(id) {
+		return "", fmt.Errorf("container: %q is not a workspace id", id)
+	}
+	if m.LabelPrefix == "" {
+		return "", errors.New("container: no label prefix")
+	}
+	name := m.LabelPrefix + "-claude-" + id
+	if !config.ValidVolumeName(name) {
+		return "", fmt.Errorf("container: %q is not a volume name", name)
+	}
+	return name, nil
+}
+
+// EnsureWorkspaceClaudeVolume is §6 step 4 in the per-workspace mode: the
+// workspace's own config volume (WorkspaceClaudeVolume), made if absent with
+// the rules the shared volume has — the local driver, never driver options
+// (Claude Code's mkdir locks still run inside it), Drydock's uid as its owner
+// through the owner helper — and labelled with the workspace's id. One of
+// that name whose label is absent or names another workspace is refused
+// (ErrForeignVolume) rather than adopted. A rebuild keeps it; only a delete
+// removes it (RemoveWorkspaceClaudeVolume).
+func (m Manager) EnsureWorkspaceClaudeVolume(ctx context.Context, id string) (name string, created bool, err error) {
+	name, err = m.WorkspaceClaudeVolume(id)
+	if err != nil {
+		return "", false, err
+	}
+	exists, err := m.volumeExists(ctx, name)
+	if err != nil {
+		return name, false, err
+	}
+	if !exists {
+		var stderr bytes.Buffer
+		res := m.Run.Run(ctx, subproc.Cmd{Name: "docker",
+			Args: []string{"volume", "create", "--driver", "local",
+				"--label", m.key(LabelClaudeConfig) + "=" + id, "--", name},
+			Stdout: limit(&bytes.Buffer{}, 64<<10), Stderr: limit(&stderr, 64<<10)})
+		if err := failed("docker volume create", res, &stderr); err != nil {
+			return name, false, err
+		}
+		created = true
+	}
+	v, err := m.inspectVolume(ctx, name)
+	if err != nil {
+		return name, created, err
+	}
+	if err := m.checkVolume(v, id); err != nil {
+		return name, created, err
+	}
+	return name, created, m.ensureOwner(ctx, name)
+}
+
+// RemoveWorkspaceClaudeVolume removes a workspace's own config volume, by the
+// name and label it was made with, and nothing else: a volume of that name
+// labelled for another workspace, or not labelled by this Drydock, is
+// refused (ErrForeignVolume) and kept. It is never the shared volume, whose
+// name is the operator's and whose label carries no workspace id. removed is
+// false when there was none. The workspace's containers must be gone first:
+// Docker refuses to remove a volume a container uses.
+func (m Manager) RemoveWorkspaceClaudeVolume(ctx context.Context, id string) (removed bool, err error) {
+	name, err := m.WorkspaceClaudeVolume(id)
+	if err != nil {
+		return false, err
+	}
+	exists, err := m.volumeExists(ctx, name)
+	if err != nil || !exists {
+		return false, err
+	}
+	v, err := m.inspectVolume(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	if got := v.Labels[m.key(LabelClaudeConfig)]; got != id {
+		return false, fmt.Errorf("%w: %q is labelled %s=%q, not this workspace's id", ErrForeignVolume, name, m.key(LabelClaudeConfig), got)
+	}
+	var stderr bytes.Buffer
+	res := m.Run.Run(ctx, subproc.Cmd{Name: "docker", Args: []string{"volume", "rm", "--", name},
+		Stdout: limit(&bytes.Buffer{}, 64<<10), Stderr: limit(&stderr, 64<<10)})
+	if err := failed("docker volume rm", res, &stderr); err != nil {
+		return false, err
+	}
+	// Docker is the truth: gone means not listed any more.
+	exists, err = m.volumeExists(ctx, name)
+	if err == nil && exists {
+		err = fmt.Errorf("container: volume %q is still there after docker volume rm", name)
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // volumeExists lists volume names — one per line, no table — and compares
 // them exactly: docker's name filter matches substrings.
 func (m Manager) volumeExists(ctx context.Context, name string) (bool, error) {
@@ -102,22 +200,41 @@ type volumeInspect struct {
 }
 
 func (m Manager) checkClaudeVolume(ctx context.Context, name string) error {
+	v, err := m.inspectVolume(ctx, name)
+	if err != nil {
+		return err
+	}
+	return m.checkVolume(v, "")
+}
+
+func (m Manager) inspectVolume(ctx context.Context, name string) (volumeInspect, error) {
 	var out, stderr bytes.Buffer
 	res := m.Run.Run(ctx, subproc.Cmd{Name: "docker", Args: []string{"volume", "inspect", "--", name},
 		Stdout: limit(&out, 1<<20), Stderr: limit(&stderr, 64<<10)})
 	if err := failed("docker volume inspect", res, &stderr); err != nil {
-		return err
+		return volumeInspect{}, err
 	}
 	var vs []volumeInspect
 	if err := json.Unmarshal(out.Bytes(), &vs); err != nil {
-		return fmt.Errorf("docker volume inspect: %w", err)
+		return volumeInspect{}, fmt.Errorf("docker volume inspect: %w", err)
 	}
 	if len(vs) != 1 || vs[0].Name != name {
-		return fmt.Errorf("docker volume inspect: asked for %q, got %d volumes", name, len(vs))
+		return volumeInspect{}, fmt.Errorf("docker volume inspect: asked for %q, got %d volumes", name, len(vs))
 	}
-	v := vs[0]
-	if _, ok := v.Labels[m.key(LabelClaudeConfig)]; !ok {
+	return vs[0], nil
+}
+
+// checkVolume refuses a volume this Drydock did not make (no label under its
+// prefix, or, for a workspace's own volume, owner not "", a label naming
+// another workspace) and one that is not a plain local volume.
+func (m Manager) checkVolume(v volumeInspect, owner string) error {
+	name := v.Name
+	got, ok := v.Labels[m.key(LabelClaudeConfig)]
+	if !ok {
 		return fmt.Errorf("%w: %q has no %s label", ErrForeignVolume, name, m.key(LabelClaudeConfig))
+	}
+	if owner != "" && got != owner {
+		return fmt.Errorf("%w: %q is labelled %s=%q, not this workspace's id", ErrForeignVolume, name, m.key(LabelClaudeConfig), got)
 	}
 	if v.Driver != "local" {
 		return fmt.Errorf("%w: %q uses the %q driver", ErrVolumeNotLocal, name, v.Driver)
