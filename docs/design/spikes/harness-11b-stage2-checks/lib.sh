@@ -84,8 +84,8 @@ S6|manual|a Console (API key) login through Sign in, on a throwaway second insta
 # manual_why ID: why a manual row is not scripted.
 manual_why() {
   case $1 in
-    S1) echo 'owed: owner steps on the next real Sign in through the UI (README, "S1"); not scripted: it runs on the real fleet' ;;
-    S6) echo 'owed, optional: owner steps on a throwaway second Drydock instance only (README, "S6"); never scripted against the real fleet' ;;
+    S1) echo 'not scripted: measured by the owner on 2026-12-15 on the real fleet (README, "S1"; the report'"'"'s S1 row)' ;;
+    S6) echo 'not scripted: skipped by the owner on 2026-12-15, not owed (README, "S6"; the report'"'"'s S6 row)' ;;
     *) echo 'not scripted' ;;
   esac
 }

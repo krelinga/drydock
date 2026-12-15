@@ -111,10 +111,11 @@ a sibling run **still in progress**, mid-measurement. Use `--run <id>` to touch 
 ## S1 and S6: owner steps, not scripted
 
 Neither runs in this harness: S1 needs the real *Sign in* through Drydock's UI, and S6 must never
-touch the real fleet. Record each in the report's S1 and S6 rows, with the date and Drydock's and
-Claude Code's versions, and nothing that identifies the account.
+touch the real fleet. Each is recorded in the report's S1 and S6 rows, with the date and Drydock's
+and Claude Code's versions, and nothing that identifies the account. **Both are done:** the owner
+measured S1 on 2026-12-15 and skipped S6; the steps below are what was run, and what S6 would be.
 
-### S1, trust (on the next real *Sign in*)
+### S1, trust (on a real *Sign in*)
 
 1. In Drydock's UI, press *Sign in*. During the first run, note whether it asks to trust `/signin`.
 2. Afterwards, on the Drydock host, list which `projects` entries of the shared `.claude.json`
@@ -135,9 +136,9 @@ Claude Code's versions, and nothing that identifies the account.
    && claude`. It must ask to trust the folder. If it does not, step 3's answer means nothing and
    S1 reads inconclusive. `/exit` without trusting it.
 
-### S6, a Console login (optional; a throwaway second instance only)
+### S6, a Console login (skipped by the owner; a throwaway second instance only)
 
-Without an Anthropic Console account, record S6 as not run, with why.
+The owner skipped S6 (2026-12-15); it is not owed. The steps stay for anyone who wants it measured.
 
 1. Make the second instance's own keys, **throwaway, never the real ones**, `0400` in a scratch
    directory of your own (`<s6>` below) that the user running it can read:

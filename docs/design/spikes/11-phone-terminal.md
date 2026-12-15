@@ -32,13 +32,13 @@ the server-side renderer.**
   Spike 11 plan are [their own part](#items-210-the-per-workspace-checks) of this report, with
   their own harness, [`harness-11-per-workspace/`](harness-11-per-workspace/). Every scripted row is
   measured, the owner's on 2026-12-15; 7.9 is not scripted, 9.6 not measured, and item 4's stage-1
-  points (S1, S6) were not in the run ([their rows](#stage-1s-points-s1-and-s6), owed by the
-  owner). Three findings were design gaps, which the owner has since decided
+  points were not in the run but are [their own rows](#stage-1s-points-s1-and-s6): S1 measured by
+  the owner on 2026-12-15, S6 skipped by the owner. Three findings were design gaps, which the owner has since decided
   ([*What the owner's run found*](#what-the-owners-run-found)).
 - **Stage 2's pre-build checks** (the per-workspace design's checks 1–4, L1 and L1h) are
   [their own part](#stage-2s-pre-build-checks), with their own harness,
   [`harness-11b-stage2-checks/`](harness-11b-stage2-checks/): the offline rows measured on
-  2026-12-15, the owner's `l1` rows measured on 2026-12-15 (L1 inconclusive, L1h passed), and the owner's `owner` run on 2026-12-15 (only S1 and S6 owed).
+  2026-12-15, the owner's `l1` rows measured on 2026-12-15 (L1 inconclusive, L1h passed), and the owner's `owner` run on 2026-12-15; nothing is owed (S1 measured by the owner the same day, S6 skipped).
 
 ---
 
@@ -448,7 +448,7 @@ are a `docker exec` into the container. The rows are judgements, so they are the
 
 ## Stage 2's pre-build checks
 
-**Status (2026-12-15): the offline rows measured; the owner's `l1` run done (L1 inconclusive, L1h passed); the owner's `owner` run (2026-12-15, `20261215T175458Z`) done: checks 2–4 signed in held, `--continue` reattaches; S1 and S6 owed (H).** The
+**Status (2026-12-15): the offline rows measured; the owner's `l1` run done (L1 inconclusive, L1h passed); the owner's `owner` run (2026-12-15, `20261215T175458Z`) done: checks 2–4 signed in held, `--continue` reattaches; S1 measured by the owner (2026-12-15), S6 skipped by the owner.** The
 [per-workspace design](../per-workspace-claude/per-workspace-claude-design.md#stage-2s-first-pr-what-it-must-check)
 requires these of stage 2's first PR, before the mode's code is built: the native installer and
 the Feature's `claude` shim (check 1), a session from the updated binary (2), the resume rule (3),
@@ -652,16 +652,16 @@ build decision 13 anyway.
 
 ### Stage 1's points: S1 and S6
 
-Not scripted: S1 runs on the next real *Sign in* through the UI, S6 optionally and only on a
-throwaway second Drydock instance, never the real fleet. The harness README's *S1* and *S6* give
-the owner's steps, and the design's
+Not scripted: S1 ran on a real *Sign in* through the UI, S6 would have run only on a throwaway
+second Drydock instance, never the real fleet. The harness README's *S1* and *S6* give the owner's
+steps, and the design's
 [*The owner's check of S1 and S6*](../per-workspace-claude/per-workspace-claude-design.md#the-owners-check-of-s1-and-s6)
-what to look at. Record each result here, with the date and Drydock's and Claude Code's versions,
-and nothing that identifies the account.
+what to look at. Each result is recorded here with the date and Drydock's and Claude Code's
+versions, and nothing that identifies the account.
 
 | # | Measurement | Result | Mode |
 |---|---|---|---|
-| S1 | trust under the shared layout: whether the sign-in asked to trust `/signin`; which `projects` entries carry `hasTrustDialogAccepted: true` after it; whether interactive `claude` in a new subfolder of a workspace's clone asks to trust it; **control**: `claude` in `/tmp/s1-control`, in the same container, must ask | owed (H) | manual |
-| S6 | a Console (API key) login through *Sign in*, on a throwaway second instance (its own `--db`, `--label-prefix`, `--claude-volume`): what the identity check reports, and whether the terminal page shows S6's sentence; torn down after, the minted key revoked | owed (H), optional (only with a Console account) | manual |
+| S1 | trust under the shared layout: whether the sign-in asked to trust `/signin`; which `projects` entries carry `hasTrustDialogAccepted: true` after it; whether interactive `claude` in a new subfolder of a workspace's clone asks to trust it; **control**: `claude` in `/tmp/s1-control`, in the same container, must ask | **Measured by the owner, 2026-12-15**, on the real fleet (Drydock `v0.22.1`, Claude Code `2.1.289`, the shared mode), through the web terminal's *Sign in again*. (1) The sign-in's first run **asked to trust `/signin`**. (2) The shared `.claude.json`'s trusted `projects` **did not include `/`** (the owner reported only that; the rest of the list was not recorded). (3) Interactive `claude` in a new subfolder of a workspace clone, a trusted folder, **showed no trust prompt**. (4) The control, `claude` in `/tmp/s1-control`, **asked about trust**, so (3)'s silence means something. **Verdict: a folder's trust covers the folders under it**, measured with an interactive `claude`. A `--spawn worktree` or sub-agent worktree under the clone (`.claude/worktrees/…`) therefore needs no trust record of its own; that follows from the subfolder rule and was **not** measured with a Remote Control-spawned worktree | measured (H) | manual |
+| S6 | a Console (API key) login through *Sign in*, on a throwaway second instance (its own `--db`, `--label-prefix`, `--claude-volume`): what the identity check reports, and whether the terminal page shows S6's sentence; torn down after, the minted key revoked | **Skipped by the owner, 2026-12-15**; not owed. What a Console login leaves on the volume, and the *Sign in* page's Console-login sentence, stay unmeasured | skipped | manual |
 
 <!-- stage-2 checks rows: end -->
