@@ -38,7 +38,7 @@ the server-side renderer.**
 - **Stage 2's pre-build checks** (the per-workspace design's checks 1–4, L1 and L1h) are
   [their own part](#stage-2s-pre-build-checks), with their own harness,
   [`harness-11b-stage2-checks/`](harness-11b-stage2-checks/): the offline rows measured on
-  2026-12-15, the owner's owed.
+  2026-12-15, the owner's `l1` rows measured on 2026-12-15 (L1 inconclusive, L1h passed), the rest owed.
 
 ---
 
@@ -448,7 +448,7 @@ are a `docker exec` into the container. The rows are judgements, so they are the
 
 ## Stage 2's pre-build checks
 
-**Status (2026-12-15): the offline rows measured; the owner's owed (H).** The
+**Status (2026-12-15): the offline rows measured; the owner's `l1` run done (L1 inconclusive, L1h passed); the rest of the owner's rows owed (H).** The
 [per-workspace design](../per-workspace-claude/per-workspace-claude-design.md#stage-2s-first-pr-what-it-must-check)
 requires these of stage 2's first PR, before the mode's code is built: the native installer and
 the Feature's `claude` shim (check 1), a session from the updated binary (2), the resume rule (3),
@@ -615,24 +615,38 @@ sharing its record, label and name guard; its README names the steps.
 
 ### The logout (L1)
 
-Owed before the per-workspace design's `logout` helper is built (its decision 13 and check L1):
+Run before the per-workspace design's `logout` helper is built (its decision 13 and check L1):
 whether `claude auth logout` removes a login server-side, or only deletes local files. It runs on a
 throwaway config volume, never the shared one, the logout with `claudeimage`'s pinned build;
 counts only, nothing that identifies the account. The +1 at the sign-in is the positive control:
 without it, L1 is inconclusive. L1h's control must leave **each** marker; a marker it does not
 leave makes that marker's row inconclusive.
 
+The owner's run, 2026-12-15 (`./run.sh l1`, run `20261215T174553Z`, script commit `5eeec59`,
+Claude Code `2.1.289`, claudeimage `2.1.289-1f1a78ad797d`): **L1 is inconclusive and L1h passes.**
+The count was 17, 17, 17, and the positive control (+1 at the sign-in) failed, so L1.5 cannot read
+"the logout removed a login" or "the logout removed nothing". The page counted was claude.ai >
+Settings > Account > *Where you're logged in*. **It does not list one entry per Claude Code
+login**: a fresh sign-in from the same dev container added none. One guess, untested, is that it
+lists per machine or device. So **that page cannot serve as L1's measure.** A direct check, if it is
+ever wanted, is an option and not owed work: keep a copy of the credential inside the scratch
+container, log out, then try that copy; a rejected refresh would mean a server-side revoke. The
+logout itself behaved as documented: it printed *Successfully logged out from your Anthropic
+account.* and removed the credential file. The owner's decision on this result is in the
+[per-workspace design](../per-workspace-claude/per-workspace-claude-design.md#stage-2s-first-pr-what-it-must-check):
+build decision 13 anyway.
+
 | # | Measurement | Result | Mode |
 |---|---|---|---|
 | L1h.0 | signed out: claudeimage's logout over a seeded config | ran **no** `SessionStart` hook, `SessionEnd` hook or `apiKeyHelper`; the control (`claude -p`, the same build, flags, config) left all three | offline |
-| L1.1 | logins claude.ai lists, before the sign-in | owed (H) | l1 |
-| L1.2 | after the throwaway sign-in (the control: +1) | owed (H) | l1 |
-| L1.3 | after `claude auth logout` with claudeimage's build | owed (H) | l1 |
-| L1.4 | `auth status` after the logout | owed (H) | l1 |
-| L1.5 | verdict | owed (H) | l1 |
-| L1h.1 | signed in: the markers the logout left | owed (H) | l1 |
-| L1h.2 | the control: each marker | owed (H) | l1 |
-| L1h.3 | the verdict, per marker | owed (H) | l1 |
+| L1.1 | logins claude.ai lists, before the sign-in | **17** (claude.ai > Settings > Account > *Where you're logged in*) | l1 |
+| L1.2 | after the throwaway sign-in (the control: +1) | **17**: the control failed, the sign-in added no listed login | l1 |
+| L1.3 | after `claude auth logout` with claudeimage's build | **17**; the logout printed *Successfully logged out from your Anthropic account.* and removed the credential file | l1 |
+| L1.4 | `auth status` after the logout | `loggedIn=true authMethod=api_key_helper orgId=absent`, the credential file gone. That is L1h's seeded `apiKeyHelper` speaking, not a login | l1 |
+| L1.5 | verdict | **inconclusive**: 17, 17, 17. The control failed, so a count that does not drop proves nothing | l1 |
+| L1h.1 | signed in: the markers the logout left | **none** | l1 |
+| L1h.2 | the control: each marker | **each left**: `SessionStart`, `SessionEnd`, `apiKeyHelper` (claudeimage's `claude -p`, the logout's flags, the same config, now signed out) | l1 |
+| L1h.3 | the verdict, per marker | **pass**: the logout ran no `SessionStart`, no `SessionEnd` and no `apiKeyHelper` | l1 |
 
 ### Stage 1's points: S1 and S6
 
