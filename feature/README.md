@@ -70,8 +70,10 @@ three places, and nothing else:
   `$CLAUDE_CONFIG_DIR/projects/`, then `claude --continue --remote-control <name>` (decision 12).
   Exit `0` ends it; `69` with no marker parks it, open, saying why (decision 14); anything else
   is a crash, resumed after 2 s doubling to 60 s, the fifth consecutive one parking it (a
-  10-minute run resets the count). SIGTERM is End: forwarded to `claude`. Its state, one word
-  (`running`, `backoff`, `parked`, `ended`), is `/tmp/drydock-session/state`. It unsets the
+  10-minute run resets the count). SIGTERM is End: forwarded to `claude`. Ctrl-C and Ctrl-\ in
+  the pane are ignored, so a parked session stays open with its message. Its state, one word
+  (`running`, `backoff`, `parked`, `ended`), is `/tmp/drydock-session/state`; that directory must
+  be the remote user's own and not a link, or the wrapper stays open saying so. It unsets the
   same two variables itself.
 - **`drydock-claude-config` writes nothing** (decision 8: no seeding), reading the mode from
   `etc/feature.env`'s `CLAUDE_MODE`.

@@ -629,6 +629,103 @@ func TestWrapperRefusesBadArguments(t *testing.T) {
 
 // ---- in tmux, as Drydock starts it ------------------------------------------------
 
+// TestSessionDirMustBeItsOwn: a session directory that is a link (or another
+// uid's) is refused, and the wrapper stays open saying why rather than run
+// with state it cannot record; claude never starts. The control: a directory
+// of its own, left 0755 by someone, is made 0700 and used.
+func TestSessionDirMustBeItsOwn(t *testing.T) {
+	own := startWrapper(t, false, func(w *wrapperRun) {
+		if err := os.MkdirAll(w.state, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}, "STANDIN_PLAN=0:0")
+	if rc := own.wait(); rc != 0 || !own.stateIs("ended") {
+		t.Fatalf("control: exit %d, state %q", rc, read(filepath.Join(own.state, "state")))
+	}
+	if fi, _ := os.Stat(own.state); fi.Mode().Perm() != 0o700 {
+		t.Errorf("control: the directory is %v, want 0700", fi.Mode().Perm())
+	}
+
+	w := startWrapper(t, false, func(w *wrapperRun) {
+		target := filepath.Join(w.dir, "elsewhere")
+		if err := os.MkdirAll(target, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, w.state); err != nil {
+			t.Fatal(err)
+		}
+	}, "STANDIN_PLAN=0:0")
+	until(t, "the refusal", func() bool { return strings.Contains(read(w.stderr), "is not this user's own directory") },
+		func() string { return read(w.stderr) })
+	time.Sleep(300 * time.Millisecond)
+	select {
+	case err := <-w.done:
+		t.Fatalf("the wrapper exited (%v): its pane would take the message with it", err)
+	default:
+	}
+	if _, err := os.Stat(filepath.Join(w.standin, "count")); !os.IsNotExist(err) {
+		t.Error("claude started with nowhere to record state")
+	}
+	if _, err := os.Stat(filepath.Join(w.dir, "elsewhere", "state")); !os.IsNotExist(err) {
+		t.Error("state was written through the link")
+	}
+	w.cmd.Process.Signal(syscall.SIGTERM)
+	if rc := w.wait(); rc != 0 {
+		t.Errorf("End: exit %d", rc)
+	}
+}
+
+// TestCtrlCKeepsAParkedSessionOpen: Ctrl-C typed into the pane, as the
+// operator might at a parked session's message, does not end it: the wrapper
+// ignores INT and QUIT, so the session and its message stay, and End still
+// ends it. Mutation-checked: without the wrapper's `trap ” INT QUIT` the
+// session is gone after the keys.
+func TestCtrlCKeepsAParkedSessionOpen(t *testing.T) {
+	tmux := need(t, "tmux", "DRYDOCK_REQUIRE_TMUX")
+	root := t.TempDir()
+	bin := wrapperBin(t, root, true) // no broker: parks
+	stateDir, standinDir := filepath.Join(root, "session"), filepath.Join(root, "standin")
+	sock := filepath.Join(root, "tmux.sock")
+	env := []string{"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + root, "CLAUDE_CONFIG_DIR=" + filepath.Join(root, "cfg"),
+		"TERM=xterm", "DRYDOCK_SESSION_DIR=" + stateDir, "STANDIN_DIR=" + standinDir}
+	tm := func(args ...string) (string, error) {
+		cmd := exec.Command(tmux, append([]string{"-S", sock}, args...)...)
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	t.Cleanup(func() { tm("kill-server") })
+	if out, err := tm("new-session", "-d", "-s", "drydock", "-c", root, "--",
+		abs(t, filepath.Join(src, "per-workspace", "drydock-session")), testUUID, "the name"); err != nil {
+		t.Fatalf("tmux new-session: %v\n%s", err, out)
+	}
+	pane := func() string { o, _ := tm("capture-pane", "-p", "-t", "drydock"); return o }
+	until(t, "parked", func() bool { return strings.TrimSpace(read(filepath.Join(stateDir, "state"))) == "parked" }, pane)
+	for _, key := range []string{"C-c", "C-\\", "C-c"} {
+		if out, err := tm("send-keys", "-t", "drydock", key); err != nil {
+			t.Fatalf("send-keys %s: %v %s", key, err, out)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if _, err := tm("has-session", "-t", "drydock"); err != nil {
+		t.Fatalf("Ctrl-C ended the parked session; log:\n%s", read(filepath.Join(stateDir, "log")))
+	}
+	if p := pane(); !strings.Contains(p, "drydock-session: parked") {
+		t.Errorf("the pane lost its message:\n%s", p)
+	}
+	if s := strings.TrimSpace(read(filepath.Join(stateDir, "state"))); s != "parked" {
+		t.Errorf("state %q after Ctrl-C", s)
+	}
+	// Control: End still ends it.
+	pp, _ := tm("list-panes", "-t", "drydock", "-F", "#{pane_pid}")
+	wpid, err := strconv.Atoi(strings.TrimSpace(pp))
+	if err != nil {
+		t.Fatalf("pane pid %q", pp)
+	}
+	syscall.Kill(wpid, syscall.SIGTERM)
+	until(t, "End", func() bool { _, err := tm("has-session", "-t", "drydock"); return err != nil }, pane)
+}
+
 // TestSessionInTmux starts the wrapper as Drydock will — tmux new-session by
 // argv, no shell string, no secret in argv or -e — with the shim as claude
 // and the stand-in as its pinned build, from a tmux server whose environment

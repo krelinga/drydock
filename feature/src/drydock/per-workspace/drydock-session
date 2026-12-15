@@ -45,7 +45,14 @@
 # DISABLE_AUTOUPDATER and CLAUDE_ENV_FILE are unset here as well as in the
 # shim, so the session never depends on which `claude` PATH finds first.
 #
-# Knobs, for tests only, the design's values as defaults:
+# Ctrl-C and Ctrl-\ typed in the pane never end the wrapper: it ignores INT
+# and QUIT, so a parked or backing-off session stays open (a running claude,
+# a background job of a non-interactive shell, ignores both already, and
+# reads Ctrl-C as a key). Only End (SIGTERM) or a /exit ends it.
+#
+# Knobs, the design's values as defaults. They work anywhere, not only in
+# tests, but add no capability: whatever can set this process's environment
+# can already run any program as the remote user:
 # DRYDOCK_SESSION_CLAUDE (claude), DRYDOCK_SESSION_WHICH
 # (drydock-claude-which), DRYDOCK_SESSION_BACKOFF_START (2),
 # DRYDOCK_SESSION_BACKOFF_CAP (60), DRYDOCK_SESSION_RESET_AFTER (600),
@@ -85,7 +92,26 @@ reset=${DRYDOCK_SESSION_RESET_AFTER:-600}
 park=${DRYDOCK_SESSION_PARK_AFTER:-5}
 nap=${DRYDOCK_SESSION_SLEEP:-sleep}
 cfg=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
-mkdir -p "$dir" || exit 1
+
+# stay_open MESSAGE: when there is nowhere to record state, say why in the
+# pane and keep it open until End, so the message is not lost with it.
+stay_open() {
+	echo "drydock-session: $1" >&2
+	trap 'exit 0' TERM HUP
+	trap '' INT QUIT
+	while :; do
+		sleep 3600 &
+		wait $!
+	done
+}
+# The directory must be this uid's own, 0700, and not a link: one another
+# user made first would make every state write fail silently, and the card
+# would read a state this wrapper never wrote.
+if ! mkdir -p "$dir" 2>/dev/null || [ -L "$dir" ] || [ ! -d "$dir" ] ||
+	[ "$(stat -c %u "$dir" 2>/dev/null)" != "$(id -u)" ]; then
+	stay_open "$dir is not this user's own directory, so the session's state cannot be recorded. Remove it, then press Restart session."
+fi
+chmod 0700 "$dir" || stay_open "cannot make $dir private."
 
 state() { printf '%s\n' "$1" >"$dir/state.tmp" && mv "$dir/state.tmp" "$dir/state"; }
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$dir/log"; }
@@ -106,6 +132,7 @@ on_term() {
 	[ -n "$child" ] && kill -TERM "$child" 2>/dev/null
 }
 trap on_term TERM HUP
+trap '' INT QUIT
 
 # wait_child: waits for $child, sets rc; a wait cut short by a trapped
 # signal (status over 128) waits again.

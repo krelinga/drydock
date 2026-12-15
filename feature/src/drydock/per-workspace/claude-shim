@@ -40,7 +40,9 @@
 #   * It runs the chosen version by its $HOME/.local/share/claude/versions/<v>
 #     path, through the link.
 #
-# Knobs, for tests only: DRYDOCK_CLAUDE_PINNED (the pinned build's path;
+# Knobs, which work anywhere, not only in tests, but add no capability (what
+# can set this process's environment can already run any program as the
+# remote user): DRYDOCK_CLAUDE_PINNED (the pinned build's path;
 # default: the first line of /usr/local/drydock/etc/claude-pinned),
 # DRYDOCK_SHIM_TRACE=1 (a line per decision on stderr), and
 # DRYDOCK_SHIM_RACE_SLEEP (seconds between a link's check and its `ln`, so a
