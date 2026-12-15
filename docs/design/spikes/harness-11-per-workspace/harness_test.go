@@ -329,6 +329,8 @@ func TestParsers(t *testing.T) {
 		{`teleport_fetched '' 'THIS TERMINAL NOW HAS ITS OWN COPY'`, "y"},
 		{`teleport_fetched 'Fetched 0 events' 'Error: session not found'`, "n"},
 		{`teleport_fetched '' ''`, "n"},
+		// A wrapper whose first run is still going has ended no run: 0, not blank.
+		{`printf '' | budget_summary`, "still running after 0 runs; runs: none; backoffs (s): none"},
 		// Pane text is scrubbed of addresses and the account's own names.
 		{`printf 'Welcome back, me@example.com (Acme Org)\n' | S11_SCRUB=$'me@example.com\nAcme Org' scrub`, "Welcome back, <redacted> (<redacted>)"},
 		{`printf 'x a.b+c@d.co.uk y\n' | scrub`, "x <redacted> y"},

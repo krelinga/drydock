@@ -4,7 +4,8 @@
 built; [*Stage 1, as decided*](#stage-1-as-decided) records the choices this design left open.** It replaces the plan in [#217](https://github.com/krelinga/drydock/pull/217)'s
 `auto-update-design.md`, which will be closed unmerged, and builds on
 [#209](../claude-updates/claude-updates-design.md). It closes with what
-[Spike 11](../spikes/11-phone-terminal.md) still has to measure, and a staged path.
+[Spike 11](../spikes/11-phone-terminal.md) measured, the questions its owner run left open, and a
+staged path.
 
 ## The shape
 
@@ -71,8 +72,8 @@ A **per-instance mode** (one switch) in which:
   without Remote Control** (Spike 06 #8).
   1. Drydock generates a UUID and stores it on the workspace row (`claude_session_id`).
   2. It starts the tmux session by argv, with no shell string:
-     `tmux new-session -d -s drydock -c <folder> -- drydock-session <uuid> <name>`. That tmux 3.x runs a
-     multi-argument command without `sh -c` is to be checked in Spike 11.
+     `tmux new-session -d -s drydock -c <folder> -- drydock-session <uuid> <name>`. tmux 3.3a runs a
+     multi-argument command without `sh -c` (Spike 11, 5.1).
   3. **No secret passes through tmux's `-e` or its argv.** The wrapper fetches them inside the pane.
 
   One session at a time for now. Later there may be several, named by the operator and prefixed with
@@ -86,9 +87,10 @@ A **per-instance mode** (one switch) in which:
      (`<uuid>.jsonl` under `$CLAUDE_CONFIG_DIR/projects/`) exists, and otherwise
      `claude --session-id <uuid> --remote-control "<name>"`.
 
-  A session that never had a turn very likely has no transcript, so a resume would find nothing
-  (unmeasured). Re-using `--session-id` with the same UUID loses nothing in that case. The file's path
-  is undocumented, but a wrong guess fails loudly into the crash budget below.
+  A session that never had a turn has a transcript too, and `--resume` opens it (Spike 11,
+  6.12–6.14). The file's path is undocumented, but a wrong guess fails loudly into the crash budget
+  below. **Which conversation a fixed `<uuid>` resumes is an open question**: see
+  [*Spike 11: what is still owed*](#spike-11-what-is-still-owed).
 
   When `claude` exits, the wrapper reads the status:
 
@@ -127,9 +129,12 @@ A **per-instance mode** (one switch) in which:
 
   It has no link (decision 5).
 
-A `/clear` in the conversation likely changes its local id (Spike 10 #7, *read*). A later resume by
-the stored id would then reopen the conversation as it was before the clear. *New session* is the
-supported way to start fresh. What `/clear` does to a resume is a Spike 11 item.
+A `/clear` in the conversation changes its local id and starts a new transcript, while the app
+shows the same session, emptied; a later resume by the stored id then reopens the conversation as it
+was **before** the clear (Spike 11, 6.8–6.9). A new conversation started from the app moves the local
+id too (6.11). So as written, *Restart session* and the crash path can revive a stale conversation.
+This is an open question for the owner (below); until it is decided, *New session* is the supported
+way to start fresh.
 
 ## What Drydock still depends on
 
@@ -137,7 +142,7 @@ supported way to start fresh. What `/clear` does to a resume is a Spike 11 item.
 |---|---|---|
 | Interactive `claude` first run, read by a human | behaviour | the human sees it |
 | `claude --session-id <uuid>`, `--resume <uuid>`, `--remote-control <name>` | flags in `--help` (`--remote-control` is in the help; `--rc` is only a hidden alias, so the long name is used) | **loud**: the session fails in the pane, which *View session* shows |
-| A resume reattaches the same app session | measured, undocumented (Spike 10 #5) | a new app session with the same name |
+| A resume reattaches the same app session | measured, undocumented (Spike 10 #5; Spike 11 6.3–6.6, after *End*, a SIGKILL, `docker restart` and a rebuild) | a new app session with the same name |
 | `claude auth status --json`: `loggedIn` and `orgId` | a documented command whose `--json` output and keys are **undocumented** | it reads as unknown, and *New session* stays off with a sentence. That is loud |
 | The transcript's name, `<uuid>.jsonl` under `projects/` | undocumented | the wrapper picks the wrong start flag, which fails loudly into the crash budget |
 | `claude --version` | documented | the card loses the version |
@@ -164,17 +169,21 @@ container), the `login`, `refusals`, `hangs` and `discovery` corpus, and the bum
 
 - **No hash pin.** The bytes come from Anthropic's updater.
 - **An update can land during a live session.** Accepted, since Anthropic's updater must already
-  handle several sessions on one config. Spike 11 watches for it, and for where the updater installs
-  in the container.
+  handle several sessions on one config. An update *beside* a live session left it running and
+  answering in the same process (Spike 11, 7.6); that update never touched the binary the session
+  ran. One that replaces the binary on the session's `PATH`, which making updates take effect
+  would create, is unmeasured.
 - **An update can silently fail to happen.** The Feature may install `claude` root-owned, which the
   updater, running as the remote user, may not be able to replace. A rebuild may also revert to the
   Feature's build-time version. Either way the reason for this mode would fail without a sign, so the
-  card shows the version each session started with, and Spike 11 checks that the version actually
-  moves.
+  card shows the version each session started with. **Measured: it fails.** The updater installs
+  under `~/.local` (the container's filesystem, discarded by a rebuild), and `PATH` finds the
+  Feature's root-owned build first, so *Restart session* and a rebuild both still run the pinned
+  version (Spike 11, 7.1–7.3 and 7.5–7.8). An open question for the owner (below).
 
 **The sign-in gate is a convenience, not a guarantee.** `auth status` reports `loggedIn: true` for
-an expired access token, since expiry is not considered (Spike 01). Very likely it does the same for
-a login past `refreshTokenExpiresAt`, until a refresh attempt blanks the file. With the countdown
+an expired access token, since expiry is not considered (Spike 01). It does the same for
+a login past `refreshTokenExpiresAt` (Spike 11, 4.5), until a refresh attempt blanks the file. With the countdown
 dropped (decision 6), a lapsed login therefore reads as **signed in**, and *New session* stays
 enabled. The session then fails, or asks the operator to sign in, in its pane. That shows in *View
 session*, and as a crash and then a park on the card. So the loss is not only the advance warning: no
@@ -207,7 +216,9 @@ no longer set.
 - **What changes when this is built:** design §10.3's "the environment pulls", the Spike 03 rotation
   row, and CLAUDE.md's two `CLAUDE_ENV_FILE` invariants.
 - **What stays:** `drydock-secrets export` keeps its rule: silent on success, with `exit 69` printed on
-  failure. A broker outage fails the session's start loudly, in the pane.
+  failure. A broker outage fails the session's start with `69` (Spike 11, 8.3 and 8.6). For it to
+  stay *in the pane*, the wrapper should stay open on `69` as it does when parked: a wrapper that
+  exits takes its tmux session, and the message, with it (8.4, 8.6).
 
 ## Security
 
@@ -215,9 +226,13 @@ no longer set.
 hooks, MCP servers, plugins or skills are another's inputs. What still links workspaces:
 
 - **The Anthropic account.** Every credential is a login of the same account. The app types turns into
-  the account's Remote Control sessions, so one stolen credential very likely can too (**unmeasured**).
-  An agent holding workspace A's credential could then prompt B's agent, gated only by B's permission
-  mode.
+  the account's Remote Control sessions, and **one workspace's credential can too** (Spike 11,
+  2.5–2.9): A's credential lists B's app session and opens it by id, and B's transcript resumed in A with
+  `--remote-control` takes over B's app session (B's pane: *another connection took over this
+  session … (code 4090)*), whose turns A then sends. An agent holding A's credential can prompt B's
+  agent, gated only by B's permission mode. This is inherent to one account, and the shared volume
+  allowed at least this, so it falls within the *one trust domain* property (CLAUDE.md, design §13):
+  config isolation does not narrow it.
 - **The docker group and Drydock**, as today (§13.4).
 - **A running workspace with host access approved.** It is host root, and the host holds every volume.
 - **VS Code attach**: the accepted laptop risk (Spike 05 #5).
@@ -312,49 +327,76 @@ has a shell in every workspace through the app.
 ## Spike 11: what is still owed
 
 Measured on Drydock's test stack where possible. **H** marks a step the owner runs; agents never
-touch a real Claude login.
+touch a real Claude login. **Items 2–10 are measured**: the account-free rows on 2026-12-14, the
+owner's rows on 2026-12-15 (run `20261215T005913Z`, Claude Code `2.1.289`). The
+[report](../spikes/11-phone-terminal.md#items-210-the-per-workspace-checks) has every row; in short:
 
 1. **The phone terminal: done.** The owner is satisfied ([report](../spikes/11-phone-terminal.md)):
    prefer the server renderer, and type in portrait. Owed: a live conversation at phone width (R6).
-2. **H: several logins on one account.**
-   - Does a new login revoke or degrade the others? Is there a limit?
-   - Does removing a volume without a logout leave a grant that matters?
-   - Can workspace A's credential list or send to workspace B's session?
-3. **H: two containers, each with its own config, each running `--remote-control`** for an hour,
-   across a refresh in each.
-4. **H: *Sign in*.** Stage 1's two unmeasured points: does a trust record for a folder cover the
-   folders under it (why stage 1 signs in from an empty folder that is no workspace's ancestor, S1),
-   and what does the identity check report after an Anthropic Console (API key) login (S6)? Then:
-   does plain `claude` in the workspace folder on an empty volume ask the theme, the
-   login and the trust in one pass? Does `auth status --json` then say `loggedIn: true`? Does a later
-   `--remote-control` start without hanging? `auth status`'s answer on absent and blanked files can be
-   measured account-free (Spike 01's matrix), and so can its answer on a synthetic credential whose
-   `refreshTokenExpiresAt` has passed. Does `orgId` go missing whenever `--remote-control` would be
-   ignored?
-5. **H: `--session-id <uuid>` with `--remote-control "<name>"`.** Are they accepted together? Does the
-   app list the session under that name? Does tmux 3.x run `new-session -- <argv>` without `sh -c`?
-6. **H: resume.** Run *End* (SIGTERM), then `--resume <uuid> --remote-control`. Repeat after a SIGKILL,
-   a `docker restart`, and a rebuild that keeps the volume. Check each time:
-   - the same app session;
-   - the conversation intact;
-   - **the local transcript's records, compared before and after**, since Spike 10 #5 saw a server
-     restart rewrite a transcript;
-   - after a `/clear`, what a resume by the stored id reopens;
-   - **a session that never had a turn**: is there a transcript? Does `--resume` fail? Is
-     `--session-id <same uuid>` accepted again?
-   - the crash budget, with a `claude` stand-in that crashes after 80 s: does it park after five?
-7. **H: an update during a live session.** Let the updater run, or install a newer version, while a
-   session is live. Does the session carry on? Does a resume work across versions? Where does the
-   updater install in the container, and what does a rebuild do to it? **Does `claude --version`
-   actually move** over a week, with the Feature's install as it is?
-8. **H: secrets by environment.** A Bash command sees the session's secrets with `CLAUDE_ENV_FILE`
-   unset. A broker outage fails the start with `69`, shown in the pane.
-9. **H: sub-agent worktrees** in the session: where they live, the `drydock/` push guard, and what
-   stop, rebuild and delete do to them.
-10. **H: the laptop.** `tmux attach` from VS Code's attached terminal while the phone is connected:
-    resizing, and typing from both at once.
+2. **Several logins on one account: measured.** A new login did not revoke the others (a refresh
+   forced in A after B's sign-in succeeded). Removing the volumes without a logout changed nothing
+   listed at claude.ai (open question 1). A's credential lists and opens B's app session, and
+   **takes over** B's app session (*Security*).
+3. **Two configs, each running `--remote-control`, for an hour: measured.** Both refreshed inside
+   the hour, ran throughout, and answered app turns at its start and end.
+4. ***Sign in*: measured.** Plain `claude` on an empty volume asks the theme, the login and the
+   trust in one pass (plus a *Claude can make mistakes* notice), and `auth status` then says
+   `loggedIn: true` with an `orgId`. `--remote-control` then starts in 5–6 s **although
+   `remoteDialogSeen` is false**, so in this mode the Feature need not write it (unlike the
+   `remote-control` server's gate). `loggedIn` stays true past `refreshTokenExpiresAt`, and `orgId`
+   is absent exactly where `--remote-control` would be ignored (no `oauthAccount`, or one without
+   `organizationUuid`). **Still unmeasured:** stage 1's two points, whether a folder's trust record
+   covers the folders under it (S1) and what the check reports after a Console (API key) login (S6).
+5. **`--session-id <uuid>` with `--remote-control "<name>"`: measured.** Accepted together; the local
+   id is the uuid given and the app lists the session under its exact name. tmux 3.3a runs
+   `new-session -- <argv>` without `sh -c`.
+6. **Resume: measured.** After *End*, a SIGKILL, `docker restart` and a rebuild keeping the volume:
+   the same app session, the conversation intact, every earlier transcript record kept in order. A
+   session with no turn has a transcript and resumes. The crash budget parks on the fifth crash of an
+   80 s stand-in. **`/clear` and app-started conversations break the fixed uuid** (open question 2).
+7. **An update during a live session: measured.** The session carries on. The updater installs
+   under `~/.local`, which `PATH` does not reach first and a rebuild discards, so **the version
+   never moves** (open question 3). The week of a real deployment (7.9) is moot until that is
+   decided.
+8. **Secrets by environment: measured, and the precondition holds.** A Bash command sees the
+   session's secrets with `CLAUDE_ENV_FILE` unset, and a broker outage fails the start with `69`
+   before `claude` runs. The message is lost with the tmux session, so the wrapper should stay open
+   on `69` as it does on a park (*Secrets*).
+9. **Sub-agent worktrees: measured.** `<clone>/.claude/worktrees/agent-<id>`, on a branch
+   `worktree-agent-<id>`, which the `drydock/` push guard refuses until pushed as `drydock/…`. They
+   survive *End* and a rebuild; a delete removes them with the clone.
+10. **The laptop: measured.** `tmux attach` beside the phone: a resize redraws, and typing from both
+    keeps each turn whole and in order.
 
 The pid-namespace question is **moot**: each config belongs to one container, as on a laptop.
+
+### Open questions for the owner
+
+The owner's run left three design gaps. Each has a proposal; **none is decided here**.
+
+1. **What delete leaves listed.** claude.ai listed 17 Claude Code logins before the run's two
+   volumes were removed, and still 17 after, with no logout (Spike 11, 2.10–2.11). There was no
+   count before the two sign-ins, so whether the run's logins were among the 17 is not established;
+   what is measured is that removing a volume without a logout removes nothing listed. If each login
+   is listed, decision 2 (delete removes the volume, no logout) leaves one listed login per deleted
+   workspace. *Proposed; owner to decide*
+   whether to revisit decision 2 (a logout before the volume goes, or the operator revoking by
+   hand).
+2. **`/clear`, an app-started conversation, and the stored uuid.** `/clear` in the pane gives the
+   terminal a new local id and a new transcript, while the app shows the same session, emptied; a
+   resume by the stored uuid then reopens the conversation from before the `/clear` (6.8–6.10). A new
+   conversation started from the app moves the terminal's local id too (6.11). So *Restart session*
+   and the wrapper's crash path, both "resume the stored `<uuid>`", would revive a stale
+   conversation. *Proposed; owner to decide:* the wrapper resumes the newest transcript in the
+   folder's project directory (or uses `--continue`) rather than a fixed uuid. Unmeasured: whether
+   `--continue` re-attaches the same app session.
+3. **Auto-update does not take effect.** With no `DISABLE_AUTOUPDATER`, the updater downloaded
+   `2.1.347` into `~/.local/share/claude/versions/` with a `~/.local/bin` link, and an explicit
+   `claude update` reported `2.1.289` → `2.1.347`, warning that `~/.local/bin` is not in `PATH`. Yet
+   *Restart session* recorded `2.1.289`, and so did a rebuild, which also discards `~/.local`
+   (7.5–7.8; offline 7.1–7.3). Decision 6's reason for this mode fails silently. *Proposed; owner to
+   decide:* the per-workspace install puts the updatable binary first on the wrapper's `PATH` and
+   keeps it on a volume, or auto-update is dropped in favour of the bump ritual.
 
 ## A staged path
 
@@ -372,8 +414,17 @@ The pid-namespace question is **moot**: each config belongs to one container, as
    `internal/login`, the classifiers but `auth status`, the corpus, `claudeimage`, the identity
    watch's helpers and the bump ritual, and rewrites §7–§8, §10.3, §11, §13 and CLAUDE.md's invariants.
 
-Spike 11's items 2–8 come before stage 2 ships. Item 8 is the replacement for the
-`CLAUDE_ENV_FILE` invariants, so it is a precondition: a broker outage must fail the start with `69`.
+Spike 11's items 2–8 come before stage 2 ships, and **every scripted row of them is measured**
+(2026-12-15). Not measured: item 4's S1 and S6, which are stage 1's points and **do not gate stage
+2** (they are checked on stage 1's first real use); 7.9, a week of a real deployment, not
+scripted; and 9.6 (a delete removes the worktrees with the clone, by design). Item 8 is the
+replacement for the `CLAUDE_ENV_FILE` invariants, so it is a precondition: a broker outage must fail
+the start with `69`. **Confirmed** with Claude Code (Spike 11, 8.5–8.6): a Bash command in the
+session sees its secrets with `CLAUDE_ENV_FILE` unset, and an outage ends the start with `69` before
+`claude` runs. Before stage 2 ships, the owner decides the three
+[open questions](#open-questions-for-the-owner) (logins left by delete, `/clear` against the stored
+uuid, and an update that never takes effect), and the wrapper is made to stay open on `69` so the
+outage's message stays in the pane.
 
 ## Stage 1, as decided
 

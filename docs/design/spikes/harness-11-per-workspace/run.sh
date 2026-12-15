@@ -186,7 +186,7 @@ wait_until() {
   dry && return 0
   start=$(date +%s)
   while :; do
-    if "$@"; then return 0; fi
+    if "$@"; then info "done ($(($(date +%s) - start)) s)"; return 0; fi
     if [ $(($(date +%s) - start)) -ge "$limit" ]; then info 'timed out'; return 1; fi
     if [ "$HAVE_TTY" = 1 ]; then
       if IFS= read -r -t 5 _ < /dev/tty; then info 'given up'; return 1; fi
@@ -1091,29 +1091,43 @@ upd_since_start() {
 owner_update() {
   local before after t0 found=no out p0 p1
   hdr 7.5 'An update during a live session (A)'
-  auto "Restart session in A (resume, stored uuid); snapshot where claude is (as offline's 7.1); then every 30 s for up to $UPDATE_WAIT_MIN min, whether the auto-updater changed anything while the session runs"
+  auto "snapshot where claude is (as offline's 7.1), before the session starts, so an update its start brings is seen; Restart session in A (resume, stored uuid); then every 30 s for up to $UPDATE_WAIT_MIN min, whether the auto-updater changed anything while the session runs"
   auto 'if nothing changed: claude update in a separate exec, with the session still running'
   auto "then: the session's claude still the same process and answering; End and Restart session (the version the wrapper records, the conversation); then a rebuild (the version)"
-  live || return 0
-  local ms
+  local w1="the auto-updater, with the session running ($UPDATE_WAIT_MIN min, a line every 2 min)"
+  local w2='claude update, only if the auto-updater changed nothing (up to 10 min)'
+  if dry; then
+    printf '   wait: %s\n' "$w1" "$w2"
+    return 0
+  fi
+  local ms n=0 had
+  before=$(upd_snapshot "$A")
+  evidence 7.5 "before: $(printf '%s' "$before" | tr '\n' '|')"
+  had=$(printf '%s\n' "$before" | grep -E '/\.local/share/claude/versions: .' | sed 's/^[^:]*: //')
+  [ -n "$had" ] && rec_add r.7.5 "already at the first snapshot (before Restart session): ~/.local/share/claude/versions holds $had"
   ms=$(now_ms)
   session_start "$A" "$UUID_A" "$NAME_A"
   wait_until 'Remote Control in A' 180 rc_up "$A" "$ms"
   p0=$(claude_pid "$A")
-  before=$(upd_snapshot "$A")
-  evidence 7.5 "before: $(printf '%s' "$before" | tr '\n' '|')"
+  printf '   wait: %s\n' "$w1"
   t0=$(date +%s)
   while [ $(($(date +%s) - t0)) -lt $((UPDATE_WAIT_MIN * 60)) ]; do
     sleep 30
     after=$(upd_snapshot "$A")
     if [ "$after" != "$before" ]; then found=yes; break; fi
+    n=$((n + 1))
+    [ $((n % 4)) = 0 ] && info "$(($(date +%s) - t0)) s of $((UPDATE_WAIT_MIN * 60)): nothing changed yet"
   done
+  info "done ($(($(date +%s) - t0)) s): $([ "$found" = yes ] && echo 'something changed' || echo 'nothing changed')"
   if [ "$found" = yes ]; then
-    rec_add r.7.5 "after the rebuild, the auto-updater, $(($(date +%s) - t0)) s into the wait: $(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep '^>' | sed 's/^> //' | tr '\n' '|')"
+    rec_add r.7.5 "after 6.6's rebuild, the auto-updater, $(($(date +%s) - t0)) s into the wait: $(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep '^>' | sed 's/^> //' | tr '\n' '|')"
   else
+    printf '   wait: %s\n' "$w2"
+    t0=$(date +%s)
     out=$(dxh "$A" timeout 600 claude update < /dev/null 2>&1 | tail -n 4 | tr '\n' '|')
+    info "done ($(($(date +%s) - t0)) s)"
     after=$(upd_snapshot "$A")
-    rec_add r.7.5 "after the rebuild, no auto-update in $UPDATE_WAIT_MIN min; claude update (explicit) said: $out; changed: $(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep '^>' | sed 's/^> //' | tr '\n' '|')"
+    rec_add r.7.5 "after 6.6's rebuild, no change from the first snapshot in $UPDATE_WAIT_MIN min; claude update (explicit) said: $out; changed: $(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep '^>' | sed 's/^> //' | tr '\n' '|')"
   fi
   p1=$(claude_pid "$A")
   if asked "$A" "$(current_sid "$A")" 'Reply with exactly UPD1 and nothing else.' UPD1 120; then

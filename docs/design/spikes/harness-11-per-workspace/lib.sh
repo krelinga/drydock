@@ -251,7 +251,7 @@ budget_summary() {
     / parked: / { out = "parked after " n " runs" }
     / ended: / { sub(/^[^ ]* ended: /, ""); out = "ended (" $0 ") after " n " runs" }
     END {
-      if (out == "") out = "still running after " n " runs"
+      if (out == "") out = "still running after " n + 0 " runs"
       printf "%s; runs: %s; backoffs (s): %s\n", out, (runs ? runs : "none"), (b ? b : "none")
     }'
 }
