@@ -32,7 +32,8 @@ the server-side renderer.**
   Spike 11 plan are [their own part](#items-210-the-per-workspace-checks) of this report, with
   their own harness, [`harness-11-per-workspace/`](harness-11-per-workspace/). Every scripted row is
   measured, the owner's on 2026-12-15; 7.9 is not scripted, 9.6 not measured, and item 4's stage-1
-  points (S1, S6) were not in the run. Three findings are design gaps left to the owner
+  points (S1, S6) were not in the run ([their rows](#stage-1s-points-s1-and-s6), owed by the
+  owner). Three findings were design gaps, which the owner has since decided
   ([*What the owner's run found*](#what-the-owners-run-found)).
 
 ---
@@ -179,8 +180,10 @@ for every row below. Its README names the steps, the questions, and what to have
 
 ### What the owner's run found
 
-Run `20261215T005913Z`, Claude Code `2.1.289`. Three findings are design gaps whose fix is
-**proposed; owner to decide** (the per-workspace design lists them as open questions).
+Run `20261215T005913Z`, Claude Code `2.1.289`. Three findings were design gaps. The owner decided
+them on 2026-12-15 (the per-workspace design's decisions 11–13): auto-update is made to work, the
+wrapper resumes the newest conversation in the folder, and delete logs out first. What each
+decision still rests on unmeasured is a check of stage 2's first PR.
 
 - **Logins coexist** (2.1–2.4). B's sign-in did not revoke A's: a refresh forced in A afterwards
   succeeded, and A answered. Both are logins of the same organization. Decision 1 (a sign-in per
@@ -198,7 +201,8 @@ Run `20261215T005913Z`, Claude Code `2.1.289`. Three findings are design gaps wh
   volumes were removed and still 17 after, with no logout. There was no count before the two
   sign-ins, so whether the run's two logins were among the 17 is not established; what is measured
   is that removal without a logout changed nothing listed. Whether decision 2 (delete removes the
-  volume, no logout) should change: **proposed; owner to decide**.
+  volume, no logout) should change: **decided** (decision 13): a delete first runs a best-effort
+  `claude auth logout` with the workspace's own config; its effect on the list is unmeasured.
 - **The refresh works** (3.1–3.8). With the access-token expiry shortened to 10 min, both configs
   refreshed during the soak, both sessions ran throughout with no exit, and app turns were answered
   at its start and its end. Two configs on one account run Remote Control side by side.
@@ -222,10 +226,10 @@ Run `20261215T005913Z`, Claude Code `2.1.289`. Three findings are design gaps wh
   local id and a new transcript, while the app shows the same session, emptied. A resume by the
   stored uuid then reopens the conversation **from before** the `/clear`. A new conversation
   started from the app moves the terminal's local id too. So the wrapper's *resume the stored
-  `<uuid>`* would, after any crash or restart, revive a stale conversation. Proposed fix
-  (**owner to decide**): the wrapper resumes the newest transcript in the folder's project
-  directory, or uses `--continue`, rather than a fixed uuid. Whether `--continue` re-attaches the
-  same app session is unmeasured.
+  `<uuid>`* would, after any crash or restart, revive a stale conversation. **Decided**
+  (decision 12): the wrapper resumes the newest conversation in the folder's project directory
+  (`--continue`, or the newest transcript), rather than a fixed uuid. Whether `--continue`
+  re-attaches the same app session is unmeasured, a check of stage 2's first PR.
 - **Auto-update: a design gap** (7.5–7.8), confirming the offline finding (7.1–7.3) with real
   Claude Code and no `DISABLE_AUTOUPDATER`. The auto-updater did download `2.1.347` into
   `~/.local/share/claude/versions/`, with a link in `~/.local/bin`: 7.5's first snapshot, taken
@@ -233,13 +237,14 @@ Run `20261215T005913Z`, Claude Code `2.1.289`. Three findings are design gaps wh
   reported success, `2.1.289` → `2.1.347`, warning that `~/.local/bin` is not in `PATH`. The live
   session was unaffected (the same process, answering). But *Restart session* still recorded
   `2.1.289`, and so did the rebuild, which also discards `~/.local` with the container's
-  filesystem. **The version never moves.** Proposed (**owner to decide**): the per-workspace
-  install puts the updatable binary first on the wrapper's `PATH` and keeps it on a volume, or
-  auto-update is dropped in favour of the bump ritual.
+  filesystem. **The version never moves.** **Decided** (decision 11): the updater's install
+  lives on the workspace's volume and the Feature's `claude` becomes a shim that runs it, with the
+  pinned version as the first boot's fallback.
 - **Secrets by environment work** (8.5–8.6). A Bash command in the real session printed the
   canary, with `CLAUDE_ENV_FILE` unset. A broker outage ends the start with `69` before `claude`
   runs, and the tmux session is gone, the message with it. This confirms the offline 8.4: the
-  wrapper should stay open on `69`, as it does on a park.
+  wrapper should stay open on `69`, as it does on a park. **Settled** (decision 14): it does,
+  parked.
 - **Sub-agent worktrees** (9.1–9.5) go under `<clone>/.claude/worktrees/agent-<id>`, on a branch
   `worktree-agent-<id>`. The `drydock/` push guard refuses that branch name as is and accepts it
   pushed as `drydock/…`. Worktrees survive *End* and a rebuild; a delete removes them with the
@@ -436,3 +441,30 @@ are a `docker exec` into the container. The rows are judgements, so they are the
 | 10.4 | anything else seen | none (run `20261215T005913Z`) | owner |
 
 <!-- per-workspace rows: end -->
+
+### Stage 1's points: S1 and S6
+
+Not in the run: they are stage 1's (the per-workspace design's *Stage 1, as decided*), owner
+checks: S1 on the next real *Sign in* through the UI, S6 optional and only on a throwaway second
+Drydock instance, never the real fleet. The design's
+[*The owner's check of S1 and S6*](../per-workspace-claude/per-workspace-claude-design.md#the-owners-check-of-s1-and-s6)
+says what to look at. Record each result here, with the date and Drydock's and Claude Code's
+versions, and nothing that identifies the account.
+
+| # | Measurement | Result | Mode |
+|---|---|---|---|
+| S1 | trust under the shared layout: whether the sign-in asked to trust `/signin`; which `projects` entries carry `hasTrustDialogAccepted: true` after it; whether interactive `claude` in a new subfolder of a workspace's clone asks to trust it; **control**: `claude` in `/tmp/s1-control`, in the same container, must ask | owed | owner |
+| S6 | a Console (API key) login through *Sign in*, on a throwaway second instance (its own `--db`, `--label-prefix`, `--claude-volume`): what the identity check reports, and whether the terminal page shows S6's sentence; torn down after, the minted key revoked | owed, optional (only with a Console account) | owner |
+
+### The logout (L1)
+
+Owed before the per-workspace design's `logout` helper is built (its decision 13 and check L1):
+whether `claude auth logout` removes a login server-side, or only deletes local files. Run it on
+a throwaway config volume, never the shared one, the logout with `claudeimage`'s pinned build;
+record counts only, nothing that identifies the account. The +1 at the sign-in is the positive
+control: without it, L1 is inconclusive.
+
+| # | Measurement | Result | Mode |
+|---|---|---|---|
+| L1 | Claude Code logins claude.ai lists: before the sign-in; after a throwaway volume's sign-in (must be +1, the control); after `claude auth logout` on it, run with `claudeimage`'s pinned build | owed | owner |
+| L1h | the same logout runs no hook and no `apiKeyHelper` from the throwaway config (each would leave a marker); control: an interactive `claude` on that config leaves one | owed | owner |
