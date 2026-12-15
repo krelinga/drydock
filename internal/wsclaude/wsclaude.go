@@ -66,7 +66,14 @@
 //     when it changed, marked periodic. View session (ViewLauncher) is the
 //     terminal's session kind, `tmux attach-session -t =drydock`; its end
 //     detaches and never ends the conversation. *Restart to apply secret
-//     changes* is the view's secrets_changed (workspace.ClaudeView).
+//     changes* is the view's secrets_changed (workspace.ClaudeView): derived
+//     as the view is read, and fleet-wide — any secret change marks every
+//     live session, as the design's "whenever the snapshot is newer" has
+//     it. A secret change writes no workspace.claude event, so a client
+//     following the stream derives it from the secret.* events (PR 5's
+//     reducer); scoping it to the repository's grants is a later choice.
+//     An observation that began before a press settled is dropped, so it
+//     never writes over the press's own, later, reading.
 //
 // No secret is in any argv here: the sign-in and View session run no
 // prelude, the check runs `claude auth status` alone, and the session's

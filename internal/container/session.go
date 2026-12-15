@@ -314,6 +314,10 @@ func (m Manager) ObserveSession(ctx context.Context, workspaceID string) (Sessio
 		v = strings.TrimSpace(v)
 		switch k {
 		case "tmux":
+			// Refuse rather than guess: only the script's two words.
+			if v != "up" && v != "down" {
+				return SessionObservation{}, fmt.Errorf("container: the session observation said tmux=%q", v)
+			}
 			o.Up, seen = v == "up", true
 		case "state":
 			o.State = v

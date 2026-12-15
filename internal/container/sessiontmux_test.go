@@ -101,3 +101,21 @@ func TestObserveAndEndTheSessionInTmux(t *testing.T) {
 		t.Error("a wait out of range was accepted")
 	}
 }
+
+// TestObserveSessionRefusesAnUnknownAnswer: the observation reads only the
+// script's two words for tmux; anything else is an error, never "down".
+// The control is the same fake answering down, which reads as down.
+func TestObserveSessionRefusesAnUnknownAnswer(t *testing.T) {
+	const id = "01JABCDEFGHJKMNPQRSTVWXYZ0"
+	for answer, wantErr := range map[string]bool{"tmux=down": false, "tmux=up": false, "tmux=maybe": true, "tmux=": true, "state=running": true} {
+		run, _ := fakes(t, map[string]string{"docker": `case "$1" in
+ps) echo 2d6aa4580d9140d295314c8214f67e4a4f4429cf53ac2324379b6d8ff595f7e3 ;;
+exec) echo '` + answer + `' ;;
+esac`})
+		m := Manager{Run: run, LabelPrefix: "drydock.test.tm", ClaudeUID: 1000}
+		o, err := m.ObserveSession(context.Background(), id)
+		if (err != nil) != wantErr {
+			t.Errorf("%q: %+v, %v; want error %v", answer, o, err, wantErr)
+		}
+	}
+}

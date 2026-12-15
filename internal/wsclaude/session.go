@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -76,6 +77,11 @@ type Sessions struct {
 	Logf   func(string, ...any)
 
 	c life.Coalescer[struct{}, struct{}]
+	// mu orders a press's settling write against an observation's: settled
+	// counts each workspace's settled presses, and an observation that
+	// began before the count moved is dropped.
+	mu      sync.Mutex
+	settled map[string]uint64
 }
 
 func (s *Sessions) logf(f string, a ...any) {
@@ -231,14 +237,24 @@ func StartArgv(uuid, name string) []string {
 	return []string{"tmux", "new-session", "-d", "-s", container.TmuxSession, "--", "drydock-session", uuid, name}
 }
 
-// sessionName is the repository's short name, from the spec's remote env.
+// sessionName is the name the app lists the session under.
+//
+// It is the clone's folder name, recorded on the row at create
+// (workspace.ClonePath): the repository's name with any leading character
+// other than a letter or digit dropped. The wrapper passes it as `claude
+// --remote-control "<name>"`, so a raw repository name starting with `-`
+// would reach claude as an option; the folder's name never starts with one.
 func sessionName(spec container.SessionSpec) string {
-	full := spec.RemoteEnv["DRYDOCK_REPO"]
-	name := full[strings.LastIndex(full, "/")+1:]
-	if name == "" {
-		name = "workspace"
+	name := filepath.Base(spec.Folder)
+	if name == "" || name == "." || name == "/" || !startsAlnum(name) {
+		return "workspace"
 	}
 	return name
+}
+
+func startsAlnum(s string) bool {
+	r := []rune(s)[0]
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 // fail records the press's sentence and returns its error, so the job ends
@@ -265,8 +281,21 @@ func (s *Sessions) settle(ctx context.Context, id string, u *workspace.ClaudeUpd
 	if obs, ok := s.observe(ctx, id); ok {
 		up.Session, up.Version, up.VersionFallback = obs.Session, obs.Version, obs.VersionFallback
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	_, err := s.Workspaces.UpdateClaude(ctx, id, up, workspace.ClaudeWrite{Always: true})
+	if s.settled == nil {
+		s.settled = map[string]uint64{}
+	}
+	s.settled[id]++
 	return err
+}
+
+// settledSeq is how many presses have settled for the workspace.
+func (s *Sessions) settledSeq(id string) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settled[id]
 }
 
 // observe reads the session, bounded; ok false when it could not.
@@ -342,8 +371,18 @@ func (s *Sessions) sweep(ctx context.Context, _ []struct{}) (struct{}, error) {
 		wg.Add(1)
 		go func(id string) {
 			defer func() { <-slots; wg.Done() }()
+			// An observation that began before a press settled says
+			// nothing the press's own, later, reading did not: it is
+			// dropped rather than written over it (a New's running read
+			// back as none, or an End's none undone).
+			began := s.settledSeq(id)
 			u, ok := s.observe(ctx, id)
 			if !ok || ctx.Err() != nil {
+				return
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.settled[id] != began {
 				return
 			}
 			if _, err := s.Workspaces.UpdateClaude(ctx, id, u, workspace.ClaudeWrite{Periodic: true}); err != nil && !errors.Is(err, workspace.ErrNotFound) {
