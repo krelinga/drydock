@@ -37,7 +37,23 @@ const (
 	SubBrokerSocket  = "broker_socket"  // close the socket: GitHub access ends here
 	SubFiles         = "files"          // delete: /srv/drydock/ws/<id>/
 	SubClaudeVolume  = "claude_volume"  // delete, per-workspace mode: the workspace's own config volume
+	SubClaudeLogout  = "claude_logout"  // delete, per-workspace mode: claude auth logout, before the volume goes
 )
+
+// Outcome is a sub-step that ran and must not halt its action whatever it
+// found: it ends done, its detail Drydock's sentence, and its event carries
+// outcome, a word the UI may read (the logout's ok, failed, timed_out or
+// none). A failed logout is recorded this way rather than as a failed
+// sub-step because a failed sub-step halts the delete, and is what the card
+// reads as *Delete stopped part-way* — while the delete goes on to remove the
+// volume, which is what the design asks (decision 13: it never blocks the
+// delete).
+type Outcome struct {
+	Sentence string
+	Word     string
+}
+
+func (o Outcome) Error() string { return o.Sentence }
 
 var (
 	// ErrConfirmMismatch: a delete whose ?confirm= is not the repository's
@@ -293,6 +309,21 @@ func (p *Provisioner) deleteJob(ctx context.Context, id string) error {
 		{SubBrokerSocket, func(context.Context) error { return p.removeSocket(id) }},
 	}
 	if p.PerWorkspaceClaude {
+		// The logout (decision 13), before the volume goes: by exec in the
+		// container when it is running, after End has archived the app
+		// session — so before its containers sub-step — and otherwise, once
+		// the containers are gone, in the logout helper.
+		if p.ClaudeLogout != nil {
+			running := p.containerRunning(book, id)
+			logout := subStep{SubClaudeLogout, func(ctx context.Context) error {
+				return p.ClaudeLogout(ctx, id, running)
+			}}
+			if running {
+				steps = append(steps[:1], append([]subStep{logout}, steps[1:]...)...)
+			} else {
+				steps = append(steps, logout)
+			}
+		}
 		// The workspace's own config volume, its login and conversation
 		// history with it (per-workspace-claude design, decision 2): no
 		// container uses it any more. Never the shared volume. After the
@@ -348,6 +379,23 @@ func (p *Provisioner) deleteJob(ctx context.Context, id string) error {
 		p.ForgetSupervisor(id)
 	}
 	return nil
+}
+
+// containerRunning reports whether the workspace has a running container (a
+// paused one is not: nothing execs into it). A listing that fails reads as
+// not running, so the logout goes to the helper, after the containers.
+func (p *Provisioner) containerRunning(ctx context.Context, id string) bool {
+	fs, err := p.Containers.Of(ctx, id)
+	if err != nil {
+		p.logf("drydock: workspace %s: listing its containers for the logout: %v", id, err)
+		return false
+	}
+	for _, f := range fs {
+		if f.Status == "running" {
+			return true
+		}
+	}
+	return false
 }
 
 // removeClaudeVolume is the delete's claude_volume sub-step in the
@@ -419,7 +467,7 @@ func (p *Provisioner) SweepHelpers(ctx context.Context) (int, error) {
 	}
 	gone, err := p.Containers.SweepHelpers(ctx, func(f ephemeral.Found) bool {
 		switch f.Kind {
-		case ephemeral.Cleanup, ephemeral.LogProbe:
+		case ephemeral.Cleanup, ephemeral.LogProbe, ephemeral.Logout:
 			return p.active[f.Value] != nil
 		}
 		return false
@@ -740,11 +788,17 @@ type subStep struct {
 // sub-step is not started once the job's context has ended.
 func (p *Provisioner) subSteps(ctx context.Context, action, id string, steps []subStep) error {
 	book := context.WithoutCancel(ctx)
-	emit := func(step, status, detail string) error {
+	emit := func(step, status, detail string, outcome ...string) error {
 		level, msg := events.Info, fmt.Sprintf("%s: %s %s.", capitalize(action), step, status)
 		data := map[string]any{"action": action, "step": step, "status": status}
 		if status == "failed" {
 			level = events.Error
+		}
+		if len(outcome) == 1 {
+			data["outcome"] = outcome[0]
+			if outcome[0] != "ok" && outcome[0] != "none" {
+				level = events.Warn
+			}
 		}
 		if detail != "" {
 			data["detail"] = detail
@@ -762,6 +816,18 @@ func (p *Provisioner) subSteps(ctx context.Context, action, id string, steps []s
 			err = workspace.Public(stoppedBy(ctx), context.Cause(ctx))
 		} else {
 			err = st.f(ctx)
+		}
+		var oc Outcome
+		if errors.As(err, &oc) && ctx.Err() == nil {
+			if err := emit(st.name, "done", oc.Sentence, oc.Word); err != nil {
+				return err
+			}
+			if p.afterStep != nil {
+				if err := p.afterStep(action, st.name); err != nil {
+					return err
+				}
+			}
+			continue
 		}
 		if note, ok := workspace.IsNote(err); err == nil || ok {
 			if err := emit(st.name, "done", note); err != nil {

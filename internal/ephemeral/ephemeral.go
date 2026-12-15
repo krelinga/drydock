@@ -1,7 +1,8 @@
 // Package ephemeral is how Drydock runs a short-lived helper container — the
 // delete's cleanup helper, the credential volume's owner helper, the identity
-// watch's reads, the login container, the docker guard's log probe — and how
-// it makes sure none outlives its use.
+// watch's reads, the login container, the docker guard's log probe, the
+// per-workspace mode's logout on delete — and how it makes sure none outlives
+// its use.
 //
 // One rule, measured more than once: the subprocess lifecycle is not the Go
 // lifecycle. A killed `docker run` or `docker create` client leaves its
@@ -71,10 +72,15 @@ const (
 	// VolumeOwner is the credential volume's owner helper
 	// (internal/container), valued with the volume's name.
 	VolumeOwner Kind = "volume-owner"
+	// Logout is the per-workspace mode's logout on delete
+	// (internal/container's Logout), valued with the workspace id: `claude
+	// auth logout` in Drydock's Claude image over the workspace's own config
+	// volume, for a workspace whose container is not running.
+	Logout Kind = "logout"
 )
 
 // Kinds is every kind there is. SweepAll lists each.
-var Kinds = []Kind{Cleanup, Identity, Login, LogProbe, VolumeOwner}
+var Kinds = []Kind{Cleanup, Identity, Login, LogProbe, VolumeOwner, Logout}
 
 // WorkspaceLabel is the label key, under the prefix, that reconciliation lists
 // workspace containers by (internal/container's LabelWorkspace). No Kind is
