@@ -468,9 +468,19 @@ has a shell in every workspace through the app.
     30 s, whichever ends first, and killed past it; the
     helper is removed by label on every exit path (`ephemeral`'s `End`).
   - **Never blocks the delete.** A failure or a timeout is recorded and the delete goes on to remove
-    the volume. The record is a `workspace.step` event for the step `logout`, its outcome `ok`,
-    `failed` or `timed_out`, with Drydock's own sentence: as for every step, the CLI's raw output
-    never reaches the event.
+    the volume. The record is the delete's own sub-step, `claude_logout`, a `workspace.action`
+    event like every other delete sub-step (`workspace.step` is §6's provisioning steps), which
+    ends `done` whatever the logout found, with Drydock's own sentence as its detail and its
+    `outcome` — `ok`, `failed`, `timed_out`, or `none` when there was no volume to log out of — in
+    the event's data: a sub-step that ends `failed` halts a delete and is what the card reads as
+    *Delete stopped part-way*, which a logout must never cause. As for every step, the CLI's raw
+    output never reaches the event. A logout cut off by the delete's own context (shutdown, a
+    second delete) halts there like any sub-step, and the delete's retry runs it again. In a
+    running container it runs right after `session_server` (End, which archives the app session)
+    and before `containers`; otherwise after `broker_socket`, before `claude_volume`. The 30 s
+    covers the helper image's `Ensure` too; the server builds that image at boot in this mode, so
+    a delete does not wait on a first build, and one not built yet costs the logout, recorded
+    `timed_out` or `failed`, never the delete.
   - **Never the shared volume.** The logout is given the workspace's volume by its label and name
     (`<prefix>.claude-config=<id>`, `<prefix>-claude-<ulid>`) and refuses anything else; a delete in
     the shared mode runs no logout at all, since the shared volume (`--claude-volume`) holds every workspace's

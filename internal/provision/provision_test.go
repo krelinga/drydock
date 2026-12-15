@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -748,6 +749,173 @@ esac`
 	}
 	if !exists(vol(second.ID)) || !exists(claudeVolume) {
 		t.Error("a shared-mode delete removed a volume")
+	}
+}
+
+// TestDeleteLogsOut: in the per-workspace mode a delete runs the logout
+// (decision 13) before the volume goes — by exec in the container when it is
+// running, right after the session ends and before the containers go;
+// otherwise after the containers, by the helper — and a logout that fails or
+// times out never halts the delete: the sub-step ends done, its outcome in
+// the event, and the row is removed. Cut off by the delete's own context, it
+// halts as any sub-step does. The shared mode's delete runs none (the
+// control, TestPerWorkspaceVolumes's last part).
+func TestDeleteLogsOut(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name    string
+		stopped bool
+		outcome string
+	}{
+		{"running, ok", false, "ok"},
+		{"running, failed", false, "failed"},
+		{"stopped, timed out", true, "timed_out"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.p.PerWorkspaceClaude = true
+			e.cli.up = registeringUp(e.cli.dir)
+			e.cli.exec = strings.Replace(e.cli.exec, `CLAUDE_MODE=shared`, `CLAUDE_MODE=per-workspace`, 1)
+			e.wire(t)
+			type call struct {
+				id          string
+				inContainer bool
+			}
+			var calls []call
+			e.p.ClaudeLogout = func(ctx context.Context, id string, inContainer bool) error {
+				calls = append(calls, call{id, inContainer})
+				return Outcome{Word: c.outcome, Sentence: "The logout said " + c.outcome + "."}
+			}
+			v := e.create(t, alpha, "")
+			if v.State != workspace.Running {
+				t.Fatalf("%s (%s)", v.State, deref(v.StateDetail))
+			}
+			if c.stopped {
+				if err := e.p.Stop(ctx, v.ID); err != nil {
+					t.Fatal(err)
+				}
+				e.p.idle()
+			}
+			if err := e.p.Delete(ctx, v.ID, "krelinga/alpha"); err != nil {
+				t.Fatal(err)
+			}
+			e.p.idle()
+			if _, err := e.p.Workspaces.Get(ctx, v.ID); !errors.Is(err, workspace.ErrNotFound) {
+				t.Fatalf("the delete stopped: %v; actions %v", err, e.actions(t, v.ID))
+			}
+			want := sequence(ActDelete, SubSessionServer, SubClaudeLogout, SubContainers, SubBrokerSocket, SubClaudeVolume, SubFiles)
+			if c.stopped {
+				want = append(sequence(ActStop, SubSessionServer, SubContainer, SubBrokerSocket),
+					sequence(ActDelete, SubSessionServer, SubContainers, SubBrokerSocket, SubClaudeLogout, SubClaudeVolume, SubFiles)...)
+			}
+			if got := e.actions(t, v.ID); strings.Join(got, " ") != strings.Join(want, " ") {
+				t.Errorf("actions\n got %v\nwant %v", got, want)
+			}
+			if len(calls) != 1 || calls[0].id != v.ID || calls[0].inContainer == c.stopped {
+				t.Errorf("logout calls %+v", calls)
+			}
+			if d := e.actionDetail(t, v.ID, ActDelete, SubClaudeLogout); d != "The logout said "+c.outcome+"." {
+				t.Errorf("claude_logout said %q", d)
+			}
+			evs, _ := e.log.ForWorkspace(ctx, v.ID, 1000)
+			found := false
+			for _, ev := range evs {
+				if ev.Kind == events.KindWorkspaceAction && strings.Contains(string(ev.Data), `"step":"claude_logout"`) &&
+					strings.Contains(string(ev.Data), `"status":"done"`) {
+					found = strings.Contains(string(ev.Data), `"outcome":"`+c.outcome+`"`)
+				}
+			}
+			if !found {
+				t.Errorf("no done claude_logout event with outcome %s", c.outcome)
+			}
+		})
+	}
+
+	// Cut off: the delete's own context ending halts the delete there, as
+	// any sub-step does, and a retry runs the logout again.
+	e := newEnv(t)
+	e.p.PerWorkspaceClaude = true
+	e.cli.exec = strings.Replace(e.cli.exec, `CLAUDE_MODE=shared`, `CLAUDE_MODE=per-workspace`, 1)
+	e.wire(t)
+	cut := true
+	e.p.ClaudeLogout = func(ctx context.Context, id string, inContainer bool) error {
+		if cut {
+			return context.Canceled
+		}
+		return Outcome{Word: "ok", Sentence: "Logged out."}
+	}
+	v := e.create(t, alpha, "")
+	if err := e.p.Delete(ctx, v.ID, "krelinga/alpha"); err != nil {
+		t.Fatal(err)
+	}
+	e.p.idle()
+	if w, err := e.p.Workspaces.Get(ctx, v.ID); err != nil || w.State != workspace.Deleting {
+		t.Fatalf("a cut-off logout: %+v, %v; want the delete stopped", w, err)
+	}
+	cut = false
+	if err := e.p.Delete(ctx, v.ID, "krelinga/alpha"); err != nil {
+		t.Fatal(err)
+	}
+	e.p.idle()
+	if _, err := e.p.Workspaces.Get(ctx, v.ID); !errors.Is(err, workspace.ErrNotFound) {
+		t.Errorf("control: the retry did not finish: %v", err)
+	}
+}
+
+// TestADeleteWedgedOnItsLogoutListingStillShutsDown: the listing that picks
+// the logout's path runs under the delete's own context, so shutdown cuts a
+// delete off while the daemon is wedged in it: the job ends within the wait,
+// the delete halts at its first sub-step, and no logout runs. The control is
+// the same delete with the daemon answering, which logs out and finishes.
+func TestADeleteWedgedOnItsLogoutListingStillShutsDown(t *testing.T) {
+	ctx := context.Background()
+	for _, wedged := range []bool{true, false} {
+		t.Run(map[bool]string{true: "wedged", false: "control: answering"}[wedged], func(t *testing.T) {
+			e := newEnv(t)
+			e.p.PerWorkspaceClaude = true
+			e.cli.up = registeringUp(e.cli.dir)
+			e.cli.exec = strings.Replace(e.cli.exec, `CLAUDE_MODE=shared`, `CLAUDE_MODE=per-workspace`, 1)
+			e.wire(t)
+			var logouts atomic.Int32
+			e.p.ClaudeLogout = func(ctx context.Context, id string, inContainer bool) error {
+				logouts.Add(1)
+				return Outcome{Word: "ok", Sentence: "Logged out."}
+			}
+			v := e.create(t, alpha, "")
+			if v.State != workspace.Running {
+				t.Fatalf("%s (%s)", v.State, deref(v.StateDetail))
+			}
+			hold := filepath.Join(e.cli.dir, "docker-hold-inspect")
+			t.Cleanup(func() { os.Remove(hold) })
+			if wedged {
+				os.WriteFile(hold, nil, 0o600)
+			}
+			if err := e.p.Delete(ctx, v.ID, "krelinga/alpha"); err != nil {
+				t.Fatal(err)
+			}
+			if !wedged {
+				e.p.idle()
+				if _, err := e.p.Workspaces.Get(ctx, v.ID); !errors.Is(err, workspace.ErrNotFound) || logouts.Load() != 1 {
+					t.Fatalf("control: %v, %d logouts", err, logouts.Load())
+				}
+				return
+			}
+			for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				if _, err := os.Stat(filepath.Join(e.cli.dir, "in-inspect")); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the listing never started")
+				}
+			}
+			if late := e.shutdown(20 * time.Second); len(late) > 0 {
+				t.Fatalf("shutdown left %v running behind a wedged listing", late)
+			}
+			w, err := e.p.Workspaces.Get(ctx, v.ID)
+			if err != nil || w.State != workspace.Deleting || logouts.Load() != 0 {
+				t.Errorf("after the cut: %+v, %v, %d logouts; want the delete halted, no logout", w, err, logouts.Load())
+			}
+		})
 	}
 }
 

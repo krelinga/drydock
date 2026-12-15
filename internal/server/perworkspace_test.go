@@ -123,6 +123,9 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 	srv.Provisioner.Cloner.BaseURL = f.URL
 	run, calls := perWorkspaceFakes(t, f.URL+"/krelinga/alpha.git")
 	srv.Provisioner.Containers.Run = run
+	// The logout helper's image, warmed at boot: the fake docker refuses
+	// the build, as an offline host would, which only logs.
+	srv.claudeImage.Run = run
 	// A row a crash left running whose container is gone: boot
 	// reconciliation marks it stopped, and no sign-in check may run in it
 	// first, or write it unknown.

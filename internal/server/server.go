@@ -163,6 +163,9 @@ type Server struct {
 	// provisionWork is the provisioner's group in Serve's work, stored
 	// likewise: a test stops it to see the workspace routes refuse.
 	provisionWork atomic.Pointer[life.Group]
+	// claudeImage is the Claude image's builder: the identity watch's, the
+	// shared sign-in's and, in the per-workspace mode, the logout helper's.
+	claudeImage *claudeimage.Builder
 	// clock is env's, for the bounds shutdown waits under.
 	clock sys.Clock
 	// repoOf caches each workspace's repository id for secretValues: it is
@@ -490,6 +493,16 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 	// handshake's LoggedIn, since a human-read screen tells Drydock nothing
 	// about whether a login happened. A check that finds one announces
 	// auth.identity, which resumes every workspace waiting on a sign-in.
+	s.claudeImage = claudeImage
+	if perWorkspace {
+		// Delete logs out (decision 13): by exec in a running container,
+		// otherwise in the logout helper, claudeimage's pinned build over
+		// the workspace's own volume — never the shared one. Best effort,
+		// bounded, and never halting the delete.
+		s.Provisioner.ClaudeLogout = (&wsclaude.Logout{Containers: &s.Provisioner.Containers,
+			Spec: s.Provisioner.SessionSpec, Image: claudeImage, Clock: env.Clock,
+			Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}).Run
+	}
 	var signIn terminal.Launcher = login.SignInLauncher{Docker: login.DockerLauncher{Run: subproc.Exec{}, Volumes: containers,
 		Image: claudeImage, Volume: cfg.ClaudeVolume, LabelPrefix: cfg.LabelPrefix,
 		UID: os.Getuid(), GID: os.Getgid(), Clock: env.Clock}}
@@ -900,6 +913,17 @@ func (s *Server) Serve(ctx context.Context) error {
 		if err := s.Sessions.Start(identityWork); err != nil {
 			fmt.Fprintf(os.Stderr, "drydock: session observations: %v\n", err)
 		}
+		// The logout helper's image, built now rather than at a delete,
+		// whose logout has only LogoutTimeout: a first build needs the
+		// network and minutes. A build that fails here is tried again by
+		// the next delete's logout, which then records its timeout.
+		identityWork.Go("claude image", func(ctx context.Context) {
+			bctx, cancel := sys.WithTimeout(ctx, s.clock, identity.DefaultBuildTimeout)
+			defer cancel()
+			if _, err := s.claudeImage.Ensure(bctx); err != nil && ctx.Err() == nil {
+				fmt.Fprintf(os.Stderr, "drydock: building the Claude image for the logout helper: %v\n", err)
+			}
+		})
 	}
 	// Reconcile once at boot, beside serving rather than before it: a slow
 	// daemon must not keep the sign-in page down. A failure changes nothing

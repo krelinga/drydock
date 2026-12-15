@@ -84,6 +84,11 @@
 // is a job under the same ownership, and ResumeSupervisors is boot adoption's
 // half.
 //
+// In the per-workspace mode a delete also runs claude_logout (ClaudeLogout,
+// before claude_volume: by exec in a running container right after
+// session_server, else after broker_socket), whose Outcome ends it done with
+// an outcome word whatever it found, so a logout never halts a delete.
+//
 // SessionJob runs the per-workspace mode's session presses (New, End and
 // Restart session) as jobs under the same ownership, so a press never races
 // a stop, a rebuild or a delete; ErrNotRunning refuses one on a workspace
@@ -364,6 +369,12 @@ type Provisioner struct {
 	// ClaudeVolume, the shared volume; Sign in and the identity watch, which
 	// are not provisioning, still use it until stage 2 moves them.
 	PerWorkspaceClaude bool
+	// ClaudeLogout is the per-workspace mode's logout on delete (decision
+	// 13): `claude auth logout` with the workspace's own config, by exec in
+	// its container when inContainer, else in the logout helper. It returns
+	// an Outcome — the delete goes on whatever it found — or, cut off, the
+	// context's error. Nil runs no logout, and the shared mode never does.
+	ClaudeLogout func(ctx context.Context, id string, inContainer bool) error
 	// ClaudeCodeVersion is the Claude Code version step 7 requires `claude
 	// --version` to report: classify.ClaudeCodeVersion, the version whose
 	// output the classifiers were recorded against, which the server also

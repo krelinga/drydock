@@ -33,8 +33,9 @@ const testPrefix = "drydock.test.provision"
 // docker-sticky makes rm report success and remove nothing. run is the
 // cleanup helper: it empties its --mount's source, as `find -delete` would,
 // and the helper label's listing by workspace is empty — helpers are never
-// in the world. Leftover helpers, for the boot sweep, are "<id> <workspace>"
-// lines in a file of their own, listed only by the bare cleanup label.
+// in the world. Leftover helpers, for the boot sweep, are "<id> <workspace>
+// [kind]" lines in a file of their own (kind cleanup or logout, cleanup when
+// absent), listed only by their kind's bare label.
 func fakeDocker(dir string) string {
 	return `#!/bin/sh
 dir='` + dir + `'
@@ -51,10 +52,11 @@ ps)
     status=*) status=${a#status=} ;;
     label=*.workspace=*) ws=${a#label=*.workspace=} ;;
     label=*.cleanup=*) [ -e "$dir/docker-fail-cleanup-ps" ] && { echo "docker ps: no" >&2; exit 1; }; exit 0 ;;
-    label=*.cleanup) awk '{print $1}' "$hs"; exit 0 ;;
+    label=*.cleanup) awk '$3=="" || $3=="cleanup" {print $1}' "$hs"; exit 0 ;;
+    label=*.logout) awk '$3=="logout" {print $1}' "$hs"; exit 0 ;;
     label=*.log-probe) awk '{print $1}' "$dir/probes" 2>/dev/null; exit 0 ;;
     # Every other helper kind's label, bare or valued: none in the world.
-    label=*.log-probe=*|label=*.identity|label=*.identity=*|label=*.login|label=*.login=*|label=*.volume-owner|label=*.volume-owner=*) exit 0 ;;
+    label=*.log-probe=*|label=*.identity|label=*.identity=*|label=*.login|label=*.login=*|label=*.volume-owner|label=*.volume-owner=*|label=*.logout=*) exit 0 ;;
     esac
   done
   awk -v ws="$ws" -v s="$status" '(ws=="" || $2==ws) && (s=="" || $3==s) {print $1}' "$st" ;;
@@ -78,13 +80,19 @@ unpause)
     awk -v id="$id" '{ if ($1==id) $3="running"; print }' "$st" > "$st.t" && mv "$st.t" "$st"
   done ;;
 inspect)
+  # docker-hold-inspect holds every inspect until the test removes it,
+  # saying so in in-inspect: a daemon wedged mid-listing.
+  if [ -e "$dir/docker-hold-inspect" ]; then
+    touch "$dir/in-inspect"
+    while [ -e "$dir/docker-hold-inspect" ]; do sleep 0.05; done
+  fi
   shift 3
   printf '['
   sep=
   for id; do
     printf '%s' "$sep"
     awk -v id="$id" -v p='` + testPrefix + `' '$1==id {printf "{\"Id\":\"%s\",\"State\":{\"Status\":\"%s\",\"Running\":%s},\"Config\":{\"Labels\":{\"%s.workspace\":\"%s\",\"%s.repository-id\":\"101\",\"%s.repo\":\"krelinga/alpha\",\"%s.branch\":\"main\"}},\"Mounts\":[%s]}", $1, $3, (($3=="running" || $3=="paused")?"true":"false"), p, $2, p, p, p, ($4=="legacy"?"{\"Type\":\"bind\",\"Destination\":\"/run/drydock/broker.sock\"}":"{\"Type\":\"bind\",\"Destination\":\"/run/drydock\"}")}' "$st"
-    awk -v id="$id" -v p='` + testPrefix + `' '$1==id {printf "{\"Id\":\"%s\",\"State\":{\"Status\":\"exited\",\"Running\":false},\"Config\":{\"Labels\":{\"%s.cleanup\":\"%s\"}}}", $1, p, $2}' "$hs"
+    awk -v id="$id" -v p='` + testPrefix + `' '$1==id {printf "{\"Id\":\"%s\",\"State\":{\"Status\":\"exited\",\"Running\":false},\"Config\":{\"Labels\":{\"%s.%s\":\"%s\"}}}", $1, p, ($3==""?"cleanup":$3), $2}' "$hs"
     sep=,
   done
   printf ']\n' ;;
@@ -1355,19 +1363,25 @@ func TestDeleteFallsBackToTheHelperContainer(t *testing.T) {
 }
 
 // TestSweepHelpersSkipsAJobInFlight: the boot sweep removes leftover cleanup
-// helpers by the bare cleanup label, writes one system event saying how many,
-// and leaves alone a helper whose workspace has a job running here — a
-// delete started since boot may be running that helper. The control is the
-// same helper swept once the job has ended. That the sweep never touches a
+// and logout helpers by their bare labels, writes one system event saying
+// how many, and leaves alone a helper whose workspace has a job running here
+// — a delete started since boot may be running that helper. The control is
+// the same helper swept once the job has ended. That the sweep never touches a
 // workspace's container is the container tier's to prove, against the real
 // daemon's label filter (test/container).
 func TestSweepHelpersSkipsAJobInFlight(t *testing.T) {
+	for _, kind := range []string{"cleanup", "logout"} {
+		t.Run(kind, func(t *testing.T) { sweepSkipsAJobInFlight(t, kind) })
+	}
+}
+
+func sweepSkipsAJobInFlight(t *testing.T, kind string) {
 	ctx := context.Background()
 	e := lifecycleEnv(t)
 	busy := e.running(t, alpha)
 	stray, held := strings.Repeat("1", 64), strings.Repeat("2", 64)
 	os.WriteFile(filepath.Join(e.cli.dir, "helpers"),
-		[]byte(stray+" 01JABCDEFGHJKMNPQRSTVWXYZ0\n"+held+" "+busy.ID+"\n"), 0o600)
+		[]byte(stray+" 01JABCDEFGHJKMNPQRSTVWXYZ0 "+kind+"\n"+held+" "+busy.ID+" "+kind+"\n"), 0o600)
 	removed := func() []string {
 		var out []string
 		for _, c := range e.cli.callsTo(t, "docker") {
