@@ -309,9 +309,13 @@ design's choice (*Chosen by this design*):
   instead, though it reads the config the agent writes: contained, as *Operations* says.
 - **The fallback.** The pinned build is still checked by its hash. On a fresh volume the shim runs
   it; the updater, which that build runs, then installs into the volume, and a later start runs
-  that. In this mode the Feature does not set `DISABLE_AUTOUPDATER`; under the shared mode it still
-  does, and installs no shim. The Feature serves both modes, so the difference is an option the
-  mode passes it, and the Feature's `version` bumps with the change.
+  that. In this mode `DISABLE_AUTOUPDATER` does not reach `claude`; under the shared mode it still
+  does, and no shim is installed. The Feature serves both modes, so the difference is an option the
+  mode passes it (`claudeMode`, Feature `1.1.0`). A Feature's `containerEnv` is static, so it still
+  sets `DISABLE_AUTOUPDATER` and `CLAUDE_ENV_FILE` for every shell in this mode too; the shim and
+  `drydock-session` each unset both before they run `claude`, so the session never depends on
+  which `claude` `PATH` finds first (the Feature's Go tests read the running process's
+  `/proc/<pid>/environ`).
 - **When an update takes effect.** At the next start of `claude`: *Restart session*, *New session*,
   or the wrapper's restart after a crash. A running session keeps the binary it started from.
   Drydock restarts nothing for an update: *never auto-start*, and nothing stops a workspace on its

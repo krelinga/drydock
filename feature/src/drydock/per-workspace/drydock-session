@@ -1,0 +1,241 @@
+#!/bin/sh
+# drydock-session <uuid> <name> — the per-workspace mode's session wrapper
+# (per-workspace-claude design, "The wrapper, drydock-session, is the loop";
+# decisions 4, 11, 12 and 14), installed by the Feature when claudeMode is
+# per-workspace. Drydock starts it by argv, with no shell string and no
+# secret anywhere in it:
+#
+#   tmux new-session -d -s drydock -c <folder> -- drydock-session <uuid> <name>
+#
+# It runs `claude` as a child, never by exec. Each start, the first and every
+# restart, runs in a fresh subshell that:
+#   1. removes the fetch marker, fetches the secrets again,
+#      eval "$(drydock-secrets export || echo exit 69)", and writes the
+#      marker, before claude starts, so the child and every Bash command it
+#      runs inherit the broker's current set — and nothing but the pane's own
+#      process environment holds them;
+#   2. records `claude --version` and which binary the shim runs
+#      (drydock-claude-which: "volume <v> …" or "fallback <v> …") in the
+#      version file;
+#   3. chooses the conversation (decision 12): until <uuid>.jsonl exists under
+#      $CLAUDE_CONFIG_DIR/projects/, `--session-id <uuid>`; once it exists,
+#      `--continue`, the newest conversation in the folder; always with
+#      --remote-control <name>.
+# So a crash's restart and Restart session follow the same rule, and the
+# wrapper takes no argument saying which it is.
+#
+# On claude's exit:
+#   0                      a /exit: the session ends (decision 4)          ended
+#   69, no fetch marker    no broker: stays open, parked, with
+#                          drydock-secrets's line and this wrapper's
+#                          sentence in the pane (decision 14)              parked
+#   anything else          a crash (69 after the marker included): resumed
+#                          after a backoff of 2 s doubling to 60 s         backoff, running
+# The crash budget counts consecutive crashes: a run of 10 minutes resets it,
+# and the fifth crash in a row parks the session, open, saying why. SIGTERM
+# (End session) stops the loop and is forwarded to claude, which archives
+# its app session cleanly.
+#
+# Its directory ($DRYDOCK_SESSION_DIR, default /tmp/drydock-session, 0700)
+# holds, for the card: state, one word (running, backoff, parked, ended);
+# version, two lines (claude --version, then drydock-claude-which); log, the
+# loop's own lines (never a secret: it logs statuses, durations and choices);
+# and fetched, the marker.
+#
+# DISABLE_AUTOUPDATER and CLAUDE_ENV_FILE are unset here as well as in the
+# shim, so the session never depends on which `claude` PATH finds first.
+#
+# Ctrl-C and Ctrl-\ typed in the pane never end the wrapper: it ignores INT
+# and QUIT, so a parked or backing-off session stays open (a running claude,
+# a background job of a non-interactive shell, ignores both already, and
+# reads Ctrl-C as a key). Only End (SIGTERM) or a /exit ends it.
+#
+# Knobs, the design's values as defaults. They work anywhere, not only in
+# tests, but add no capability: whatever can set this process's environment
+# can already run any program as the remote user:
+# DRYDOCK_SESSION_CLAUDE (claude), DRYDOCK_SESSION_WHICH
+# (drydock-claude-which), DRYDOCK_SESSION_BACKOFF_START (2),
+# DRYDOCK_SESSION_BACKOFF_CAP (60), DRYDOCK_SESSION_RESET_AFTER (600),
+# DRYDOCK_SESSION_PARK_AFTER (5), DRYDOCK_SESSION_SLEEP (the backoff's sleep
+# command).
+set -u
+
+unset DISABLE_AUTOUPDATER CLAUDE_ENV_FILE
+
+if [ $# -ne 2 ] || [ -z "$2" ]; then
+	echo "usage: drydock-session <uuid> <name>" >&2
+	exit 64
+fi
+uuid=$1
+name=$2
+case $uuid in
+????????-????-????-????-????????????) ;;
+*)
+	echo "drydock-session: not a session uuid: $uuid" >&2
+	exit 64
+	;;
+esac
+case $uuid in
+*[!0123456789abcdef-]*)
+	echo "drydock-session: not a lowercase session uuid: $uuid" >&2
+	exit 64
+	;;
+esac
+
+umask 077
+dir=${DRYDOCK_SESSION_DIR:-/tmp/drydock-session}
+claude=${DRYDOCK_SESSION_CLAUDE:-claude}
+which=${DRYDOCK_SESSION_WHICH:-drydock-claude-which}
+backoff0=${DRYDOCK_SESSION_BACKOFF_START:-2}
+cap=${DRYDOCK_SESSION_BACKOFF_CAP:-60}
+reset=${DRYDOCK_SESSION_RESET_AFTER:-600}
+park=${DRYDOCK_SESSION_PARK_AFTER:-5}
+nap=${DRYDOCK_SESSION_SLEEP:-sleep}
+cfg=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+
+# stay_open MESSAGE: when there is nowhere to record state, say why in the
+# pane and keep it open until End, so the message is not lost with it.
+stay_open() {
+	echo "drydock-session: $1" >&2
+	nap_pid=''
+	trap 'kill "$nap_pid" 2>/dev/null; exit 0' TERM HUP
+	trap '' INT QUIT
+	while :; do
+		sleep 3600 &
+		nap_pid=$!
+		wait "$nap_pid"
+	done
+}
+# The directory must be this uid's own, 0700, and not a link: one another
+# user made first would make every state write fail silently, and the card
+# would read a state this wrapper never wrote.
+if ! mkdir -p "$dir" 2>/dev/null || [ -L "$dir" ] || [ ! -d "$dir" ] ||
+	[ "$(stat -c %u "$dir" 2>/dev/null)" != "$(id -u)" ]; then
+	stay_open "$dir is not this user's own directory, so the session's state cannot be recorded. Remove it, then press Restart session."
+fi
+chmod 0700 "$dir" || stay_open "cannot make $dir private."
+
+state() { printf '%s\n' "$1" >"$dir/state.tmp" && mv "$dir/state.tmp" "$dir/state"; }
+log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$dir/log"; }
+# transcript: whether <uuid>.jsonl is in any project directory.
+transcript() {
+	for f in "$cfg"/projects/*/"$uuid".jsonl; do
+		[ -f "$f" ] && return 0
+	done
+	return 1
+}
+
+child=''
+stopping=0
+caught=0
+on_term() {
+	stopping=1
+	caught=1
+	[ -n "$child" ] && kill -TERM "$child" 2>/dev/null
+}
+trap on_term TERM HUP
+trap '' INT QUIT
+
+# wait_child: waits for $child, sets rc; a wait cut short by a trapped
+# signal (status over 128) waits again.
+wait_child() {
+	while :; do
+		caught=0
+		wait "$child"
+		rc=$?
+		if [ "$rc" -le 128 ] || [ "$caught" = 0 ]; then
+			return 0
+		fi
+	done
+}
+
+# hold MESSAGE: parked, open, until End session.
+hold() {
+	state parked
+	echo "$1" >&2
+	while [ "$stopping" = 0 ]; do
+		sleep 3600 &
+		child=$!
+		wait_child
+		child=''
+	done
+	state ended
+	log "ended: End session while parked"
+	exit 0
+}
+
+# claude's stdin is the pane's; the subshell below is a background job, whose
+# stdin a shell would otherwise point at /dev/null.
+exec 3<&0
+
+log "wrapper pid=$$"
+crashes=0
+delay=$backoff0
+n=0
+while :; do
+	n=$((n + 1))
+	state running
+	start=$(date +%s)
+	rm -f "$dir/fetched"
+	(
+		eval "$(drydock-secrets export || echo exit 69)"
+		: >"$dir/fetched"
+		v=$("$claude" --version 2>/dev/null </dev/null | head -n 1)
+		w=$("$which" 2>/dev/null </dev/null | head -n 1)
+		printf '%s\n%s\n' "${v:-unknown}" "${w:-unknown}" >"$dir/version.tmp" && mv "$dir/version.tmp" "$dir/version"
+		if transcript; then
+			mode='continue'
+			set -- --continue --remote-control "$name"
+		else
+			mode=new
+			set -- --session-id "$uuid" --remote-control "$name"
+		fi
+		log "start $n $mode which=${w%% *}"
+		exec "$claude" "$@" 0<&3 3<&-
+	) &
+	child=$!
+	wait_child
+	child=''
+	dur=$(($(date +%s) - start))
+	log "exit $n status=$rc after=${dur}s"
+	if [ "$stopping" = 1 ]; then
+		state ended
+		log "ended: End session"
+		exit 0
+	fi
+	case $rc in
+	0)
+		state ended
+		log "ended: claude exited 0"
+		exit 0
+		;;
+	69)
+		if [ ! -e "$dir/fetched" ]; then
+			log "parked: exit 69 before the fetch completed (no broker)"
+			hold "drydock-session: parked: the session could not start, because its secrets could not be fetched (the line above says why). Press Restart session."
+		fi
+		;;
+	esac
+	if [ "$dur" -ge "$reset" ]; then
+		crashes=0
+		delay=$backoff0
+	fi
+	crashes=$((crashes + 1))
+	if [ "$crashes" -ge "$park" ]; then
+		log "parked: $crashes crashes in a row, last status $rc"
+		hold "drydock-session: parked: claude crashed $crashes times in a row (last exit status $rc). Press Restart session."
+	fi
+	state backoff
+	log "backoff ${delay}s after crash $crashes of $park"
+	$nap "$delay" &
+	child=$!
+	wait_child
+	child=''
+	if [ "$stopping" = 1 ]; then
+		state ended
+		log "ended: End session during backoff"
+		exit 0
+	fi
+	delay=$((delay * 2))
+	[ "$delay" -le "$cap" ] || delay=$cap
+done

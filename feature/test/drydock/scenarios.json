@@ -18,6 +18,13 @@
       "drydock": { "requireBroker": false }
     }
   },
+  "per-workspace": {
+    "image": "mcr.microsoft.com/devcontainers/base:debian",
+    "mounts": [{ "type": "volume", "source": "drydock-feature-test-per-workspace", "target": "/home/vscode/.claude" }],
+    "features": {
+      "drydock": { "requireBroker": false, "claudeMode": "per-workspace" }
+    }
+  },
   "no-guard": {
     "image": "mcr.microsoft.com/devcontainers/base:debian",
     "mounts": [{ "type": "volume", "source": "drydock-feature-test-no-guard", "target": "/home/vscode/.claude" }],

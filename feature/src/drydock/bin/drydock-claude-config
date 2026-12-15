@@ -37,7 +37,17 @@
 #
 # A file that is not a JSON object is refused rather than replaced: it may
 # hold the fleet's login record.
+#
+# In the per-workspace mode (claudeMode, recorded in feature.env) it writes
+# nothing and exits 0: that mode seeds no config (per-workspace-claude design,
+# decision 8). The workspace's first *Sign in* answers trust and onboarding by
+# a human, and its interactive `claude --remote-control` does not wait on
+# remoteDialogSeen (Spike 11, item 4).
 set -eu
+
+if grep -qx 'CLAUDE_MODE=per-workspace' /usr/local/drydock/etc/feature.env 2>/dev/null; then
+	exit 0
+fi
 
 die() {
 	echo "drydock feature: $*" >&2

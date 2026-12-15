@@ -72,7 +72,7 @@ printf "%s\n" "$PW" | ./drydock passwd --db x.db  # set the operator password (n
 | `cmd/drydock` | `serve`, `passwd`, `count-secrets`, `claude-mode`, `check-preview-domain`, `check-vscode-ssh-host`, `version` — and the docker guard when run as `docker`. Nothing binds TCP or sets a password over HTTP. |
 | `web/` ([README](web/README.md)) | The Vue app. The reducer is the one writer of entity state; an in-flight mark ends on the settling event, never the `202`. |
 | `extension/` ([README](extension/README.md)) | The VS Code extension (E1, in progress). Only `src/adapter` imports `vscode`; the rest is pure, over ports, sharing `web/src/core` by path. The token goes only to the origin it was stored for, on a path `contract.json` names (which `TestExtensionContract` holds to the server); a mutating command runs only in a local or SSH window. Its `version` is Drydock's (release-please `extra-files`). |
-| `feature/` ([README](feature/README.md)) | The devcontainer Feature and its in-container clients. **Bump its `version` with any change**, and never declare `dependsOn`. |
+| `feature/` ([README](feature/README.md)) | The devcontainer Feature and its in-container clients. **Bump its `version` with any change**, and never declare `dependsOn`. Its `claudeMode` option keeps `shared` exactly as it was; `per-workspace` puts the `claude` shim on PATH (the pinned build only its fallback), adds `drydock-session` and tmux, and seeds nothing. Both scripts unset `DISABLE_AUTOUPDATER` and `CLAUDE_ENV_FILE`, which the static `containerEnv` still sets. `go test ./feature` runs them against a stand-in. |
 | `deploy/` ([README](deploy/README.md)) | Caddyfiles and the installer. Everything that can refuse runs before anything is replaced. |
 | `test/install`, `test/container`, `test/browser`, `test/extension`, `test/harness`, `test/ansible`, `test/docs`, `test/component`, `test/rituals` | Each has a README naming what it covers; `test/rituals` holds the procedures run on an event (the VS Code connect ritual is a script, `vscode-connect/run.sh`, asking the operator only yes/no questions; the keymap and bump rituals are checklists). `test/harness` is the browser tier's and the extension client tier's shared Caddy, CA, tap and process helpers. |
 | `test/fixtures/` ([README](test/fixtures/README.md)) | The corpus from Claude Code `2.1.289` and devcontainer CLI `0.89.0`, plus `record.sh` (testing §11.1 step 3). |
@@ -165,7 +165,7 @@ and only then `publish` makes it public and *Latest*, returning it to a draft if
 
 **CI** (`.github/workflows/ci.yml`) runs on every PR and push to `main`: `gofmt`, `go vet`, `go test`
 with Caddy, `socat`, `nc` and the devcontainer CLI and `DRYDOCK_REQUIRE_CADDY=1`,
-`DRYDOCK_REQUIRE_DOCKER=1`, `DRYDOCK_REQUIRE_TRANSPORTS=1`, `DRYDOCK_REQUIRE_PYTHON=1`, `DRYDOCK_REQUIRE_SHELLCHECK=1` (without them a missing tool is a *skip*,
+`DRYDOCK_REQUIRE_DOCKER=1`, `DRYDOCK_REQUIRE_TRANSPORTS=1`, `DRYDOCK_REQUIRE_PYTHON=1`, `DRYDOCK_REQUIRE_SHELLCHECK=1`, `DRYDOCK_REQUIRE_TMUX=1` (without them a missing tool is a *skip*,
 which in CI is a silent pass); `npm run check`; `test/install/run.sh`; the Feature tests; and the
 `browser` job.
 

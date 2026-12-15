@@ -10,6 +10,19 @@ BOTNAME=${BOTNAME:-}
 BOTEMAIL=${BOTEMAIL:-}
 BRANCHPREFIX=${BRANCHPREFIX-drydock/}
 REQUIREBROKER=${REQUIREBROKER:-true}
+# Drydock's Claude Code mode (per-workspace-claude design). shared is
+# everything below as it has always been; per-workspace differs in three
+# places, each marked: the pinned build goes out of PATH behind the claude
+# shim, the session wrapper and tmux are installed, and nothing seeds the
+# config (drydock-claude-config reads the mode and writes nothing).
+CLAUDEMODE=${CLAUDEMODE:-shared}
+case $CLAUDEMODE in
+shared | per-workspace) ;;
+*)
+	echo "drydock feature: claudeMode '$CLAUDEMODE' is neither shared nor per-workspace." >&2
+	exit 1
+	;;
+esac
 
 # Claude Code, pinned (design §11, "Pin the version"; CLAUDE.md). Drydock
 # scrapes Claude Code's terminal output in two places and every spike measured
@@ -67,6 +80,8 @@ command -v curl >/dev/null 2>&1 || need="$need curl"
 [ -e /etc/ssl/certs/ca-certificates.crt ] || need="$need ca-certificates"
 # Claude Code's musl build needs the C++ runtime Alpine leaves out.
 if command -v apk >/dev/null 2>&1; then need="$need libgcc libstdc++"; fi
+# per-workspace: the session runs in tmux (design, "What the operator does").
+if [ "$CLAUDEMODE" = per-workspace ]; then command -v tmux >/dev/null 2>&1 || need="$need tmux"; fi
 # shellcheck disable=SC2086 # word splitting is the point
 [ -z "$need" ] || install_packages $need
 
@@ -228,12 +243,28 @@ install_claude() {
 	}
 	chmod 0755 "$dest/claude.download"
 	mv "$dest/claude.download" "$dest/claude"
-	if [ -e /usr/local/bin/claude ] && [ "$(readlink -f /usr/local/bin/claude)" != "$dest/claude" ]; then
+	if [ -e /usr/local/bin/claude ] && [ "$(readlink -f /usr/local/bin/claude)" != "$dest/claude" ] &&
+		[ "$(readlink -f /usr/local/bin/claude)" != "$PREFIX/bin/claude" ]; then
 		# The image's own Claude Code: kept, but never found first.
 		mv /usr/local/bin/claude "$PREFIX/real/claude"
 	fi
-	ln -sf "$dest/claude" "$PREFIX/bin/claude"
-	ln -sf "$dest/claude" /usr/local/bin/claude
+	if [ "$CLAUDEMODE" = per-workspace ]; then
+		# per-workspace: the pinned build is only the first boot's fallback
+		# (decision 11), out of PATH; the shim takes its place at both links
+		# and runs the workspace's own updating install when there is one.
+		echo "$dest/claude" >"$PREFIX/etc/claude-pinned"
+		chmod 0644 "$PREFIX/etc/claude-pinned"
+		rm -f "$PREFIX/bin/claude"
+		install -m 0755 "$here/per-workspace/claude-shim" "$PREFIX/bin/claude"
+		install -m 0755 "$here/per-workspace/drydock-session" "$PREFIX/bin/drydock-session"
+		ln -sf "$PREFIX/bin/claude" "$PREFIX/bin/drydock-claude-which"
+		for t in claude drydock-claude-which drydock-session; do
+			ln -sf "$PREFIX/bin/$t" "/usr/local/bin/$t"
+		done
+	else
+		ln -sf "$dest/claude" "$PREFIX/bin/claude"
+		ln -sf "$dest/claude" /usr/local/bin/claude
+	fi
 
 	# Run it once, in a throwaway home, so a binary that does not run on this
 	# image — or is not the version asked for — fails the build rather than
@@ -290,6 +321,7 @@ BRANCH_PREFIX=$BRANCHPREFIX
 REQUIRE_BROKER=$REQUIREBROKER
 GH_INSTALLED_BY=$gh_from
 CLAUDE_CODE_VERSION=$CLAUDECODEVERSION
+CLAUDE_MODE=$CLAUDEMODE
 CONF
 
 # System-wide git config: the install does not know the remote user's home.
@@ -299,4 +331,4 @@ git config --system core.hooksPath "$PREFIX/hooks"
 [ -z "$BOTNAME" ] || git config --system user.name "$BOTNAME"
 [ -z "$BOTEMAIL" ] || git config --system user.email "$BOTEMAIL"
 
-say "installed (Claude Code $CLAUDECODEVERSION, branch prefix '${BRANCHPREFIX}', broker required: $REQUIREBROKER, gh from: $gh_from)"
+say "installed (Claude Code $CLAUDECODEVERSION, Claude mode $CLAUDEMODE, branch prefix '${BRANCHPREFIX}', broker required: $REQUIREBROKER, gh from: $gh_from)"
