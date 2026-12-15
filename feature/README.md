@@ -23,7 +23,7 @@ is not republished.
 **It must never declare `dependsOn`**: the CLI writes an injected Feature's dependencies into every
 repository's `devcontainer-lock.json` (design §6, §11).
 
-### The Claude half (Feature `1.0.2`, major `:1`)
+### The Claude half (Feature `1.1.0`, major `:1`)
 
 - Claude Code at exactly the `claudeCodeVersion` option (default `2.1.289`; Drydock passes
   `classify.ClaudeCodeVersion`), downloaded from `downloads.claude.ai/claude-code-releases` and
@@ -41,6 +41,40 @@ repository's `devcontainer-lock.json` (design §6, §11).
     a mkdir lock it never steals; it never writes `oauthAccount`.
 - The major was bumped because it refuses a container without the shared volume an older Drydock
   never mounts.
+- Everything above is `claudeMode: shared`, the default, and unchanged by the option's arrival.
+
+### `claudeMode: per-workspace` (Feature `1.1.0`)
+
+The per-workspace-claude design's stage 2. Drydock passes it in that mode; each workspace's
+`CLAUDE_CONFIG_DIR` is then a volume of its own. `install.sh` differs from the shared mode in
+three places, and nothing else:
+
+- **The pinned build is out of `PATH`**, its path in `etc/claude-pinned`: it is only the first
+  boot's fallback (decision 11). **The shim**, `src/drydock/per-workspace/claude-shim`, is
+  installed as `claude` at both links (`/usr/local/drydock/bin`, `/usr/local/bin`) and as
+  `drydock-claude-which`. It unsets `DISABLE_AUTOUPDATER` and `CLAUDE_ENV_FILE` (a Feature's
+  `containerEnv` is static, so both are still set for every shell); acts on the volume only as its
+  owner (root and any other uid run the fallback and write nothing); makes
+  `$HOME/.local/share/claude` and `$HOME/.local/state/claude` links into
+  `$CLAUDE_CONFIG_DIR/drydock-install/{share,state}` with `ln -sn`, tolerating `EEXIST` and
+  leaving an image's own alone, never touching `~/.local/bin`; and runs the installer's launcher's
+  version, else the highest non-empty executable `X.Y.Z` in `versions/` (decision 17), else the
+  fallback, by the link's path. `drydock-claude-which` prints `volume <v> <path>` or
+  `fallback <v> <path> (<why>)`.
+- **`drydock-session <uuid> <name>`** (`src/drydock/per-workspace/`) and **tmux**. The wrapper
+  is the session's loop, started by Drydock as `tmux new-session -d -s drydock -c <folder> --
+  drydock-session <uuid> <name>`: each start fetches the secrets into its own environment
+  (`eval "$(drydock-secrets export || echo exit 69)"`, then a fetch marker), records `claude
+  --version` and `drydock-claude-which` in `/tmp/drydock-session/version`, and runs `claude
+  --session-id <uuid> --remote-control <name>` until `<uuid>.jsonl` exists under
+  `$CLAUDE_CONFIG_DIR/projects/`, then `claude --continue --remote-control <name>` (decision 12).
+  Exit `0` ends it; `69` with no marker parks it, open, saying why (decision 14); anything else
+  is a crash, resumed after 2 s doubling to 60 s, the fifth consecutive one parking it (a
+  10-minute run resets the count). SIGTERM is End: forwarded to `claude`. Its state, one word
+  (`running`, `backoff`, `parked`, `ended`), is `/tmp/drydock-session/state`. It unsets the
+  same two variables itself.
+- **`drydock-claude-config` writes nothing** (decision 8: no seeding), reading the mode from
+  `etc/feature.env`'s `CLAUDE_MODE`.
 
 ## The in-container clients: `src/drydock/bin/`
 
@@ -68,5 +102,12 @@ git against the fake's git remote.
   stand-in broker, after `prepare-test-volumes.sh` prepares each scenario's volume as step 4 would
   (so `ubuntu-bare`, a non-`vscode` remote user with the uid update on, is exercised). That
   script's line is compared against `internal/container`'s owner helper by a Go test.
+- The `per-workspace` scenario: the shim at both links, the fallback on a fresh volume, the links
+  into the volume, root writing nothing, and no seeding. The shared scenarios are its control.
+- `go test ./feature` — the shim and the wrapper on the host against a stand-in `claude` (never
+  Claude Code): the version rule, the guards, the `EEXIST` race, the resume rule, the exit
+  table, the crash budget, End; the two variables unset, read from the running process's
+  `/proc/<pid>/environ`; and the wrapper in a real tmux session as Drydock starts it, with a
+  canary secret swept from every process's argv, tmux's environment and options, and every file.
 - `expect-fail/run.sh` — real builds that must fail, by name, beside a baseline that must come up,
   because the harness cannot express a scenario that should fail.
