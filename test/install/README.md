@@ -29,6 +29,13 @@ What it covers:
 - `--vscode-ssh-host` (four malformed values refused with nothing changed or restarted; a good one
   kept in `drydock.env` and on drydock's command line, kept by a no-flag re-run that restarts
   nothing, and forgotten by `--no-vscode-ssh-host`);
+- `--claude-mode`: `shared` by default, in `drydock.env` and on drydock's command line; an upgrade
+  of a `drydock.env` from before the flag adds that one line and changes no other; a mode that is
+  neither refused, and one other than the recorded mode refused naming the switch, with nothing
+  changed or restarted; the switch as the refusal gives it (`drydock claude-mode` on the stopped
+  database, then the installer with the flag), kept by a no-flag re-run that restarts nothing;
+  and a first install in `per-workspace` recording it at its first start. The rollback's
+  unstartable release answers the installer's mode question by the installed binary;
 - previews on — a preview certificate without the wildcard failing the final check, then every
   preview URL `401` over the wildcard verified with `--cacert` whatever it carries (the UI
   session, a token, a forged preview cookie, the right password), two labels deep no host at all —

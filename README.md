@@ -5,9 +5,11 @@ with a supervised `claude remote-control` session inside it, driven from a web U
 
 > **Status: early.** What works today: the sign-in, the repository list from the GitHub App,
 > cloning a repository into a running dev container, GitHub access scoped to that one repository
-> inside it, repository secrets, and stop, rebuild and delete. Claude Code sessions (Phase 5) and
-> previews are not built yet. See [the design](docs/design/overall/drydock-design.md) §14 for the
-> build order.
+> inside it, repository secrets, stop, rebuild and delete, and Claude Code sessions reachable from
+> the Claude app (Phase 5). Claude Code runs in one of two modes, chosen by `--claude-mode`:
+> `shared` (one login for every workspace, the default) or `per-workspace` (each workspace signs
+> in and runs its own session). Previews are built, but for the real-Safari check. See
+> [the design](docs/design/overall/drydock-design.md) §14 for the build order.
 
 ## Install
 
@@ -60,7 +62,9 @@ wildcard certificate, and are optional. Add them on any run with `--preview-doma
 `--preview-cert` and `--preview-key`; take them away with `--no-preview`. If you use VS Code with
 Remote-SSH into the server, `--vscode-ssh-host [user@]host[:port]` (the address Remote-SSH uses; that
 user needs Docker access) gives each running workspace an **Open in VS Code** link;
-`--no-vscode-ssh-host` removes it. `--version vX.Y.Z` installs
+`--no-vscode-ssh-host` removes it. `--claude-mode per-workspace` gives each workspace its own Claude
+Code login and session, on its own card, instead of one shared login (the default, `shared`);
+changing it later is a clean slate (runbook §8.10). `--version vX.Y.Z` installs
 a specific release, and `--help` lists the rest.
 
 **The repository list needs the GitHub App.** Create it as described in the design (§9.3 lists the

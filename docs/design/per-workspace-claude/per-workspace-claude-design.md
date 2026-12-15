@@ -1,7 +1,9 @@
 # One Claude Code per workspace
 
-**Status: a design for the owner, with the owner's decisions recorded, stage 2's included. Stage 1
-is built; [*Stage 1, as decided*](#stage-1-as-decided) records the choices this design left open.** It replaces the plan in [#217](https://github.com/krelinga/drydock/pull/217)'s
+**Status: a design for the owner, with the owner's decisions recorded, stage 2's included. Stages 1
+and 2 are built — stage 2 as `drydock serve --claude-mode per-workspace`, switched to by `drydock
+claude-mode` — and stage 3 waits on the owner's switch; [*Stage 1, as decided*](#stage-1-as-decided)
+records the choices this design left open.** It replaces the plan in [#217](https://github.com/krelinga/drydock/pull/217)'s
 `auto-update-design.md`, which will be closed unmerged, and builds on
 [#209](../claude-updates/claude-updates-design.md). It closes with what
 [Spike 11](../spikes/11-phone-terminal.md) measured, what stage 2's first PR must still check, and
@@ -512,7 +514,9 @@ has a shell in every workspace through the app.
   direction.
 - **Capacity.** There is nothing to count. The container cap stays Drydock's only knob.
 
-**Invariants and design text this mode changes**, all to be rewritten when it is built:
+**Invariants and design text this mode changes.** The mode is built; CLAUDE.md scopes the pin to
+the shared mode, and the rest are rewritten when stage 3 retires the shared mode, until when each
+still holds for the shared mode's workspaces:
 
 - the pin and `DISABLE_AUTOUPDATER`, which this mode departs from deliberately (decision 11; CLAUDE.md
   now scopes the invariant to the shared mode);
@@ -813,9 +817,9 @@ Stage 1's two points were owner checks, recorded in the
 
 ## A staged path
 
-1. **The relay**, with the server-side renderer: *Sign in* and *View session*, the `POST` and SSE
+1. **The relay** (built), with the server-side renderer: *Sign in* and *View session*, the `POST` and SSE
    routes, and the redaction canary.
-2. **The mode**, behind the instance switch, refused while any workspace exists. Its first PR runs
+2. **The mode** (built), behind the instance switch, refused while any workspace exists. Its first PR runs
    the [checks above](#stage-2s-first-pr-what-it-must-check); a check that fails goes back to the
    owner before the mode is relied on. It brings:
    - the per-workspace volume, holding the config and the installer's `share/` and `state/`, logged
@@ -847,9 +851,9 @@ invariants, so it is a precondition: a broker outage must fail the start with `6
 with Claude Code (Spike 11, 8.5–8.6): a Bash command in the session sees its secrets with
 `CLAUDE_ENV_FILE` unset, and an outage ends the start with `69` before `claude` runs. The owner's
 decisions on what the run left open are made (decisions 11–15). L1 and L1h are done (inconclusive and passed; decision 13 kept), and so are checks 2–4 signed in (the resume rule confirmed). The three gaps are
-decided (decisions 16–18). Everything is measured or decided, S6 aside (skipped by the owner). What remains before stage 2 ships
-is the wrapper built to stay open on `69` so the outage's message stays
-in the pane.
+decided (decisions 16–18). Everything is measured or decided, S6 aside (skipped by the owner). The last piece before stage 2 shipped,
+the wrapper built to stay open on `69` so the outage's message stays in the pane, is built, and so
+is stage 2.
 
 ## Stage 1, as decided
 

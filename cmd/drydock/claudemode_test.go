@@ -26,12 +26,24 @@ func TestClaudeModeCommand(t *testing.T) {
 
 	// No database at the path: refused, printing or setting, and nothing is
 	// created there — no database, no lock file.
-	for _, args := range [][]string{nil, {"shared"}} {
-		if rc, _, errOut := run(args...); rc != 1 || !strings.Contains(errOut, "there is no database at "+path) {
-			t.Errorf("claude-mode %v with no database = %d %q, want a refusal", args, rc, errOut)
+	for _, args := range [][]string{nil, {"shared"}, {"per-workspace"}} {
+		if rc, out, errOut := run(args...); rc != 1 || out != "" || !strings.Contains(errOut, "there is no database at "+path) {
+			t.Errorf("claude-mode %v with no database = %d %q %q, want a refusal", args, rc, out, errOut)
 		}
 	}
 	if left, _ := filepath.Glob(path + "*"); len(left) != 0 {
+		t.Fatalf("a refused claude-mode left %v", left)
+	}
+	// A path that is not a file (a directory typed for the database) is
+	// refused too, by both forms, and nothing is made inside it.
+	dir := t.TempDir()
+	for _, args := range [][]string{nil, {"per-workspace"}} {
+		var out, errOut bytes.Buffer
+		if rc := claudeMode(append([]string{"--db", dir}, args...), &out, &errOut); rc != 1 || !strings.Contains(errOut.String(), "is not a database file") {
+			t.Errorf("claude-mode %v on a directory = %d %q, want a refusal", args, rc, errOut.String())
+		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "*")); len(left) != 0 {
 		t.Fatalf("a refused claude-mode left %v", left)
 	}
 	// Control: a database that exists, never started on, is read.
@@ -40,8 +52,8 @@ func TestClaudeModeCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	fresh.Close()
-	if rc, out, _ := run(); rc != 0 || !strings.Contains(out, "No mode is recorded yet") {
-		t.Fatalf("before the first boot = %d %q", rc, out)
+	if rc, out, errOut := run(); rc != 0 || out != "" || !strings.Contains(errOut, "No mode is recorded yet") {
+		t.Fatalf("before the first boot = %d %q %q; want nothing on stdout", rc, out, errOut)
 	}
 	if rc, _, _ := run("sideways"); rc != 2 {
 		t.Errorf("a mode that is neither = %d, want 2", rc)
@@ -63,6 +75,10 @@ func TestClaudeModeCommand(t *testing.T) {
 	}
 	if rc, _, errOut := run("per-workspace"); rc != 1 || !strings.Contains(errOut, "stop it first") {
 		t.Errorf("while serving = %d %q, want a refusal naming the running server", rc, errOut)
+	}
+	// The read is the installer's question, asked beside a running server.
+	if rc, out, errOut := run(); rc != 0 || out != "shared\n" {
+		t.Errorf("print while serving = %d %q %q, want shared", rc, out, errOut)
 	}
 	running.Close()
 

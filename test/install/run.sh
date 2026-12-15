@@ -30,7 +30,23 @@ done
 broken="$work/broken/drydock"
 mkdir -p "$broken"
 tar -xzf "$work/releases/v0.0.3/drydock_linux_$arch.tar.gz" -C "$work/broken"
-printf '#!/bin/sh\n[ "$1" = version ] && { echo v0.0.3; exit 0; }\necho "broken on purpose" >&2\nexit 1\n' >"$broken/drydock"
+# It cannot serve, but answers the installer's read-only question of the
+# recorded Claude Code mode as a release does, by a real release on the host
+# that is not itself (the stub may be the installed file, after an
+# interrupted run), so the run reaches the start that fails.
+cat >"$broken/drydock" <<'EOF'
+#!/bin/sh
+[ "$1" = version ] && { echo v0.0.3; exit 0; }
+if [ "$1" = claude-mode ]; then
+	for b in /usr/local/bin/drydock /usr/local/bin/drydock.previous; do
+		[ -x "$b" ] && ! [ "$b" -ef "$0" ] && ! cmp -s "$b" "$0" && exec "$b" "$@"
+	done
+	echo "no release to answer for the broken one" >&2
+	exit 1
+fi
+echo "broken on purpose" >&2
+exit 1
+EOF
 chmod +x "$broken/drydock"
 tar -C "$work/broken" -czf "$work/releases/v0.0.3/drydock_linux_$arch.tar.gz" drydock
 (cd "$work/releases/v0.0.3" && sha256sum drydock_linux_*.tar.gz >SHA256SUMS)

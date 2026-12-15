@@ -562,3 +562,62 @@ func TestPreviewTablesHoldTheirPromises(t *testing.T) {
 		t.Error("control: another session's preview session went too")
 	}
 }
+
+// TestRecordedClaudeModeReadsAnOlderSchema: the installer's read-only
+// question is answered on a database older than migration 10 by what that
+// migration records — shared for an instance row, nothing without one — and
+// on a current one by the column (the control).
+func TestRecordedClaudeModeReadsAnOlderSchema(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	old := func(name string, stmts ...string) string {
+		p := filepath.Join(dir, name)
+		raw, err := sql.Open("sqlite", "file:"+p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range append([]string{`CREATE TABLE other (id INTEGER)`}, stmts...) {
+			if _, err := raw.ExecContext(ctx, s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		raw.Close()
+		return p
+	}
+	for _, c := range []struct {
+		name string
+		path string
+		want string
+	}{
+		{"no instance table", old("a.db"), ""},
+		{"no instance row", old("b.db", `CREATE TABLE instance (id INTEGER PRIMARY KEY)`), ""},
+		{"an instance row, before migration 10", old("c.db", `CREATE TABLE instance (id INTEGER PRIMARY KEY)`, `INSERT INTO instance (id) VALUES (1)`), "shared"},
+	} {
+		db, err := OpenReadOnly(ctx, c.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m, err := db.RecordedClaudeMode(ctx); err != nil || m != c.want {
+			t.Errorf("%s: %q, %v; want %q", c.name, m, err, c.want)
+		}
+		db.Close()
+	}
+	// Control: a current database answers from its column.
+	p := filepath.Join(dir, "current.db")
+	db, err := Open(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ClaimInstance(ctx, "drydock", "per-workspace", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := OpenReadOnly(ctx, p) // beside the lock the open server holds
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, err := ro.RecordedClaudeMode(ctx); err != nil || m != "per-workspace" {
+		t.Errorf("current: %q, %v", m, err)
+	}
+	ro.Close()
+	db.Close()
+}

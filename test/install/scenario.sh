@@ -522,6 +522,58 @@ check "control: drydock was running before the re-run" [ "$pid_d" != 0 ]
 check "and the re-run restarts nothing" [ "$(mainpid drydock)" = "$pid_d" ]
 check "and leaves /etc/drydock as it was" [ "$(stat -c '%U %G %a' /etc/drydock)" = "root root 755" ]
 
+section "the Claude Code mode (--claude-mode)"
+DB=/var/lib/drydock/drydock.db
+ENV=/etc/drydock/drydock.env
+cmdline() { tr '\0' ' ' </proc/"$(mainpid drydock)"/cmdline; }
+check "control: an install with no flag records shared" grep -qx "DRYDOCK_CLAUDE_MODE=shared" "$ENV"
+check "and starts drydock with it" grep -q -- "--claude-mode=shared " <<<"$(cmdline)"
+check "the recorded mode is read beside the running server" \
+	[ "$(runuser -u drydock -- drydock claude-mode --db "$DB")" = shared ]
+
+# An upgrade of an install from before the flag: its drydock.env has no line
+# for it, and a no-flag run keeps shared, adding that one line and changing
+# no other byte.
+sed -i '/^DRYDOCK_CLAUDE_MODE=/d' "$ENV"
+cp -p "$ENV" /root/env.before-mode
+install v0.0.2
+check "an upgrade with no flag succeeds" [ "$rc" = 0 ] || printf '%s\n' "$out"
+check "it adds the mode, shared" grep -qx "DRYDOCK_CLAUDE_MODE=shared" "$ENV"
+check "and changes no other line" diff <(grep -v '^DRYDOCK_CLAUDE_MODE=' "$ENV") /root/env.before-mode
+check "drydock runs in shared" grep -q -- "--claude-mode=shared " <<<"$(cmdline)"
+
+conf_before=$(sha256sum "$ENV" /etc/systemd/system/drydock.service)
+pid_m=$(mainpid drydock)
+install v0.0.2 --claude-mode sideways
+check "a mode that is neither is refused" refused_saying "--claude-mode must be shared or per-workspace"
+install v0.0.2 --claude-mode per-workspace
+check "a mode other than the recorded one is refused" \
+	refused_saying "--claude-mode per-workspace is not the mode this Drydock recorded, shared"
+check "and says how to switch" refused_saying "run sudo runuser -u drydock -- drydock claude-mode --db $DB per-workspace"
+check "and the refusals changed no file" [ "$(sha256sum "$ENV" /etc/systemd/system/drydock.service)" = "$conf_before" ]
+check "and restarted nothing" [ "$(mainpid drydock)" = "$pid_m" ]
+
+# The switch, exactly as the refusal says it (there is no workspace to delete).
+systemctl stop drydock
+check "drydock claude-mode switches the stopped database" \
+	grep -q "The Claude Code mode is now per-workspace" <<<"$(runuser -u drydock -- drydock claude-mode --db "$DB" per-workspace)"
+install v0.0.2 --claude-mode per-workspace
+check "control: the installer then accepts the mode" [ "$rc" = 0 ] || printf '%s\n' "$out"
+check "it is kept in drydock.env" grep -qx "DRYDOCK_CLAUDE_MODE=per-workspace" "$ENV"
+check "drydock runs in it" grep -q -- "--claude-mode=per-workspace " <<<"$(cmdline)"
+check "and serves" [ "$(status "https://$UI/api/auth/session")" = 401 ]
+pid_m=$(mainpid drydock)
+install v0.0.2
+check "a re-run with no flag keeps per-workspace" grep -qx "DRYDOCK_CLAUDE_MODE=per-workspace" "$ENV"
+check "and restarts nothing" [ "$(mainpid drydock)" = "$pid_m" ]
+
+# A first install in the per-workspace mode records it at the first start.
+forget_drydock
+install v0.0.2 --ui-host "$UI" --cert /etc/ssl/drydock/ui.pem --key /etc/ssl/drydock/ui.key --ca-cert "$CA" \
+	--claude-mode per-workspace
+check "a first install in per-workspace succeeds" [ "$rc" = 0 ] || printf '%s\n' "$out"
+check "its first start recorded per-workspace" [ "$(runuser -u drydock -- drydock claude-mode --db "$DB")" = per-workspace ]
+
 section "the secrets master key from a file (--secrets-key)"
 forget_drydock
 SK1=/root/sk1.key SK2=/root/sk2.key

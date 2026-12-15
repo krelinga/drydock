@@ -645,6 +645,17 @@ step.
   Leave out the `--preview-*` flags. Previews are optional, and
   [8.7](#87-optional-enable-previews) adds them with a re-run whenever you like.
 
+  **The Claude Code mode.** Leave `--claude-mode` out for the **shared** mode, the default: one
+  Claude login, made once from Settings, for every workspace, and one `claude remote-control`
+  server per workspace ([8.6](#86-a-claude-session-phase-5)). Add `--claude-mode per-workspace` for
+  the **per-workspace** mode instead: each workspace signs in on its own card, on a volume of its
+  own, and runs one conversation in tmux that Claude Code keeps up to date itself
+  ([8.10](#810-optional-the-per-workspace-claude-code-mode),
+  [the design](../design/per-workspace-claude/per-workspace-claude-design.md)). The first start
+  records the mode in the database, and the flag is kept in `drydock.env` for later runs. Changing
+  it later is a clean slate: every workspace is deleted first
+  ([8.10](#810-optional-the-per-workspace-claude-code-mode)).
+
 **What it does, in order.** It stops at the first failure. Steps 1 to 9 only check, stage and
 decide: a refusal there leaves the installed binary, the running Drydock and every file as they
 were, and removes whatever it staged. If a failure comes after the run stopped Drydock (to replace
@@ -659,8 +670,9 @@ the master key), it starts Drydock again before it exits and says so:
 3. It validates flags: the hostname must contain a dot, and is lowercased (it says so if that
    changed it); certificate paths must be absolute files; `--ca-cert` must be a certificate, not a key;
    the App ID must be numeric (the Client ID starts with `Iv` and is refused); the key must look
-   like a PEM private key; `--secrets-key` must be a regular file of exactly 32 bytes. The refusals
-   name the file and its size, never its contents.
+   like a PEM private key; `--secrets-key` must be a regular file of exactly 32 bytes;
+   `--claude-mode` must be `shared` or `per-workspace`. The refusals name the file and its size,
+   never its contents.
 4. It checks that the `caddy` user can read the certificate and key.
 5. It decides about the Caddyfile: the Caddy package's stock file may be replaced (it is backed up
    in step 12), and anyone else's only with `--take-over-caddy`.
@@ -679,6 +691,11 @@ the master key), it starts Drydock again before it exits and says so:
    running Drydock is not the installed binary, because an earlier run was interrupted after it
    replaced the file, it says so and restarts it in step 13:
    `==> drydock is running vA, not the installed /usr/local/bin/drydock (vB): an earlier run did not finish; it will be restarted`.
+   With a database already there, it asks the new binary which Claude Code mode the database
+   recorded (`drydock claude-mode`, read-only, beside the running Drydock), and refuses here if
+   `--claude-mode`, or the mode kept in `drydock.env`, is another:
+   `error: --claude-mode per-workspace is not the mode this Drydock recorded, shared, and switching is a clean slate. …`
+   ([8.10](#810-optional-the-per-workspace-claude-code-mode)).
    With a `--secrets-key` that differs from an installed key, it asks whether any secret is stored,
    and refuses here if one is ([6.3](#63-switch-an-installed-key-to-one-you-supply)).
 10. It installs `/usr/local/bin/drydock` (keeping the one it replaces as `drydock.previous`), then
@@ -721,7 +738,7 @@ sudo -u drydock drydock passwd --db /var/lib/drydock/drydock.db
 | user and group `drydock` | system | The service account. Member of `docker`. No login shell. |
 | `caddy` user | (from the package) | Gains supplementary group `drydock` through the drop-in, so it can reach the socket. |
 | `/usr/local/bin/drydock` | root `0755` | The binary. `drydock.previous` appears after an upgrade. |
-| `/etc/drydock/drydock.env` | root `0644` | Settings: hostnames, cert paths, the `--ca-cert` path, App ID, the `--vscode-ssh-host` address. Nothing secret. Parsed by the installer, never `source`d. |
+| `/etc/drydock/drydock.env` | root `0644` | Settings: hostnames, cert paths, the `--ca-cert` path, App ID, the `--vscode-ssh-host` address, the Claude Code mode (`DRYDOCK_CLAUDE_MODE`). Nothing secret. Parsed by the installer, never `source`d. |
 | `/etc/drydock/github-app.pem` | drydock `0400` | The App key. Passed to Drydock as a path. |
 | `/etc/drydock/secrets.key` | drydock `0400` | The secrets master key: 32 raw bytes, the file given to `--secrets-key` or generated. **[Keep a copy](#6-the-secrets-master-key-supply-it-or-back-it-up).** |
 | `/etc/systemd/system/drydock.service` | root `0644` | `drydock serve …` as `drydock`, `ProtectSystem=strict`, the fixed `PATH`. `.previous` is kept for rollback. |
@@ -734,7 +751,8 @@ sudo -u drydock drydock passwd --db /var/lib/drydock/drydock.db
 | `/run/caddy/admin.sock` | caddy `0600` | Caddy's admin API, moved off `localhost:2019`. |
 | `/srv/drydock/ws/` | drydock `0700` | Clones, at `/srv/drydock/ws/<id>/<repo>`, each named after its repository without the owner (less any leading characters other than a letter or digit, `.github` → `github`; `repo` if nothing is left). Mounted `nosuid,nodev` by your `/etc/fstab` line ([3.5](#35-the-workspace-root-nosuid-and-nodev)), not by the installer. |
 | `drydock.service`, `caddy.service` | enabled | Both start at boot. |
-| Docker volume `drydock-claude-config` | (Docker's) | Created by Drydock, not the installer, at the first workspace or Claude sign-in. Once someone signs in ([§8.6](#86-a-claude-session-phase-5)), it holds a live Claude login. |
+| Docker volume `drydock-claude-config` | (Docker's) | The shared mode's. Created by Drydock, not the installer, at the first workspace or Claude sign-in. Once someone signs in ([§8.6](#86-a-claude-session-phase-5)), it holds a live Claude login. |
+| Docker volumes `drydock-claude-<workspace id>` | (Docker's) | The per-workspace mode's, one per workspace, labelled `drydock.claude-config=<workspace id>`. Each holds that workspace's Claude login, conversations and Claude Code install; its delete logs it out and removes it ([8.10](#810-optional-the-per-workspace-claude-code-mode)). |
 
 ---
 
@@ -1090,6 +1108,9 @@ root or Docker's data lives on a network mount, order both services after it.
 
 ### 8.6 A Claude session (Phase 5)
 
+This is the shared mode, the default. In the per-workspace mode, skip to
+[8.10](#810-optional-the-per-workspace-claude-code-mode).
+
 Sign in once, from Settings. Every workspace shares the login, because every container mounts the
 same `drydock-claude-config` volume at its `CLAUDE_CONFIG_DIR`
 ([§7.1](../design/overall/drydock-design.md#71--one-shared-credential-volume)). The sign-in is also
@@ -1395,6 +1416,114 @@ the rebuild, and rolling back to an earlier release leaves the labelled containe
 
 ---
 
+### 8.10 Optional: the per-workspace Claude Code mode
+
+Skip this unless you installed with `--claude-mode per-workspace`, or want to switch to it. In
+this mode each workspace has its own Claude Code: its own login, on its own volume
+`drydock-claude-<id>` mounted at its `CLAUDE_CONFIG_DIR`, and one conversation, run in tmux in its
+container and reachable from the Claude app. Claude Code updates itself there; the version the
+Feature pins is only the first start's fallback. There is no fleet banner and no Sign in to Claude
+in Settings: its Claude section says *Each workspace has its own Claude Code login, on a volume of
+its own: sign in, and start a session, from the workspace's card. Deleting a workspace logs it
+out.* Every sign-in below needs you in a browser with a real account.
+
+**Switching modes**, either way, is a clean slate: nothing is carried over, and every workspace is
+deleted first, which deletes its clone. The installer refuses a `--claude-mode` other than the
+recorded one and says these steps:
+
+- [ ] Push your work, then delete every workspace in Drydock's UI.
+- [ ] Stop Drydock, and switch the database:
+  ```sh
+  sudo systemctl stop drydock
+  sudo runuser -u drydock -- drydock claude-mode --db /var/lib/drydock/drydock.db per-workspace
+  ```
+  It says `The Claude Code mode is now per-workspace. Start Drydock with --claude-mode per-workspace.`
+  While a workspace exists it refuses, `drydock claude-mode: 1 workspace(s) exist. …`, and while
+  Drydock runs, `… Drydock is running against this database; stop it first (systemctl stop drydock)`.
+  With no mode, `drydock claude-mode --db /var/lib/drydock/drydock.db` prints the recorded one,
+  and works while Drydock runs.
+- [ ] Run the installer again with `--claude-mode per-workspace`. It keeps the flag in
+  `drydock.env` and starts Drydock in that mode. Started with the other mode, `drydock serve`
+  refuses: `this database records Claude Code mode "per-workspace", not "shared": …`.
+- [ ] To go back, the same steps with `shared`. The shared mode's `drydock-claude-config` volume
+  is left as it was, with its login, for you to remove by hand if you will not go back
+  ([10.4](#104-uninstall)).
+
+**Each workspace, once it is running.** The card's Claude line, and the workspace's page, say
+where it stands:
+
+- [ ] *Checking Claude Code’s sign-in…*, then *Claude Code is signed out*, with **Sign in**. Drydock
+  checks each running workspace with `claude auth status` in its own container when it starts,
+  after a sign-in, every six hours, and on **Check now**.
+- [ ] **Sign in** opens a terminal page, *Sign in to Claude*, running plain `claude` in the
+  workspace's folder, in its own container. Answer it as in [8.6](#86-a-claude-session-phase-5):
+  the text style, then your **Claude account** (the subscription), never an Anthropic Console API
+  key; yes to trusting the folder; the sign-in link, and the code pasted into the line box with
+  **Send ⏎**. Then type `/exit`. The page says *Signed in. This workspace uses this login; start a
+  session from its page.*, and **Back to the workspace**. If the card then says *Signed in without
+  an organization* (*Remote Control needs your Claude subscription: sign in again and choose it.*),
+  the login is not one Remote Control can use: **Sign in** again. If it says *Could not tell
+  whether Claude Code is signed in*, press **Check now**.
+- [ ] **New session** (it says *No session* until then). The card goes *Session running*, with
+  the Claude Code version it started, marked *(the Feature’s fallback)* until Claude Code has
+  updated itself on the workspace's volume. The session appears in the Claude app's Remote Control
+  list, named after the repository; the card has no link to it.
+- [ ] **View session** opens the conversation's terminal page, *Claude Code session*: prompts,
+  and why a session stopped. Leaving the page leaves it running. From a laptop, the workspace's
+  page gives the command for a VS Code terminal attached to the container:
+  `tmux attach -t drydock`.
+- [ ] **Restart session** ends the session and starts it again, resuming the newest conversation
+  in the workspace's folder. It is what puts a Claude Code update into effect, and a secret
+  change: when a secret the session may use changed after it started, the card says *Restart to
+  apply secret changes: the session started before a secret it may use changed.* A session's
+  secrets are the ones it started with.
+- [ ] **End session** ends it: Claude Code archives its app session. A `/exit` typed in the
+  session ends it too, and nothing restarts it.
+- [ ] **Stop**, **Start** and **Rebuild** keep the workspace's volume, with its login and
+  conversations. A stop ends the session; a start or rebuild does not start one: press **Restart
+  session** to resume, or **New session**.
+- [ ] **Delete** logs the workspace's Claude Code out, then removes its volume, with its login and
+  conversation history. The delete's *Logging Claude Code out* step says what the logout found,
+  `Logged the workspace's Claude Code out of its account.` or why not (`… its login may still be
+  listed at claude.ai; the delete goes on.`); it never stops the delete. Drydock never logs out
+  the shared mode's volume.
+
+**What the owner accepted in this mode** (the design's decisions 15–18):
+
+- **One trust domain.** A workspace's login can reach another workspace's app session, since every
+  login is the same account (decision 15).
+- **No version lock.** A session holds no lock on the Claude Code version it runs, so Claude Code's
+  own cleanup may remove it while the session runs; the session carries on, and its next start
+  uses a version that remains (decision 16).
+- **After a rebuild, the highest version.** A rebuild drops the installer's link in the container,
+  so the session then runs the highest version on the workspace's volume. That differs only after a
+  deliberate downgrade, which this mode does not offer (decision 17).
+- **A one-off `claude` becomes the next resume.** An interactive `claude` you run in the workspace's
+  folder (from a VS Code terminal, say) is the newest conversation there, so the next **Restart
+  session** resumes it. `claude -p` and sub-agents do not count (decision 18).
+
+**When something is wrong:**
+
+- *Session parked. View session shows why.* **View session** shows the wrapper's sentence. After
+  five crashes in a row: `drydock-session: parked: claude crashed 5 times in a row (last exit status
+  N). Press Restart session.` When the workspace's secrets could not be fetched:
+  `drydock-session: parked: the session could not start, because its secrets could not be fetched
+  (the line above says why). Press Restart session.` Fix the cause the line above it names, then
+  **Restart session**.
+- *Session crashed; restarting*: it restarts by itself, waiting longer each time; **View
+  session** shows the crash.
+- A press the card cannot carry out says why under the line, such as *Drydock could not start the
+  session.*; the workspace's activity has the step. **New session** while signed out is refused:
+  *Claude Code is not signed in in this workspace. Press Sign in first.*
+- **A workspace that signed in with an Anthropic Console API key** says *Signed in without an
+  organization*: **Sign in** again and choose the subscription. If it still does, push its work and
+  delete it, which logs it out and removes its volume, and create it again.
+- **A Console login in the shared mode** is the design's recovery
+  ([Sign in again, then check](../design/per-workspace-claude/per-workspace-claude-design.md#the-owners-check-of-s1-and-s6)).
+  Its last step, `claude auth logout` against the shared `drydock-claude-config` volume, **signs
+  out every workspace**. It is the one exception to the shared volume's rules, run by the owner by
+  hand and only by the owner: Drydock never runs it, in either mode.
+
 ## 9. What does not work yet
 
 None of the following is a deployment fault. These are the phases still being built
@@ -1404,8 +1533,9 @@ None of the following is a deployment fault. These are the phases still being bu
   (the card's capacity fraction) and the log viewer. These do not exist yet: memory and
   disk per workspace on the card, and the rest of the failure-mode
   messages from §12.
-- **Secret staleness is always *"applies to new commands"*.** It is truthful until Phase 5 adds a
-  process that holds a frozen environment.
+- **Secret staleness is *"applies to new commands"* in the shared mode.** In the per-workspace
+  mode a session holds the secrets it started with, and its card says *Restart to apply secret
+  changes* ([8.10](#810-optional-the-per-workspace-claude-code-mode)).
 - **The container cap (10) is fixed** by the installer ([Known issue 3](#0-known-issues--read-these-first)).
   A create beyond the cap is refused, and you choose what to stop.
 
@@ -1514,13 +1644,14 @@ There is no uninstall command. This list is derived from what the installer crea
 ```sh
 # 1. Delete every workspace in the UI first. That removes containers, clones and sockets properly.
 #    Then stop Drydock, so it starts no container while you remove the rest, and remove anything
-#    left over, by label: workspaces, cleanup helpers, login containers and log probes.
+#    left over, by label: workspaces, cleanup helpers, login containers, log probes and logout helpers.
 sudo systemctl disable --now drydock
-for l in drydock.workspace drydock.cleanup drydock.login drydock.log-probe; do
+for l in drydock.workspace drydock.cleanup drydock.login drydock.log-probe drydock.logout; do
   sudo docker ps -aq --filter "label=$l" | xargs -r sudo docker rm -f
 done
-# 2. The shared Claude login (see the warning above), and the images Drydock built to read it.
-sudo docker volume rm drydock-claude-config
+# 2. The Claude logins (see the warning above): the shared volume and any per-workspace one a delete
+#    did not remove, all labelled drydock.claude-config; and the images Drydock built to read them.
+sudo docker volume ls -q --filter label=drydock.claude-config | xargs -r sudo docker volume rm
 sudo docker image ls --format '{{.Repository}}:{{.Tag}}' drydock-claude | xargs -r sudo docker image rm
 # 3. Drydock itself
 sudo rm -f /etc/systemd/system/drydock.service /etc/systemd/system/drydock.service.previous
@@ -1564,6 +1695,8 @@ do not want.
 | Installer: `/etc/caddy/Caddyfile was not written by this installer` | Caddy already serves other sites | Move them elsewhere, or `--take-over-caddy` (a backup is kept) |
 | Installer: `the new Caddy configuration does not validate` | Bad certificate or key file, or a path typo | Read the five lines above the error. Nothing under `/etc/caddy` was changed. |
 | Installer: `--github-app-id must be the numeric App ID` | The Client ID (`Iv…`) was given | `--github-app-id 5189455` |
+| Installer: `--claude-mode per-workspace is not the mode this Drydock recorded, shared, and switching is a clean slate. …` (or the other way round) | The database records the mode its first start ran in, and a change of mode deletes every workspace first | Run it with the recorded mode to stay, or switch as the message says ([8.10](#810-optional-the-per-workspace-claude-code-mode)). Nothing was changed. |
+| `drydock serve` refuses to start: `this database records Claude Code mode "…", not "…"` | The database was switched with `drydock claude-mode`, but the service still runs the old mode | Run the installer again with `--claude-mode` set to the new mode ([8.10](#810-optional-the-per-workspace-claude-code-mode)) |
 | Installer: `Drydock is installed and running, and answers through Caddy, but this host could not verify the certificate …` | Everything works except certificate verification. `unable to get local issuer certificate`: a private CA without `--ca-cert`, or the wrong CA file, or a public certificate whose `--cert` file lacks the intermediates. `no alternative certificate subject name matches`: the certificate is for another name | Option A: re-run with `--ca-cert /etc/caddy/certs/drydock-ca.pem` ([4.2](#42-the-tls-certificate-and-key)). Otherwise check the SAN and the full chain ([1.3](#13-a-tls-certificate-every-client-trusts-for-that-hostname)). Everything else is installed, so a re-run with the fix is all it takes. |
 | Installer: `… could not verify the certificate Caddy serves for drydock-check.<preview-domain> …`, or `end-to-end check failed: https://drydock-check.<preview-domain>/ answered …` (it wants `'302 https://drydock-check.<preview-domain>/.drydock/denied'`) | The UI is fine; the preview site is not. Either the preview certificate does not carry `*.<preview-domain>` or is not the full chain, or (option A) it is from a CA other than `--ca-cert`; or Caddy is not serving the preview site | Check the preview certificate as in [1.3](#13-a-tls-certificate-every-client-trusts-for-that-hostname) — the SAN must show `DNS:*.<preview-domain>` — and re-run with the right `--preview-cert`/`--preview-key` ([8.7](#87-optional-enable-previews)). Or turn previews off with `--no-preview`. |
 | Browser: a preview URL goes to Drydock's sign-in page every time, even signed in | The device's Drydock session is gone (signed out, *Sign out everywhere*, a password change, or 14 days unused) — a preview sign-in dies with it, by design | Sign in on the UI host and open the preview again. If it still loops, check the device allows cookies for both the UI host and the preview domain. |

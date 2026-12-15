@@ -283,8 +283,12 @@ These come from §2 (Claude Code constraints) and §13.5 (non-negotiables). Most
   token works for model requests (Spike 02). Sharing the whole `CLAUDE_CONFIG_DIR` carries it; copying
   the credential file does not, which is why that option is struck. Two more keys gate a headless
   start: `hasTrustDialogAccepted` for the workspace path, and `remoteDialogSeen` — without it the
-  server *hangs* on `Enable Remote Control? (y/n)`. The Feature writes those two; `oauthAccount` comes
-  only from a login, and the Feature never writes it.
+  server *hangs* on `Enable Remote Control? (y/n)`. In the shared mode the Feature writes those two;
+  `oauthAccount` comes only from a login, and the Feature never writes it. **In the per-workspace
+  mode the Feature writes nothing** (decision 8: no seeding): *Sign in* runs plain interactive
+  `claude` in the workspace folder, where the operator answers the trust prompt along with the
+  login (a folder's trust covers the folders under it), and the session runs in tmux, where *View
+  session* shows anything it asks.
 - **These variables must stay unset in every container:** `ANTHROPIC_BASE_URL` (or point at
   `api.anthropic.com`), `DISABLE_TELEMETRY`, `DO_NOT_TRACK`,
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_GROWTHBOOK`. Any of them disables Remote
@@ -366,12 +370,16 @@ These come from §2 (Claude Code constraints) and §13.5 (non-negotiables). Most
   substitution leaves and succeeds, so the helper also prints `exit 69` for the `eval` to run. A test
   of this asserts the command *after* the prelude did not run — a test of the helper's status passes
   while the bug stands.
-- **The `CLAUDE_ENV_FILE` script is one constant line:**
+- **The `CLAUDE_ENV_FILE` script is one constant line** (the shared mode):
   `eval "$(drydock-secrets export || echo exit 69)"`. Its *text* is cached per session and passed to
   every command shell as `argv` (Spike 03), so a text change needs a supervisor restart and resolved
   values must never be inlined — invoking the helper is the only reason values stay out of `ps`. The
   `|| echo exit 69` is not decoration: a helper that cannot run at all prints nothing, and without it
-  `eval ""` succeeds and the command runs without its secrets.
+  `eval ""` succeeds and the command runs without its secrets. **In the per-workspace mode** the shim
+  and `drydock-session` unset `CLAUDE_ENV_FILE`: the wrapper runs that same line in its own subshell
+  before each start of `claude`, so the session and every command it runs inherit the secrets as
+  they were at that start, a change reaches it only through *Restart session* (*Restart to apply
+  secret changes*), and a broker outage parks the session, open, before `claude` runs.
 - **Stop a `remote-control` server with `SIGTERM`, escalating to `SIGKILL` only on timeout.** A clean
   stop deregisters the folder; a `SIGKILL` of a server with no live session blocks the next start for
   one to three minutes (Spike 02) — a wait, not a crash, which must not consume the restart budget.
@@ -381,7 +389,8 @@ These come from §2 (Claude Code constraints) and §13.5 (non-negotiables). Most
 - **Two of the three config gates *hang* rather than fail.** A missing `remoteDialogSeen` waits on
   `Enable Remote Control? (y/n)`, and a missing trust record waits on `Trust <dir>? [y/N]` — the latter
   only on a PTY, which is what the supervisor gives it; redirected, it exits `1`. A hang has no error
-  string, so those scenarios assert a **timeout**.
+  string, so those scenarios assert a **timeout**. That is the shared mode's supervisor; in the
+  per-workspace mode a human answers both, in *Sign in* or *View session*.
 - **Pin the Claude Code version and set `DISABLE_AUTOUPDATER=1`** in the Feature. An unpinned rebuild
   once silently moved `2.1.246` → `2.1.289` and falsified three recorded findings. Bump only through
   the §11.1 ritual: two places scrape Claude Code's terminal output, and every spike measures
@@ -392,8 +401,8 @@ These come from §2 (Claude Code constraints) and §13.5 (non-negotiables). Most
   **This holds in full for the shared mode.** The per-workspace mode
   (per-workspace-claude design, decision 11) departs from it deliberately: there the
   session runs the user-level install Claude Code's updater keeps on the workspace's own volume, and
-  the Feature's pin is only the first boot's fallback. That exception covers only that mode's
-  workspaces.
+  the Feature's pin is only the first boot's fallback. That exception is built
+  (`--claude-mode per-workspace`) and covers only that mode's workspaces.
 - **The shared credential volume must be a local Docker volume — never NFS or CIFS.** Claude Code's
   cross-container refresh lock is a `mkdir(2)` lockfile at `$CLAUDE_CONFIG_DIR/.oauth_refresh.lock`,
   and network filesystems do not make `mkdir` atomic (Spike 00). Enforced twice: step 4 refuses a
@@ -504,6 +513,9 @@ Design §14 orders the phases so the riskiest unknown resolves first.
 5. **Claude** — done on the owner's real account. Still open (§15.1): whether a real login's thirty
    days are the server's figure or Claude Code's default.
 6. **Livability** — done.
+7. **Per-workspace Claude** (per-workspace-claude design's staged path) — stage 1 (the web terminal's
+   relay and *Sign in*) and stage 2 (the mode, `--claude-mode per-workspace`) are built; stage 3,
+   retiring the shared mode, waits on the owner's switch.
 
 Phases 2–4 are independently useful; if Phase 5 is blocked by something in §2, what remains is still
 most of the value.

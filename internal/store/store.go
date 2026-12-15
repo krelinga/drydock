@@ -255,6 +255,38 @@ func (s *DB) ClaudeMode(ctx context.Context) (string, error) {
 	return mode, err
 }
 
+// RecordedClaudeMode is ClaudeMode for a database opened read-only
+// (OpenReadOnly), which may be older than this binary's schema: what the
+// installer asks before it replaces anything, while the server that owns the
+// file may still be running an older binary. A database from before
+// migration 10 has no claude_mode column, and that migration records
+// 'shared' on the instance row it finds, so that is the answer; one with no
+// instance row (or table) has recorded nothing, "" as ClaudeMode says.
+func (s *DB) RecordedClaudeMode(ctx context.Context) (string, error) {
+	var tables int
+	if err := s.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'instance'`).Scan(&tables); err != nil {
+		return "", err
+	}
+	if tables == 0 {
+		return "", nil
+	}
+	var cols int
+	if err := s.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('instance') WHERE name = 'claude_mode'`).Scan(&cols); err != nil {
+		return "", err
+	}
+	if cols == 0 {
+		var rows int
+		if err := s.QueryRowContext(ctx, `SELECT count(*) FROM instance WHERE id = 1`).Scan(&rows); err != nil {
+			return "", err
+		}
+		if rows == 0 {
+			return "", nil
+		}
+		return "shared", nil
+	}
+	return s.ClaudeMode(ctx)
+}
+
 // ErrWorkspacesExist: the recorded mode cannot change while any workspace
 // row exists, in any state, deleting included. The error is a
 // *WorkspacesExistError.
