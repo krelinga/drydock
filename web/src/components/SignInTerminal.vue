@@ -88,7 +88,7 @@ async function end(): Promise<void> {
       </button>
       <p class="note">
         Opens Claude Code in a terminal here. Choose a text style, sign in with your <b>Claude account</b>
-        (not an Anthropic Console API key, which Remote Control cannot use), then type <span class="mono">/exit</span>.
+        (not an Anthropic Console API key, which Remote Control cannot use), then type <span class="mono">/exit</span>, or press <b>/exit</b> on the terminal page.
         One sign-in covers every workspace: they all share this login.
       </p>
     </template>
