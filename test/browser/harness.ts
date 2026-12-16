@@ -27,7 +27,9 @@
 // Drydock's own PTY in place of the login container, and serves the recorded
 // credential and `auth status` fixtures once a login has succeeded. It also
 // means the tier can never reach the host's Docker, its real credential
-// volume above all; `--claude-volume` is the tier's own name besides.
+// volume above all; `--claude-volume` is the tier's own name besides. A
+// stand-in `devcontainer` beside it answers the per-workspace mode's Sign in
+// alone (claudemode.spec.ts), and refuses every other exec.
 //
 // One piece is not production: a **tap** between Caddy and each Drydock socket.
 // It forwards bytes unchanged and records what arrived — above all whether the
@@ -39,7 +41,7 @@
 
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { networkInterfaces, tmpdir } from 'node:os'
 import path from 'node:path'
@@ -319,6 +321,32 @@ case " $* " in
 esac
 exit 0
 `, { mode: 0o755 })
+    // The stand-in devcontainer: the per-workspace mode's Sign in alone
+    // (claudemode.spec.ts), a terminal that stays open until Drydock kills
+    // it, and the tmux kill-session an End runs after it — both logged.
+    // Anything else is refused, as the real CLI would be with no container.
+    writeFileSync(path.join(this.fakeBin, 'devcontainer'), `#!/bin/sh
+# The browser tier's stand-in devcontainer (harness.ts). Never a real container.
+S='${state}'
+printf '%s\\n' "$*" >>"$S/devcontainer.log"
+case " $* " in
+*" tmux new-session -A -d -s signin claude ; set-option -t =signin: status off ; attach-session -t =signin ")
+	printf 'Stand-in sign-in, waiting.\\r\\n'
+	exec cat >/dev/null ;;
+*" -- tmux kill-session -t signin ") exit 0 ;;
+esac
+echo 'the browser tier has no dev container' >&2
+exit 1
+`, { mode: 0o755 })
+  }
+
+  /** Every devcontainer invocation the stand-in saw, one argv per line. */
+  devcontainerLog(): string[] {
+    try {
+      return readFileSync(path.join(this.root, 'fakedocker', 'devcontainer.log'), 'utf8').split('\n').filter((l) => l !== '')
+    } catch {
+      return []
+    }
   }
 
   /**

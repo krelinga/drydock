@@ -10,7 +10,14 @@
 // workspace.job; Check now by its workspace.claude or workspace.claude_checked.
 // Compact (the running card) shows the line and the first press; the detail
 // view shows everything, the laptop's attach command included.
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+//
+// Only one device may hold a workspace's terminal of a kind. When the open is
+// refused because another device holds it, the refusal offers the press that
+// works from here: End it there (any device may End one), then open it here,
+// once its terminal.ended has settled the End. Ending a sign-in's terminal
+// stops the sign-in in progress (internal/wsclaude kills its tmux session);
+// ending a session's view only detaches, and the conversation runs on.
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import ActionButton from './ActionButton.vue'
 import { describeError } from '../core/messages'
@@ -19,7 +26,7 @@ import { relativeTime } from '../core/lib/time'
 import type { Workspace } from '../core/reducer'
 import { useSessionStore } from '../stores/session'
 import { useStreamStore } from '../stores/stream'
-import { isTerminalEvent, useTerminalsStore } from '../stores/terminals'
+import { endTerminalKey, isTerminalEvent, useTerminalsStore } from '../stores/terminals'
 import { claudeCheckKey, claudeSessionKey, useWorkspacesStore } from '../stores/workspaces'
 
 const props = defineProps<{ workspace: Workspace; compact?: boolean }>()
@@ -36,6 +43,35 @@ const id = () => props.workspace.id
 // Local, and legitimately so (§4.2): this device's open request, and its refusal.
 const opening = ref(false)
 const refusal = ref<string | null>(null)
+// This device's open refused because another device holds that terminal:
+// which kind it asked for. What is shown is the terminals list's, read live,
+// so an end from anywhere takes the refusal down.
+const heldElsewhere = ref<'signin' | 'session' | null>(null)
+const other = computed(() => {
+  if (heldElsewhere.value === null) return null
+  const t = terminals.forWorkspace(heldElsewhere.value, id())
+  return t !== null && !t.mine ? t : null
+})
+// This device's End-and-open, its End accepted: the open waits for the
+// End's in-flight mark to end, which only its terminal.ended does.
+const takeover = ref<{ kind: 'signin' | 'session'; terminalId: string } | null>(null)
+watch(
+  () => takeover.value !== null && !(endTerminalKey(takeover.value.terminalId) in stream.inFlight),
+  (ended) => {
+    if (!ended || takeover.value === null) return
+    const kind = takeover.value.kind
+    takeover.value = null
+    void open(kind)
+  },
+)
+
+async function endAndOpen(): Promise<void> {
+  const t = other.value
+  if (t === null || heldElsewhere.value === null) return
+  const kind = heldElsewhere.value
+  await terminals.end(t.terminal_id)
+  takeover.value = { kind, terminalId: t.terminal_id }
+}
 
 let unregister: (() => void) | null = null
 onMounted(() => {
@@ -48,13 +84,15 @@ async function open(kind: 'signin' | 'session'): Promise<void> {
   if (opening.value) return
   opening.value = true
   refusal.value = null
+  heldElsewhere.value = null
   try {
     let tid = await terminals.openForWorkspace(kind, id(), 80, 24)
     if (tid === null) {
-      // One is open already: this device's re-attaches, another's says so.
+      // One is open already: this device's re-attaches; another's is
+      // offered End-and-open (heldElsewhere, rendered from the list).
       const t = terminals.forWorkspace(kind, id())
       if (t !== null && t.mine) tid = t.terminal_id
-      else refusal.value = 'That terminal is open on another device. End it there, or from Settings, to open it here.'
+      else heldElsewhere.value = kind
     }
     if (tid !== null) await router.push({ name: 'terminal', params: { id: tid } })
   } catch (e) {
@@ -106,6 +144,17 @@ async function open(kind: 'signin' | 'session'): Promise<void> {
       </template>
     </div>
     <p v-if="refusal" class="msg bad" role="alert" data-test="claude-refusal">{{ refusal }}</p>
+    <div v-if="other" class="elsewhere" data-test="claude-elsewhere">
+      <p class="msg warn" role="status" data-test="claude-elsewhere-line">
+        <span class="glyph" aria-hidden="true">!</span>
+        <span v-if="other.kind === 'signin'">Sign in is open on another device, and only that device can see it. Ending it stops that sign-in, and whatever was done in it so far is lost.</span>
+        <span v-else>View session is open on another device, and only that device can see it. Ending it there closes only that view: the session keeps running.</span>
+      </p>
+      <ActionButton
+        :label="other.kind === 'signin' ? 'End it and sign in here' : 'End it and view here'" primary
+        :flight-key="endTerminalKey(other.terminal_id)" :run="endAndOpen" data-test="claude-takeover"
+      />
+    </div>
     <p v-if="!compact && card.buttons.includes('view_session')" class="detail" data-test="claude-attach">
       From a VS Code terminal attached to this workspace: <code>{{ ATTACH_COMMAND }}</code>
     </p>
@@ -121,5 +170,6 @@ async function open(kind: 'signin' | 'session'): Promise<void> {
 .line.idle { color: var(--ink-3); }
 .detail { margin: 0; font-size: 12.5px; color: var(--ink-3); }
 .row { display: flex; flex-wrap: wrap; gap: 8px; }
+.elsewhere { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 code { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
 </style>

@@ -311,6 +311,16 @@ export const useStreamStore = defineStore('stream', {
     },
 
     /**
+     * After a read that is not an entity (the terminals list), tagged `tick`
+     * by `snapshotTag` before its GET: resolves the marks `only` names, as
+     * `snapshot` resolves every mark. Each such mark's resolver reads that
+     * list itself; nothing is dispatched.
+     */
+    readSnapshot(tick: number, only: (key: string) => boolean): void {
+      rt(this).marks.onSnapshot(this.entities, tick, only)
+    },
+
+    /**
      * The mark's request was accepted (a 2xx). From now on a snapshot
      * requested later reflects at least the server's receipt of it, so it
      * may resolve the mark. The response body is not read.

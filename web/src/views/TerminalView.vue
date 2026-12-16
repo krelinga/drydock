@@ -286,7 +286,8 @@ function isCursor(i: number): boolean {
     <template v-if="gone">
       <div class="msg warn" role="status" data-test="terminal-gone">
         <span class="glyph" aria-hidden="true">!</span>
-        <span v-if="otherDevices">This terminal is open on another device, and only that device can see it.</span>
+        <span v-if="otherDevices">This terminal is open on another device, and only that device can see it.
+          {{ isSession ? 'Ending it closes only that view: the session keeps running.' : 'Ending it stops the sign-in in progress there, and whatever was done in it so far is lost.' }}</span>
         <span v-else>This terminal is not open on this device: it has ended.</span>
       </div>
       <ActionButton v-if="otherDevices" label="End it" :flight-key="endTerminalKey(id)" :run="end" />

@@ -13,7 +13,11 @@ extension's client tier; `harness.ts` is this tier's stack around them.
   container's claude would be) and its own `--claude-volume`, so the tier drives *Sign in* in the
   web terminal through a reload (`signin.spec.ts`, §10.2 item 12; fakeclaude's plain interactive
   mode, a synthetic first run around the recorded login), with every CSP violation the terminal
-  page raises counted, and can never reach the host's Docker or its credential volume.
+  page raises counted, and can never reach the host's Docker or its credential volume. A
+  **stand-in `devcontainer`** beside it answers only the per-workspace mode's *Sign in* (a
+  terminal that stays open until Drydock kills it) and the `tmux kill-session` an End runs, logging
+  both (`Stack.devcontainerLog()`); every other exec is refused, as the real CLI would be with no
+  container.
 - A throwaway CA is trusted through NSS in a per-run `HOME` — **never `ignoreHTTPSErrors`**. It
   does not break cookie semantics (Spike 04), but it, and `--ignore-certificate-errors-spki-list`,
   stop the tier noticing a *misissued* certificate; only real NSS trust refuses a cert served for
@@ -41,7 +45,10 @@ switched back after. A running workspace is seeded with each Claude state in tur
 px: Sign in while signed out, no fleet banner and Settings' per-workspace note; a running session's
 presses, version and attach line, with a secret written after its start marking *Restart to apply
 secret changes* from the stream alone; *New session* settling on its job with the card saying why
-the stand-in's start failed; a parked session's sentence. Each switch goes through
+the stand-in's start failed; a parked session's sentence; and the owner's two-device case, in two
+signed-in contexts: a *Sign in* left open on one, refused on the other with **End it and sign in
+here** in place of any pointer at Settings, which ends the first device's terminal (its tmux
+session killed, as the copy says) and opens one on the second. Each switch goes through
 `withDrydockStopped`, which starts Drydock again even when the switch is refused, so a refusal fails
 this file and not every spec after it; the last spec makes `drydock claude-mode` refuse for real (a
 workspace row exists) and reads the card from the Drydock that came back.

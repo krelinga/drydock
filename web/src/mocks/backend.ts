@@ -200,6 +200,8 @@ export interface MockBackend {
   terminalStreams: Set<(frame: unknown) => void>
   /** Ends every open screen stream with no last frame: a phone that slept. */
   terminalDrops: Set<() => void>
+  /** End answers 202 and leaves the terminal running, for a spec to end with endMockTerminal. */
+  holdTerminalEnd: boolean
 
   /**
    * forwarded_port, retired rows included (PF §5): a row is retired, never
@@ -525,6 +527,7 @@ function newBackendBare(now: number, overrides: Partial<MockBackend>): MockBacke
     terminalInputs: [],
     terminalStreams: new Set(),
     terminalDrops: new Set(),
+    holdTerminalEnd: false,
     ports: {},
     previewDomain: 'drydock-preview.test',
     listening: {},
@@ -773,13 +776,15 @@ export interface MockTerminal {
   cols: number
   rows: number
   lines: string[]
-  /** The per-workspace mode's: the workspace whose sign-in this is. */
+  /** The per-workspace mode's: the workspace whose terminal this is. */
   workspace_id?: string
+  /** `signin` unless said: the per-workspace mode's View session is `session`. */
+  kind?: 'signin' | 'session'
 }
 
 function terminalView(t: MockTerminal, ended?: { reason: string; exit: number | null; message: string }) {
   return {
-    terminal_id: t.id, kind: 'signin', workspace_id: t.workspace_id ?? null,
+    terminal_id: t.id, kind: t.kind ?? 'signin', workspace_id: t.workspace_id ?? null,
     state: ended ? 'ended' : 'running', started_at: t.started_at,
     ended_at: ended ? new Date().toISOString() : null,
     reason: ended?.reason ?? null, exit_code: ended?.exit ?? null,
@@ -800,10 +805,11 @@ function terminalFrame(t: MockTerminal) {
 }
 
 /** Opens the mock's sign-in terminal, as POST /api/terminals does. */
-export function openMockTerminal(b: MockBackend, mine = true, workspaceId?: string): MockTerminal {
+export function openMockTerminal(b: MockBackend, mine = true, workspaceId?: string, kind?: 'signin' | 'session'): MockTerminal {
   const t: MockTerminal = {
     id: Math.random().toString(16).slice(2, 14).padEnd(12, '0') + '000000000000', mine,
     ...(workspaceId !== undefined ? { workspace_id: workspaceId } : {}),
+    ...(kind !== undefined ? { kind } : {}),
     started_at: new Date().toISOString(), cols: 80, rows: 24,
     lines: ['[mock] Choose the text style, then press Enter', '❯ 1. Dark mode', '  2. Light mode'],
   }
@@ -2187,11 +2193,13 @@ export function handlersFor(b: MockBackend): HttpHandler[] {
       const t = b.terminal
       return HttpResponse.json({ terminals: t === null ? [] : [{ ...terminalView(t), mine: t.mine }] }, { headers: { 'Cache-Control': 'no-store' } })
     }),
-    http.post('/api/terminals', ({ request }) => {
+    http.post('/api/terminals', async ({ request }) => {
+      const parsed = (await request.clone().json().catch(() => null)) as { kind?: string; workspace_id?: string } | null
       record(request)
       if (!b.signedIn) return unauthenticated()
       if (b.terminal !== null) return envelope(409, 'in_progress', 'A sign-in terminal is already open.', {}, b.terminal.id)
-      const t = openMockTerminal(b)
+      const kind = parsed?.kind === 'session' ? 'session' : parsed?.kind === 'signin' ? 'signin' : undefined
+      const t = openMockTerminal(b, true, parsed?.workspace_id ?? undefined, kind)
       return HttpResponse.json({ terminal_id: t.id }, { status: 202 })
     }),
     http.get('/api/terminals/:tid/screen', ({ request, params }) => {
@@ -2262,7 +2270,7 @@ export function handlersFor(b: MockBackend): HttpHandler[] {
       record(request)
       if (!b.signedIn) return unauthenticated()
       if (b.terminal === null || b.terminal.id !== params.tid) return envelope(404, 'not_found', 'No such terminal.')
-      endMockTerminal(b, 'closed')
+      if (!b.holdTerminalEnd) endMockTerminal(b, 'closed')
       return HttpResponse.json({}, { status: 202 })
     }),
 
