@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.23.1](https://github.com/krelinga/drydock/compare/v0.23.0...v0.23.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* a terminal open on another device is ended and opened here from the refusal ([#257](https://github.com/krelinga/drydock/issues/257)) ([c4f0905](https://github.com/krelinga/drydock/commit/c4f0905257dbba85a4af2b0497504f79664f5ce8))
+* the per-workspace web terminal draws Claude Code's symbols, colours and sign-in link through tmux ([#258](https://github.com/krelinga/drydock/issues/258)) ([0a67e75](https://github.com/krelinga/drydock/commit/0a67e75b56b00c0e21a86d230d229c28d74e98da))
+
 ## [0.23.0](https://github.com/krelinga/drydock/compare/v0.22.1...v0.23.0) (2026-12-15)
 
 
