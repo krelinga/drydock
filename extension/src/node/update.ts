@@ -1,7 +1,7 @@
 // §9.2's update path: a release's .vsix, downloaded from GitHub and checked
 // against that release's SHA256SUMS before anything installs it. The URLs
-// are built only from a version that is exactly vX.Y.Z (handshake.ts
-// vsixURL's rule): `dev`, or anything else a server says, downloads nothing.
+// are built only from a version that is exactly vX.Y.Z (web/src/core/lib/release.ts
+// isRelease, the rule vsixURL shares): `dev`, or anything else a server says, downloads nothing.
 // Each download is bounded in time and in size, and the file lives in a
 // directory of its own that `removeDownload` deletes once VS Code has it.
 //
@@ -14,6 +14,7 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { isRelease } from '../../../web/src/core/lib/release'
 
 export const RELEASES = 'https://github.com/krelinga/drydock/releases/download'
 export const ASSET = 'drydock-vscode.vsix'
@@ -22,7 +23,6 @@ export const DOWNLOAD_TIMEOUT_MS = 60_000
 /** The largest SHA256SUMS and .vsix accepted: a few lines, and far more than the bundle's budget. */
 export const SUMS_MAX_BYTES = 64 * 1024
 export const VSIX_MAX_BYTES = 20 * 1024 * 1024
-const RELEASE = /^v\d+\.\d+\.\d+$/
 const PREFIX = 'drydock-vsix-'
 
 /** `resp`'s body, refused past `max` bytes whether or not it says its length. */
@@ -42,7 +42,7 @@ async function capped(resp: Response, max: number, what: string): Promise<Buffer
 
 /** Downloads and checks release `version`'s .vsix; resolves to the file's path (see removeDownload). */
 export async function downloadRelease(version: string, base = RELEASES, timeoutMs = DOWNLOAD_TIMEOUT_MS): Promise<string> {
-  if (!RELEASE.test(version)) throw new Error(`not a release version: ${JSON.stringify(version)}`)
+  if (!isRelease(version)) throw new Error(`not a release version: ${JSON.stringify(version)}`)
   const get = async (name: string, max: number) => {
     const r = await fetch(`${base}/${version}/${name}`, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) })
     if (!r.ok) throw new Error(`downloading ${name} for ${version}: ${r.status}`)

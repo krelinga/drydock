@@ -24,7 +24,9 @@ the stores so no call site names it), `marks.ts` (the in-flight marks, on an inj
 and `lib/` — `workspaceCard`, `claudeCard`, `capacity`, `identity`, `portDiagnosis`, `time`, `approval` (what a
 host-access request says, rendered by the web card and the extension's review document alike)
 and `text` (`escapeFormat`: control, separator and Unicode format characters in
-repository-written text shown as `\uXXXX`, so none can forge a line or reorder what is read).
+repository-written text shown as `\uXXXX`, so none can forge a line or reorder what is read),
+and `release` (`isRelease`, exactly `vX.Y.Z`, and `compareReleases`: the extension's version
+notice and `.vsix` URL take a release by it, and the update notice below too).
 
 **Nothing in core may reach the browser, Node or a package.** `core/tsconfig.json` compiles it
 with `lib: ["ES2023"]`, `types: []` and `noResolve` (so `window`, `setTimeout` and `import 'vue'`
@@ -57,6 +59,13 @@ What needs the browser — `api/client.ts`'s same-origin `fetch`, the `EventSour
   retry that resumes with `?last_event_id=`. The first `open` refetches when a snapshot was
   requested before it (the server subscribes before answering). Specs drive
   `test/fakeEventSource.ts`, because jsdom has no `EventSource`.
+- **The update notice** (frontend §4.3a): every stream `open` asks `GET /api/meta` for the
+  server's release (`stores/release.ts`); the page's own is the `<meta name="drydock-version">`
+  the server filled when it served the HTML (`internal/web`'s `VersionSlot`; `web/index.html`
+  ships it empty). `components/UpdateNotice.vue` says *Drydock was updated — reload* with a
+  **Reload** (`navigation.reload`) only when both are releases and differ
+  (`core/lib/release.ts`), so `dev`, the mock and `npm run dev` say nothing; it never reloads
+  by itself. The mock's `version` (default `dev`) plays the server's.
 - The stream store keys its runtime by `toRaw(store)`: Pinia's devtools call actions through a
   fresh `Proxy`, and keying by `this` left every button spinning under `npm run dev:mock`.
 

@@ -44,6 +44,9 @@ describe('the ports panel', () => {
     seedPorts(b)
     const { wrapper, pinia } = await mountApp(`/ws/${WS_RUNNING}`)
     const es = FakeEventSource.latest().open() // not piped: the stream is ours to deliver
+    // The open's own reads (its refetch, GET /api/meta) land before the
+    // press, so no snapshot asked for before the PATCH is answered after it.
+    await settle()
     const stream = useStreamStore(pinia)
     const id = portId(b, 5173)
     await btn(row(wrapper, 5173), 'port-enable').trigger('click')

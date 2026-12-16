@@ -60,4 +60,8 @@ export const navigation = {
   assign(url: string): void {
     window.location.assign(url)
   },
+  /** The update notice's Reload (components/UpdateNotice.vue), and nothing else. */
+  reload(): void {
+    window.location.reload()
+  },
 }

@@ -377,6 +377,19 @@ exit 1
     }
   }
 
+  /**
+   * A `drydock` stamped as release `version`, as deploy/package.sh stamps
+   * one (`-X main.version=`), built beside the tier's own: what
+   * update.spec.ts swaps `bin` to, inside withDrydockStopped, to play an
+   * upgrade. The tier's own binary says `dev`, which the UI never nags.
+   */
+  buildRelease(version: string): string {
+    const out = path.join(this.root, 'bin', `drydock-${version}`)
+    execFileSync('go', ['build', '-tags', 'browsertier', '-ldflags', `-X main.version=${version}`, '-o', out, './cmd/drydock'],
+      { cwd: REPO, stdio: 'inherit' })
+    return out
+  }
+
   async startDrydock(): Promise<void> {
     const log = path.join(this.root, 'drydock.log')
     const out = openSync(log, 'a')

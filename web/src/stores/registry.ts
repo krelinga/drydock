@@ -18,9 +18,11 @@ import { useStreamStore } from './stream'
 import { useSecretsStore } from './secrets'
 import { useWorkspacesStore } from './workspaces'
 import { usePortsStore } from './ports'
+import { useReleaseStore } from './release'
 
 const ENTITY_STORES = [
   useSessionStore, useStreamStore, useCatalogStore, useWorkspacesStore, useSecretsStore, useIdentityStore, usePortsStore,
+  useReleaseStore,
 ] as const
 
 export function clearEntityState(pinia?: Pinia): void {

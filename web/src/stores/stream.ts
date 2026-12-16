@@ -25,6 +25,9 @@
 // read before then may predate an event the new stream will never carry
 // (frontend §4.3).
 //
+// Every `open` also asks GET /api/meta for the server's release
+// (stores/release.ts), so a page left open across an upgrade learns of it.
+//
 // In-flight marks (§4.2) end on their settling event, and also on a snapshot
 // that shows the action over: core/marks.ts holds that rule, shared with the
 // extension (vscode-extension §5.2), and this store delegates to it. Each
@@ -42,6 +45,7 @@ import * as api from '../api/client'
 import type { StreamEvent } from '../core/types'
 import { emptyEntities, hasStubs, reduce, type Action, type Entities } from '../core/reducer'
 import { Marks, SLOW_AFTER_MS, type Clock, type InFlight } from '../core/marks'
+import { useReleaseStore } from './release'
 
 export { SLOW_AFTER_MS, type InFlight }
 
@@ -196,6 +200,10 @@ export const useStreamStore = defineStore('stream', {
         const pre = r.snapshotBeforeOpen
         r.snapshotBeforeOpen = false
         if (r.opens > 1 || pre) this.runRefetchers()
+        // Every open asks the server its release (frontend §4.3a): an
+        // upgrade restarts Drydock, so the open after one is the moment the
+        // page can learn it now runs an older release than the server.
+        void useReleaseStore().check()
       })
       es.addEventListener('message', (m) => {
         if (r.es !== es) return

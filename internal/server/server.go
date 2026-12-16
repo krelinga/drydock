@@ -207,7 +207,7 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 		Domain: cfg.PreviewDomain, AuthIdle: auth.IdleLifetime}
 	gate := api.SessionGate{Sessions: svc.Sessions, Tokens: svc.Tokens, UIOrigin: cfg.UIOrigin, UIHost: cfg.UIHost, Previews: previews}
 
-	ui, err := web.New(web.Dist())
+	ui, err := web.New(web.Dist(), cfg.Version)
 	if err != nil {
 		db.Close()
 		return nil, err

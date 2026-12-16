@@ -9,6 +9,7 @@ import AppNav from './components/AppNav.vue'
 import FleetBanner from './components/FleetBanner.vue'
 import DiskBanner from './components/DiskBanner.vue'
 import SignInNotice from './components/SignInNotice.vue'
+import UpdateNotice from './components/UpdateNotice.vue'
 import BootFailure from './components/BootFailure.vue'
 import { useSessionStore } from './stores/session'
 import { useStreamStore } from './stores/stream'
@@ -51,6 +52,7 @@ watch(
     <AppHeader class="shell-header" />
     <AppNav class="shell-nav" />
     <main id="main" class="shell-main">
+      <UpdateNotice />
       <FleetBanner />
       <DiskBanner />
       <SignInNotice />

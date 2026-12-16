@@ -15,7 +15,7 @@ import (
 // A bundle shaped like Vite's output, independent of whatever is in dist/.
 func fakeBundle() fstest.MapFS {
 	return fstest.MapFS{
-		"index.html":                  {Data: []byte(`<!doctype html><script type="module" src="/assets/index-AbC123xy.js"></script>`)},
+		"index.html":                  {Data: []byte(`<!doctype html>` + VersionSlot + `<script type="module" src="/assets/index-AbC123xy.js"></script>`)},
 		"assets/index-AbC123xy.js":    {Data: []byte(`console.log("app")`)},
 		"assets/index-Zz9Yy8Xx.css":   {Data: []byte(`body{}`)},
 		"assets/_plugin-vue-Q1w2.js":  {Data: []byte(`export{}`)},
@@ -40,7 +40,7 @@ func body(t *testing.T, r *http.Response) string {
 }
 
 func TestIndexIsNoStoreAndAssetsAreImmutable(t *testing.T) {
-	h, err := New(fakeBundle())
+	h, err := New(fakeBundle(), "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestIndexIsNoStoreAndAssetsAreImmutable(t *testing.T) {
 }
 
 func TestSPAFallbackServesIndexButNeverForAPI(t *testing.T) {
-	h, _ := New(fakeBundle())
+	h, _ := New(fakeBundle(), "dev")
 	index := body(t, get(t, h, "GET", "/"))
 
 	// Client routes, including deep and odd ones, get index.html.
@@ -101,7 +101,7 @@ func TestSPAFallbackServesIndexButNeverForAPI(t *testing.T) {
 }
 
 func TestMissingHashedAssetIs404NotIndex(t *testing.T) {
-	h, _ := New(fakeBundle())
+	h, _ := New(fakeBundle(), "dev")
 	r := get(t, h, "GET", "/assets/index-OLDBUILD.js")
 	if r.StatusCode != 404 || strings.Contains(body(t, r), "<script") {
 		t.Errorf("missing asset = %d; want a 404 that is not index.html", r.StatusCode)
@@ -113,7 +113,7 @@ func TestMissingHashedAssetIs404NotIndex(t *testing.T) {
 }
 
 func TestOnlyGetAndHead(t *testing.T) {
-	h, _ := New(fakeBundle())
+	h, _ := New(fakeBundle(), "dev")
 	for _, m := range []string{"POST", "PUT", "DELETE", "PATCH"} {
 		if r := get(t, h, m, "/signin"); r.StatusCode != http.StatusMethodNotAllowed {
 			t.Errorf("%s /signin = %d; want 405", m, r.StatusCode)
@@ -130,10 +130,10 @@ func TestOnlyGetAndHead(t *testing.T) {
 func TestNoIndexIsAStartupError(t *testing.T) {
 	b := fakeBundle()
 	delete(b, "index.html")
-	if _, err := New(b); err == nil {
+	if _, err := New(b, "dev"); err == nil {
 		t.Error("New accepted a bundle with no index.html")
 	}
-	if _, err := New(fakeBundle()); err != nil {
+	if _, err := New(fakeBundle(), "dev"); err != nil {
 		t.Errorf("control: a complete bundle = %v", err)
 	}
 }
@@ -214,7 +214,64 @@ func TestEmbeddedBundleIsComplete(t *testing.T) {
 	if strings.Contains(string(idx), "<script>") || strings.Contains(string(idx), "<style") {
 		t.Error("index.html carries an inline script or style, which the CSP refuses")
 	}
-	if _, err := New(fsys); err != nil {
+	if _, err := New(fsys, "dev"); err != nil {
 		t.Errorf("New(Dist()) = %v", err)
+	}
+	// The embedded page has the version slot New fills, so a release's page
+	// can say which release it is (frontend §4.3a).
+	h, err := New(fsys, "v1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := body(t, get(t, h, "GET", "/")); !strings.Contains(got, `<meta name="drydock-version" content="v1.2.3">`) {
+		t.Errorf("the embedded index.html does not carry the release:\n%s", got)
+	}
+}
+
+// TestIndexCarriesTheRelease: the release New is given is written into
+// index.html's version slot, on every path that serves it, and escaped; a
+// bundle with no slot, or two, is a startup error. The page reads it as its
+// own version (frontend §4.3a).
+func TestIndexCarriesTheRelease(t *testing.T) {
+	h, err := New(fakeBundle(), "v0.24.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"/", "/index.html", "/ws/01J/logs"} {
+		got := body(t, get(t, h, "GET", p))
+		if !strings.Contains(got, `<meta name="drydock-version" content="v0.24.0">`) || strings.Contains(got, VersionSlot) {
+			t.Errorf("%s does not carry the release in its slot:\n%s", p, got)
+		}
+	}
+	// Each handler has its own copy: a second build with another release
+	// does not write into the first's page.
+	other, err := New(fakeBundle(), "v0.25.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := body(t, get(t, other, "GET", "/")); !strings.Contains(got, `content="v0.25.0"`) {
+		t.Errorf("a second handler's page = %s", got)
+	}
+	if got := body(t, get(t, h, "GET", "/")); !strings.Contains(got, `content="v0.24.0"`) {
+		t.Errorf("the first handler's page changed with the second's: %s", got)
+	}
+	// Whatever a build is stamped with stays an attribute value.
+	hostile, err := New(fakeBundle(), `v1"><script>x</script>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := body(t, get(t, hostile, "GET", "/")); strings.Contains(got, "<script>x") || !strings.Contains(got, `content="v1&#34;&gt;&lt;script&gt;x&lt;/script&gt;"`) {
+		t.Errorf("the version was not escaped: %s", got)
+	}
+
+	for name, page := range map[string]string{
+		"no slot":   `<!doctype html><script type="module" src="/assets/index-AbC123xy.js"></script>`,
+		"two slots": `<!doctype html>` + VersionSlot + VersionSlot,
+	} {
+		b := fakeBundle()
+		b["index.html"] = &fstest.MapFile{Data: []byte(page)}
+		if _, err := New(b, "v0.24.0"); err == nil {
+			t.Errorf("New accepted a bundle with %s", name)
+		}
 	}
 }

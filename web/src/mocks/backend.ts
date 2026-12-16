@@ -18,7 +18,7 @@
 import { http, HttpResponse, sse, type HttpHandler } from 'msw'
 import type {
   ActionView, ApiTokenMeta, ApprovalView, BuildLogBody, DiscoveryState, PortList, PortView, ProbeResult, HostDiskView, ResourcesView, HostSettingView, CatalogView, Device, IdentityState, IdentityView, InstallationView, PutSecretResult, RepoView, SecretMeta, SessionInfo, SessionView, Stale, StaleWorkspace, SupervisorView,
-  StepView, StreamEvent, Undeliverable, UndeliverableSecret, WorkspaceDetail, WorkspaceList, WorkspaceState, WorkspaceView,
+  MetaView, StepView, StreamEvent, Undeliverable, UndeliverableSecret, WorkspaceDetail, WorkspaceList, WorkspaceState, WorkspaceView,
 } from '../core/types'
 import { checkDescription, checkName, checkReach, checkValue, type SecretRefusal } from '../lib/secretRules'
 import { bindWhere, loopbackSentence } from '../core/lib/portDiagnosis'
@@ -128,6 +128,12 @@ export interface MockBackend {
    * hash, so a spec can find out whether the UI let one escape.
    */
   tokens: Record<string, ApiTokenMeta>
+  /**
+   * GET /api/meta's `version`: the release the server runs. `dev` (a local
+   * build) by default; a spec sets a release to play an upgraded server
+   * (frontend §4.3a).
+   */
+  version: string
   /** Every minted token, by id: what a spec's canary sweep looks for. */
   tokenValues: Record<string, string>
   /**
@@ -511,6 +517,7 @@ function newBackendBare(now: number, overrides: Partial<MockBackend>): MockBacke
     secrets: sampleSecrets(now),
     secretBodies: [],
     tokens: {},
+    version: 'dev',
     tokenValues: {},
     refuseNextSecret: null,
     staleRestart: [],
@@ -2393,6 +2400,15 @@ export function handlersFor(b: MockBackend): HttpHandler[] {
       // Storing a value again is how a row the key cannot open is repaired.
       if (!kept) repairDelivery(b, name, 'does_not_open')
       return HttpResponse.json(res)
+    }),
+
+    // The handshake (vscode-extension §9.1), which the UI also reads on
+    // every stream open for the server's release (frontend §4.3a).
+    http.get('/api/meta', ({ request }) => {
+      record(request)
+      if (!b.signedIn) return unauthenticated()
+      const body: MetaView = { version: b.version, api: 1, claude_mode: 'shared' }
+      return HttpResponse.json({ ...body, credential: { kind: 'session', label: '', scopes: ['read', 'lifecycle', 'approve', 'session'], expires_at: new Date(Date.now() + 86400e3).toISOString() } })
     }),
 
     // API tokens (vscode-extension §4.2): the operator's session only. The
