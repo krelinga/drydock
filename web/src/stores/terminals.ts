@@ -23,6 +23,7 @@ import { useStreamStore } from './stream'
 
 export const OPEN_SIGNIN_KEY = 'terminal:signin:open'
 export const endTerminalKey = (id: string) => `terminal:${id}:end`
+const isEndKey = (key: string) => key.startsWith('terminal:') && key.endsWith(':end')
 
 export type OpenTerminal = TerminalView & { mine: boolean }
 
@@ -66,10 +67,14 @@ export const useTerminalsStore = defineStore('terminals', {
           do {
             again = false
             try {
+              // Tagged before the GET: a list asked for after an End was
+              // accepted, without that terminal, ends its mark (end()).
+              const { tick } = useStreamStore().snapshotTag()
               const l = await api.get<TerminalList>('/api/terminals')
               this.open = l.terminals
               this.loaded = true
               this.error = null
+              useStreamStore().readSnapshot(tick, isEndKey)
             } catch (e) {
               const err = e instanceof api.ApiError ? e : new api.ApiError(0, 'network')
               if (err.status !== 401) this.error = err
@@ -119,15 +124,25 @@ export const useTerminalsStore = defineStore('terminals', {
       }
     },
 
-    /** *End*: any device's. In flight until its terminal.ended. */
+    /**
+     * *End*: any device's. In flight until its terminal.ended, or until a
+     * terminals list asked for after the End was accepted no longer holds it
+     * — the path when that event fell in a resync's gap, or Drydock restarted
+     * after accepting the End.
+     */
     async end(id: string): Promise<void> {
       const stream = useStreamStore()
       const key = endTerminalKey(id)
       if (key in stream.inFlight) return
       const from = stream.lastEventId
-      stream.begin(key, (ev) => ev.id > from && ev.kind === 'terminal.ended' && eventTerminalId(ev) === id)
+      stream.begin(
+        key,
+        (ev) => ev.id > from && ev.kind === 'terminal.ended' && eventTerminalId(ev) === id,
+        () => !this.open.some((t) => t.terminal_id === id),
+      )
       try {
         await api.send('DELETE', `/api/terminals/${encodeURIComponent(id)}`)
+        stream.accepted(key)
       } catch (e) {
         stream.end(key)
         if (e instanceof api.ApiError && e.status === 404) {

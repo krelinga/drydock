@@ -163,7 +163,9 @@ event id. Unknown is *"—"*, never 0; stale says so; memory only for `running`.
   An open refused because another device holds that terminal (`in_progress`, the list saying it is
   not `mine`) offers, right there, **End it and sign in here** (or **End it and view here**): it
   Ends the other device's terminal under `endTerminalKey`, and opens this device's only once that
-  mark has ended on the terminal's `terminal.ended`, never on the `202`. The copy says what ending
+  mark has ended on the terminal's `terminal.ended`, never on the `202` — or, when that event fell in
+  a gap or Drydock restarted after accepting the End, on a terminals list asked for after the
+  `202` that no longer holds it (`stream.readSnapshot`, the list's own resolver for End marks). The copy says what ending
   does: a sign-in's tmux session is killed with it (`internal/wsclaude`'s `SignInLauncher.Remove`),
   a session's view only detaches. An end from anywhere else takes the refusal down, since it is
   rendered from the terminals list.

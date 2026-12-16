@@ -140,10 +140,12 @@ export class Marks {
    * was accepted before the snapshot was requested and whose resolver finds
    * the action over in `entities`. A mark it cannot speak for, or whose action
    * is not over, is kept — "no response yet" never turns into anything else
-   * here.
+   * here. `only`, when given, limits it to the marks a read that is not an
+   * entity can speak for (the terminals list's End marks).
    */
-  onSnapshot(entities: Entities, tick: number): void {
+  onSnapshot(entities: Entities, tick: number, only?: (key: string) => boolean): void {
     for (const [key, over] of this.#resolvers) {
+      if (only !== undefined && !only(key)) continue
       const at = this.#accepted.get(key)
       if (at !== undefined && at <= tick && over(entities)) this.end(key)
     }

@@ -33,7 +33,10 @@ function db<T>(stack: Stack, f: (d: DatabaseSync) => T): T {
 function seed(stack: Stack, cols: Record<string, string | number | null>): void {
   db(stack, (d) => {
     d.exec(`INSERT OR IGNORE INTO repository (id, installation_id, full_name, default_branch) VALUES (434343, 1, 'o/alpha', 'main')`)
-    d.exec(`INSERT OR IGNORE INTO workspace (id, repository_id, host_path, branch, state) VALUES ('${WS}', 434343, '/x/alpha', 'main', 'running')`)
+    // Under the stack's root, where the docker guard's directory beside it
+    // can be made, so an exec reaches the stand-in devcontainer.
+    d.prepare(`INSERT OR IGNORE INTO workspace (id, repository_id, host_path, branch, state) VALUES (?, 434343, ?, 'main', 'running')`)
+      .run(WS, path.join(stack.root, 'ws', WS, 'alpha'))
     const set = Object.keys(cols).map((k) => `${k} = ?`).join(', ')
     d.prepare(`UPDATE workspace SET ${set} WHERE id = ?`).run(...Object.values(cols), WS)
   })
@@ -112,7 +115,9 @@ test('New session settles on its job, and the card says why the start failed', a
   await expect(s.locator('[data-test="claude-line"]')).toHaveText('No session')
   const press = s.getByRole('button', { name: 'New session' })
   await press.click()
-  await expect(s.locator('[data-test="claude-note"]')).toHaveText(/could not start the session/)
+  // The exec ran and failed in the stand-in: the in-container sentence, never
+  // the one a refused id or an unreadable workspace would give.
+  await expect(s.locator('[data-test="claude-note"]')).toHaveText("Drydock could not start the session in the workspace's container.")
   await expect(press).toBeEnabled()
 })
 
@@ -130,8 +135,7 @@ test('a parked session says where to look', async ({ signedIn: page, stack }) =>
 // the sign-in's terminal open, and logs the `tmux kill-session` an End runs:
 // what the button's copy says ending does.
 test('a sign-in open on another device is ended and opened here from the refusal', async ({ signedIn: desktop, stack, browser }) => {
-  const folder = path.join(stack.root, 'ws', WS, 'alpha')
-  seed(stack, { claude_signin: 'signed_out', claude_signin_at: hourAgo(), claude_session: 'none', host_path: folder })
+  seed(stack, { claude_signin: 'signed_out', claude_signin_at: hourAgo(), claude_session: 'none' })
   const phoneContext = await browser.newContext({ viewport: { width: 360, height: 780 } })
   try {
     await desktop.goto(`${UI}/ws/${WS}`)
@@ -168,7 +172,6 @@ test('a sign-in open on another device is ended and opened here from the refusal
     await expect(phone.locator('[data-test="terminal-ended"]')).toBeVisible()
   } finally {
     await phoneContext.close()
-    seed(stack, { host_path: '/x/alpha' })
   }
 })
 

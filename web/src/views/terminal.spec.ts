@@ -302,6 +302,25 @@ describe("a workspace's terminal open on another device", () => {
     expect(router.currentRoute.value.params.id).toBe(b.terminal!.id)
   })
 
+  it("an End whose terminal.ended is lost settles on a list without that terminal, and opens it here", async () => {
+    const { b, wrapper, router, theirs } = await refused('signin')
+    b.holdTerminalEnd = true
+    await wrapper.find('[data-test="claude-elsewhere"] button').trigger('click')
+    for (let i = 0; i < 10; i++) await settle()
+    // Control: a list that still holds it keeps the End in flight.
+    useStreamStore().runRefetchers()
+    for (let i = 0; i < 10; i++) await settle()
+    expect(router.currentRoute.value.name).toBe('workspace')
+    expect(wrapper.find('[data-test="claude-elsewhere"] button').attributes('disabled')).toBeDefined()
+
+    // It ended, and its terminal.ended fell in a gap: only the list says so.
+    b.terminal = null
+    useStreamStore().runRefetchers()
+    await until('the terminal page', () => router.currentRoute.value.name === 'terminal')
+    expect(b.terminal!.id).not.toBe(theirs.id)
+    expect(router.currentRoute.value.params.id).toBe(b.terminal!.id)
+  })
+
   it('an end from the other device takes the refusal down, and opens nothing here', async () => {
     const { b, wrapper, router } = await refused('signin')
     endMockTerminal(b, 'closed')
