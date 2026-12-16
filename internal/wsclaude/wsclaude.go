@@ -36,14 +36,20 @@
 //     only its own card.
 //
 //   - **Sign in** (SignInLauncher), the web terminal's signin kind for a
-//     workspace: `devcontainer exec` on the relay's PTY running `tmux
-//     new-session -A -s signin claude` — plain interactive `claude` in the
-//     workspace folder, on the workspace's own config, whose first run (the
-//     theme, the login, the folder's trust) a human reads and answers, then
-//     /exit. tmux holds it if the relay's process is lost; opening the
-//     terminal again attaches to it. An end Drydock caused (End, idle, sign
-//     out, the workspace stopping, shutdown) kills the tmux session too; an
-//     /exit has ended it already. Only a running workspace's.
+//     workspace: `devcontainer exec` on the relay's PTY running `tmux -u -T
+//     256,RGB,hyperlinks new-session -A -d -s signin claude ; set-option -t
+//     =signin: status off ; attach-session -t =signin` (SignInArgv) — plain
+//     interactive `claude` in the workspace folder, on the workspace's own
+//     config, whose first run (the theme, the login, the folder's trust) a
+//     human reads and answers, then /exit. tmux holds it if the relay's
+//     process is lost; opening the terminal again attaches to it. An end
+//     Drydock caused (End, idle, sign out, the workspace stopping, shutdown)
+//     kills the tmux session too; an /exit has ended it already. Only a
+//     running workspace's. Every web-terminal tmux client starts with
+//     TmuxClient's flags, without which tmux (measured, 3.4, under docker
+//     exec's TERM=xterm and no locale) draws Claude Code's symbols as `_`,
+//     its colours as eight, and drops its OSC 8 sign-in link; and turns its
+//     session's status line off before attaching.
 //
 //   - **The session** (Sessions; session.go): one conversation per
 //     workspace, the Feature's drydock-session wrapper in the tmux session
@@ -64,7 +70,7 @@
 //     unpaused workspace's session is read by one docker exec (tmux
 //     has-session and the wrapper's state and version files) and recorded
 //     when it changed, marked periodic. View session (ViewLauncher) is the
-//     terminal's session kind, `tmux attach-session -t =drydock`; its end
+//     terminal's session kind, a TmuxClient attached to =drydock (ViewArgv); its end
 //     detaches and never ends the conversation. *Restart to apply secret
 //     changes* is the view's secrets_changed (workspace.ClaudeView): derived
 //     as the view is read, and fleet-wide — any secret change marks every

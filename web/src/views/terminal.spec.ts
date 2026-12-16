@@ -3,6 +3,8 @@
 // the server's frames and sends a line, a key and End, and what it says when
 // the sign-in ends — against the mock backend's synthetic terminal.
 
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { nextTick } from 'vue'
 import {
@@ -334,5 +336,14 @@ describe('the page logic', () => {
     // Code's first run does not ask for.
     expect(KEY_ROW.map((k) => k.key).sort()).toEqual(
       ['backspace', 'backtab', 'ctrl-c', 'ctrl-d', 'down', 'enter', 'esc', 'left', 'pgdn', 'pgup', 'right', 'tab', 'up'])
+  })
+})
+
+describe('the screen asks for text presentation', () => {
+  it('sets font-variant-emoji: text on the screen, so a symbol is never a colour emoji that ignores its run', () => {
+    const vue = readFileSync(resolve(process.cwd(), 'src/views/TerminalView.vue'), 'utf8')
+    const screen = /\n\.screen \{([^}]*)\}/.exec(vue)
+    expect(screen, 'the .screen rule').not.toBeNull()
+    expect(screen![1]).toMatch(/font-variant-emoji:\s*text;/)
   })
 })

@@ -62,6 +62,11 @@ type cell struct {
 	w    uint8  // 1, 2, or 0 for that right half
 	a    attr
 	link uint16 // index into Screen.links; 0 is none
+	// wrap marks a line's last cell when autowrap carried the cursor past
+	// it: the next line continues this one (a soft wrap), which is how a
+	// bare URL longer than a row is found whole (bareLinks). Any write to
+	// the cell replaces it, clearing the mark.
+	wrap bool
 }
 
 func blank(a attr) cell { return cell{ch: " ", w: 1, a: attr{bg: a.bg}} }
@@ -435,6 +440,7 @@ func (s *Screen) print(r rune) {
 	}
 	if s.pendingWrap {
 		if s.autowrap {
+			s.lines[s.cy][s.cols-1].wrap = true
 			s.cx = 0
 			s.lineFeed()
 		}
@@ -445,6 +451,7 @@ func (s *Screen) print(r rune) {
 			return
 		}
 		s.lines[s.cy][s.cx] = blank(s.cur)
+		s.lines[s.cy][s.cx].wrap = true
 		s.cx = 0
 		s.lineFeed()
 	}
@@ -990,9 +997,31 @@ func (s *Screen) Snapshot(sbv int) Snapshot {
 	defer s.mu.Unlock()
 	snap := Snapshot{Cols: s.cols, Rows: s.rows, Alt: s.altActive, SBVersion: s.sbVersion, Version: s.version,
 		AppCursor: s.appCursor, Paste: s.bracketedPaste, styleIdx: map[Style]int{}}
-	if sbv != s.sbVersion {
-		for _, l := range s.scrollback {
-			snap.Scrollback = append(snap.Scrollback, s.runs(&snap, l, -1))
+	withSB := sbv != s.sbVersion
+	// Bare URLs are found over whole soft-wrapped lines: the scrollback when
+	// it is sent, or else only its rows that wrap into the screen's first.
+	// The alternate screen continues no scrollback row.
+	var sbLinks, lineLinks [][]string
+	if s.altActive {
+		if withSB {
+			sbLinks = bareLinks(s.scrollback)
+		}
+		lineLinks = bareLinks(s.lines)
+	} else {
+		n := len(s.scrollback)
+		from := 0
+		if !withSB {
+			from = n
+			for from > 0 && n-from < maxLinkRows && wrapped(s.scrollback[from-1]) {
+				from--
+			}
+		}
+		all := bareLinks(append(s.scrollback[from:n:n], s.lines...))
+		sbLinks, lineLinks = all[:n-from], all[n-from:]
+	}
+	if withSB {
+		for i, l := range s.scrollback {
+			snap.Scrollback = append(snap.Scrollback, s.runs(&snap, l, -1, sbLinks[i]))
 		}
 		if snap.Scrollback == nil {
 			snap.Scrollback = [][]Run{}
@@ -1003,12 +1032,14 @@ func (s *Screen) Snapshot(sbv int) Snapshot {
 		if s.cursorVisible && y == s.cy {
 			cx = s.cx
 		}
-		snap.Lines = append(snap.Lines, s.runs(&snap, l, cx))
+		snap.Lines = append(snap.Lines, s.runs(&snap, l, cx, lineLinks[y]))
 	}
 	return snap
 }
 
-func (s *Screen) runs(snap *Snapshot, l []cell, cursorX int) []Run {
+// runs renders one line; bare is its cells' bare-URL links (bareLinks), nil
+// for none.
+func (s *Screen) runs(snap *Snapshot, l []cell, cursorX int, bare []string) []Run {
 	// Trim trailing default blanks (but never past the cursor).
 	end := len(l)
 	for end > 0 && end-1 != cursorX && l[end-1].ch == " " && l[end-1].a == (attr{}) && l[end-1].link == 0 {
@@ -1029,6 +1060,9 @@ func (s *Screen) runs(snap *Snapshot, l []cell, cursorX int) []Run {
 			continue
 		}
 		st := s.style(c, x == cursorX)
+		if st.Href == "" && bare != nil {
+			st.Href = bare[x]
+		}
 		i, ok := snap.styleIdx[st]
 		if !ok {
 			i = len(snap.Styles)
@@ -1047,6 +1081,12 @@ func (s *Screen) runs(snap *Snapshot, l []cell, cursorX int) []Run {
 			ch = strings.Repeat(" ", int(c.w))
 		}
 		buf.WriteString(ch)
+		if textDefault(ch) {
+			// Asks for text presentation (present.go): a page font without
+			// the glyph must not fall back to a colour emoji, which ignores
+			// the run's colour.
+			buf.WriteRune(vs15)
+		}
 	}
 	flush()
 	if out == nil {

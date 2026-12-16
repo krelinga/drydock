@@ -44,7 +44,7 @@ func perWorkspaceFakes(t *testing.T, origin string) (subproc.Runner, string) {
 		"  *\" claude --version \"*) echo '2.1.400 (Claude Code)' ;;\n" +
 		"  *\" claude auth status --json \"*) cat <<'EOF'\n" + read("authstatus/valid.json") + "\nEOF\n;;\n" +
 		"  *\" tmux new-session -d -s drydock \"*) touch '" + dir + "/session' ;;\n" +
-		"  *\" tmux new-session \"*) exec sleep 60 ;;\n" +
+		"  *\" new-session -A \"*) exec sleep 60 ;;\n" +
 		"  esac ;;\n" +
 		"*) exit 64 ;;\nesac\n"
 	p := filepath.Join(dir, "devcontainer")
@@ -231,7 +231,7 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 	}
 	waitUntil("the sign-in's exec", func() bool {
 		return strings.Contains(callsNow(), "--id-label drydock.test.server.workspace="+id.ID) &&
-			strings.Contains(callsNow(), "-- tmux new-session -A -s signin claude")
+			strings.Contains(callsNow(), "-- tmux -u -T 256,RGB,hyperlinks new-session -A -d -s signin claude ; set-option -t =signin: status off ; attach-session -t =signin")
 	})
 	listed := func() string { return do("GET", "/api/terminals", "").body }
 	waitUntil("the terminal running", func() bool { return strings.Contains(listed(), `"state":"running"`) })
@@ -311,7 +311,9 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 	if got := do("POST", "/api/terminals", `{"kind":"session","workspace_id":"`+id.ID+`","cols":80,"rows":24}`); got.status != 202 {
 		t.Fatalf("View session: %+v", got)
 	}
-	waitUntil("the view's exec", func() bool { return strings.Contains(callsNow(), "-- tmux attach-session -t =drydock") })
+	waitUntil("the view's exec", func() bool {
+		return strings.Contains(callsNow(), "-- tmux -u -T 256,RGB,hyperlinks set-option -t =drydock: status off ; attach-session -t =drydock")
+	})
 	if session() != "running" {
 		t.Error("viewing the session changed it")
 	}

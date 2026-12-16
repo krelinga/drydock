@@ -15,10 +15,49 @@ import (
 // conversation's (drydock, stage 2's session routes).
 const SignInSession = "signin"
 
+// TmuxClient starts each tmux client the web terminal runs (Sign in, View
+// session) and declares what the relay's terminal (internal/terminal's
+// Screen) can draw, which tmux cannot learn by itself: the exec's TERM is
+// docker's xterm, whose terminfo has eight colours and no hyperlinks, and
+// the container may have no UTF-8 locale. Without these, measured on tmux
+// 3.4 (TestTmuxClientDraws), tmux redraws Claude Code's truecolour and
+// 256-colour text in the nearest of eight colours, drops its OSC 8 links
+// (the sign-in URL among them), and with no UTF-8 locale draws box drawing
+// and symbols as `_` and DEC line-drawing letters (`qqqq`).
+//
+//   - -u: the client is UTF-8, whatever the locale.
+//   - -T 256,RGB,hyperlinks: the client's terminal features, as
+//     terminal-features would give them, for this client alone. tmux 3.3a
+//     (Debian bookworm) ignores hyperlinks, a feature it does not have, and
+//     drops OSC 8 still; Screen links the bare URL then (terminal's
+//     bareLinks).
+//
+// Each client also turns its session's status line off before it attaches
+// (attachArgs), since the line would take a row of the page and show the
+// container's hostname.
+var TmuxClient = []string{"tmux", "-u", "-T", "256,RGB,hyperlinks"}
+
+// attachArgs is a TmuxClient's commands after first (which leaves the
+// session existing): the session's status line off, for that session alone
+// — not -g, so a tmux session of the user's own in the container keeps its
+// — then attach. Commands are chained by a ";" argument (argv, no shell).
+// Off before the attach, not after: set after `new-session -A` attaches, it
+// was measured to leave the line drawn now and then (TestTmuxClientDraws).
+func attachArgs(session string, first ...string) []string {
+	argv := append(append([]string(nil), TmuxClient...), first...)
+	if len(first) > 0 {
+		argv = append(argv, ";")
+	}
+	// set-option's -t is a pane target, so the session's exact form needs
+	// its colon (=name: — bare =name is "no such session").
+	return append(argv, "set-option", "-t", "="+session+":", "status", "off", ";", "attach-session", "-t", "="+session)
+}
+
 // SignInArgv is what *Sign in* runs in the workspace's container: plain
 // interactive `claude` in the workspace folder (the exec's working
-// directory), in tmux, attaching to one already running.
-var SignInArgv = []string{"tmux", "new-session", "-A", "-s", SignInSession, "claude"}
+// directory), in tmux, attaching to one already running: `new-session -A -d`
+// creates the session, or does nothing to one that exists.
+var SignInArgv = attachArgs(SignInSession, "new-session", "-A", "-d", "-s", SignInSession, "claude")
 
 // signInKillArgv ends the sign-in's tmux session.
 var signInKillArgv = []string{"tmux", "kill-session", "-t", SignInSession}
