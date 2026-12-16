@@ -233,6 +233,98 @@ describe("how a workspace's sign-in ends", () => {
   })
 })
 
+// The per-workspace mode's Sign in and View session, refused because another
+// device holds that terminal: the refusal offers End-and-open right there,
+// which ends the other device's terminal and opens it here only once its
+// terminal.ended has settled the End — never on the DELETE's 202.
+describe("a workspace's terminal open on another device", () => {
+  function claude(signin: string, session: string | null) {
+    return {
+      signin, signin_checked_at: new Date().toISOString(), session,
+      session_started_at: session === null ? null : new Date().toISOString(),
+      session_detail: null, version: null, version_fallback: false, secrets_changed: false,
+    }
+  }
+
+  async function refused(kind: 'signin' | 'session') {
+    const b = freshBackend({ signedIn: true })
+    const theirs = openMockTerminal(b, false, WS_RUNNING, kind)
+    const { wrapper, router } = await mountApp(`/ws/${WS_RUNNING}`)
+    FakeEventSource.latest().open().pipe(b)
+    emit(b, 'workspace.claude', {
+      workspace_id: WS_RUNNING, message: 'Claude Code.',
+      data: { claude: kind === 'signin' ? claude('signed_out', null) : claude('signed_in', 'running') },
+    })
+    const press = kind === 'signin' ? '[data-test="claude-signin"]' : '[data-test="claude-view"]'
+    await until('the press', () => wrapper.find(press).exists())
+    await wrapper.find(press).trigger('click')
+    await until('the refusal', () => wrapper.find('[data-test="claude-elsewhere"]').exists())
+    return { b, wrapper, router, theirs }
+  }
+
+  it('Sign in: says ending stops that sign-in, never points at Settings, and End-and-open opens it here once ended', async () => {
+    const { b, wrapper, router, theirs } = await refused('signin')
+    const box = wrapper.find('[data-test="claude-elsewhere"]')
+    expect(box.text()).toContain('Ending it stops that sign-in, and whatever was done in it so far is lost.')
+    expect(wrapper.find('[data-test="claude-section"]').text()).not.toContain('Settings')
+    const button = box.find('button')
+    expect(button.text()).toBe('End it and sign in here')
+    expect(button.attributes('disabled')).toBeUndefined()
+
+    // The DELETE is answered 202 and its terminal.ended held: nothing opens.
+    b.holdTerminalEnd = true
+    await button.trigger('click')
+    for (let i = 0; i < 10; i++) await settle()
+    expect(b.terminal?.id).toBe(theirs.id)
+    expect(router.currentRoute.value.name).toBe('workspace')
+    expect(wrapper.find('[data-test="claude-elsewhere"] button').attributes('disabled')).toBeDefined()
+
+    endMockTerminal(b, 'closed')
+    await until('the terminal page', () => router.currentRoute.value.name === 'terminal')
+    expect(b.terminal).not.toBeNull()
+    expect(b.terminal!.id).not.toBe(theirs.id)
+    expect(b.terminal!.mine).toBe(true)
+    expect(b.terminal!.kind).toBe('signin')
+    expect(b.terminal!.workspace_id).toBe(WS_RUNNING)
+    expect(router.currentRoute.value.params.id).toBe(b.terminal!.id)
+  })
+
+  it('View session: says the session keeps running, and End-and-open views it here', async () => {
+    const { b, wrapper, router, theirs } = await refused('session')
+    const box = wrapper.find('[data-test="claude-elsewhere"]')
+    expect(box.text()).toContain('the session keeps running')
+    expect(wrapper.find('[data-test="claude-section"]').text()).not.toContain('Settings')
+    expect(box.find('button').text()).toBe('End it and view here')
+    await box.find('button').trigger('click')
+    await until('the terminal page', () => router.currentRoute.value.name === 'terminal')
+    expect(b.terminal!.id).not.toBe(theirs.id)
+    expect(b.terminal!.kind).toBe('session')
+    expect(router.currentRoute.value.params.id).toBe(b.terminal!.id)
+  })
+
+  it('an end from the other device takes the refusal down, and opens nothing here', async () => {
+    const { b, wrapper, router } = await refused('signin')
+    endMockTerminal(b, 'closed')
+    await until('the refusal gone', () => !wrapper.find('[data-test="claude-elsewhere"]').exists())
+    for (let i = 0; i < 10; i++) await settle()
+    expect(router.currentRoute.value.name).toBe('workspace')
+    expect(b.terminal).toBeNull()
+    // Control: Sign in is still there to press.
+    expect(wrapper.find('[data-test="claude-signin"]').exists()).toBe(true)
+  })
+
+  for (const [kind, says] of [['signin', 'Ending it stops the sign-in in progress there, and whatever was done in it so far is lost.'], ['session', 'Ending it closes only that view: the session keeps running.']] as const) {
+    it(`the terminal page of another device's ${kind} says what ending it does`, async () => {
+      const b = freshBackend({ signedIn: true })
+      const t = openMockTerminal(b, false, WS_RUNNING, kind)
+      const { wrapper } = await mountApp(`/terminal/${t.id}`)
+      FakeEventSource.latest().open().pipe(b)
+      await until('the refusal', () => wrapper.find('[data-test="terminal-gone"]').text().includes('another device'))
+      expect(wrapper.find('[data-test="terminal-gone"]').text()).toContain(says)
+    })
+  }
+})
+
 describe('the stream drops', () => {
   it('a stream that ends with no last frame is opened again, saying so meanwhile', async () => {
     const b = freshBackend({ signedIn: true })

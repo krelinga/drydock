@@ -1464,6 +1464,13 @@ where it stands:
   an organization* (*Remote Control needs your Claude subscription: sign in again and choose it.*),
   the login is not one Remote Control can use: **Sign in** again. If it says *Could not tell
   whether Claude Code is signed in*, press **Check now**.
+- [ ] **Only one device holds a workspace's terminal.** Leave a **Sign in** open on one device and
+  press **Sign in** on the same workspace from another: the card says *Sign in is open on another
+  device, and only that device can see it. Ending it stops that sign-in, and whatever was done in
+  it so far is lost.*, with **End it and sign in here**, which ends the first device's terminal
+  (its page says *The sign-in terminal was closed.*) and opens one on this device. **View
+  session** does the same with **End it and view here**: ending a view only detaches it, and the
+  session keeps running.
 - [ ] **New session** (it says *No session* until then). The card goes *Session running*, with
   the Claude Code version it started, marked *(the Feature’s fallback)* until Claude Code has
   updated itself on the workspace's volume. The session appears in the Claude app's Remote Control

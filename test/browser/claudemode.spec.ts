@@ -9,14 +9,16 @@
 // after the session started marks *Restart to apply secret changes* from the
 // stream alone (the reducer's derivation, no reload), and *New session*
 // settles on its job's end with the card saying why the start failed — the
-// stand-in has no devcontainer to exec into. At 360 px nothing scrolls
+// stand-in devcontainer refuses all but Sign in. At 360 px nothing scrolls
 // sideways. Switched back to shared afterwards, for the specs after it.
 
 import { DatabaseSync } from 'node:sqlite'
+import path from 'node:path'
 import { UI, type Stack } from './harness'
-import { expect, putSecret, test } from './fixtures'
+import { expect, putSecret, signIn, test } from './fixtures'
 
-const WS = '01JCLAUDE00000000000000000'
+// A valid ULID (Crockford's alphabet, no I, L, O or U): the terminal routes refuse any other.
+const WS = '01JC1A0DE00000000000000000'
 
 function db<T>(stack: Stack, f: (d: DatabaseSync) => T): T {
   const d = new DatabaseSync(stack.db)
@@ -118,6 +120,56 @@ test('a parked session says where to look', async ({ signedIn: page, stack }) =>
   seed(stack, { claude_signin: 'signed_in', claude_session: 'parked', claude_session_started_at: hourAgo(), claude_session_detail: null })
   await page.goto(`${UI}/ws/${WS}`)
   await expect(page.locator('[data-test="claude-section"]').locator('[data-test="claude-line"]')).toHaveText('Session parked. View session shows why.')
+})
+
+// The owner's case: a sign-in open on the desktop, Sign in pressed on the
+// phone. Two auth sessions (two browser contexts, each signed in); the phone
+// is refused, offered End-and-open right there (never a pointer at Settings,
+// whose Claude section this mode replaces), and once the desktop's terminal
+// has ended it opens its own. The stand-in devcontainer (harness.ts) holds
+// the sign-in's terminal open, and logs the `tmux kill-session` an End runs:
+// what the button's copy says ending does.
+test('a sign-in open on another device is ended and opened here from the refusal', async ({ signedIn: desktop, stack, browser }) => {
+  const folder = path.join(stack.root, 'ws', WS, 'alpha')
+  seed(stack, { claude_signin: 'signed_out', claude_signin_at: hourAgo(), claude_session: 'none', host_path: folder })
+  const phoneContext = await browser.newContext({ viewport: { width: 360, height: 780 } })
+  try {
+    await desktop.goto(`${UI}/ws/${WS}`)
+    await desktop.locator('[data-test="claude-section"] [data-test="claude-signin"]').click()
+    await expect(desktop).toHaveURL(/\/terminal\/[0-9a-f]{24}$/, { timeout: 30_000 })
+    const theirs = desktop.url().split('/').pop()!
+    await expect(desktop.locator('[data-test="terminal-screen"]')).toContainText('Stand-in sign-in, waiting.', { timeout: 30_000 })
+
+    const phone = await phoneContext.newPage()
+    await phone.goto(`${UI}/signin`)
+    expect(await signIn(phone, stack.password)).toBe(204)
+    await phone.goto(`${UI}/ws/${WS}`)
+    const s = phone.locator('[data-test="claude-section"]')
+    await s.locator('[data-test="claude-signin"]').click()
+    const box = s.locator('[data-test="claude-elsewhere"]')
+    await expect(box).toContainText('Sign in is open on another device')
+    await expect(box).toContainText('Ending it stops that sign-in, and whatever was done in it so far is lost.')
+    await expect(s).not.toContainText('Settings')
+    const overflow = await phone.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+    expect(overflow, 'horizontal scroll at 360 px').toBeLessThanOrEqual(0)
+    expect(stack.devcontainerLog().filter((l) => l.endsWith('-- tmux kill-session -t signin'))).toHaveLength(0)
+
+    await box.getByRole('button', { name: 'End it and sign in here' }).click()
+    await expect(phone).toHaveURL(/\/terminal\/[0-9a-f]{24}$/, { timeout: 30_000 })
+    expect(phone.url().split('/').pop()).not.toBe(theirs)
+    await expect(phone.locator('[data-test="terminal-screen"]')).toContainText('Stand-in sign-in, waiting.', { timeout: 30_000 })
+    // The desktop's terminal ended as closed, and its sign-in's tmux session
+    // was killed: ending a sign-in stops it, as the copy says.
+    await expect(desktop.locator('[data-test="terminal-ended"]')).toContainText('The sign-in terminal was closed.')
+    expect(stack.devcontainerLog().filter((l) => l.endsWith('-- tmux kill-session -t signin'))).toHaveLength(1)
+
+    // The phone's own: ended from its page, so the specs after this have none open.
+    await phone.getByRole('button', { name: 'End', exact: true }).click()
+    await expect(phone.locator('[data-test="terminal-ended"]')).toBeVisible()
+  } finally {
+    await phoneContext.close()
+    seed(stack, { host_path: '/x/alpha' })
+  }
 })
 
 // The reviewer's case, for real: a switch `drydock claude-mode` refuses (a
