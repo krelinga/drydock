@@ -9,6 +9,7 @@
 // so it is held to rule 1 like any other (§8).
 
 import pkg from '../package.json'
+import { compareReleases } from '../../web/src/core/lib/release'
 import { vsixURL, type Meta } from './handshake'
 import type { Log, Prompter, Window } from './ports'
 import { ELSEWHERE, mayMutate } from './windowRule'
@@ -31,16 +32,6 @@ export interface UpdateDeps {
 
 export const installLabel = (version: string) => `Install the extension for Drydock ${version}`
 export const RELOAD = 'Reload Window'
-
-const parts = (v: string) => v.slice(1).split('.').map(Number)
-
-/** -1, 0 or 1 as release `a` is older than, the same as, or newer than `b`. */
-export function compareReleases(a: string, b: string): number {
-  const x = parts(a)
-  const y = parts(b)
-  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i]! < y[i]! ? -1 : 1
-  return 0
-}
 
 /**
  * The quiet notice for a server whose release is not this extension's, or

@@ -15,6 +15,14 @@
 //     business and gets a JSON 404 (the server routes it to the gate before
 //     it can reach this handler; this package refuses it again regardless).
 //
+// index.html carries one more thing the bundle cannot know: the release this
+// binary was built from, written into its version slot (VersionSlot) when the
+// handler is built. The page compares it with GET /api/meta's version on every
+// stream open and, when the server's release has moved, offers a reload
+// (frontend §4.3a). It is in the HTML, rather than asked for, so it is the
+// version of the binary that served this page's code, however late the page
+// first asks.
+//
 // Security headers (frontend §8) are applied by SecurityHeaders, around the
 // whole API socket rather than here, so the API's JSON carries them too.
 package web
@@ -26,6 +34,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"html"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -88,6 +97,11 @@ func SecurityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+// VersionSlot is the tag web/index.html carries for the release, empty. New
+// fills it; a bundle without exactly one is refused, since a page that cannot
+// say which release it is would never be told to reload.
+const VersionSlot = `<meta name="drydock-version" content="">`
+
 type file struct {
 	data  []byte
 	ctype string
@@ -103,8 +117,10 @@ type Handler struct {
 	index file
 }
 
-// New loads fsys, which must hold index.html at its root.
-func New(fsys fs.FS) (*Handler, error) {
+// New loads fsys, which must hold index.html at its root with its VersionSlot,
+// and writes version (the release this binary was built from, "dev" locally)
+// into that slot.
+func New(fsys fs.FS, version string) (*Handler, error) {
 	h := &Handler{files: map[string]file{}}
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -134,6 +150,11 @@ func New(fsys fs.FS) (*Handler, error) {
 	if !ok {
 		return nil, errors.New("web: the bundle has no index.html; rebuild web/ with `npm run build`")
 	}
+	if n := bytes.Count(idx.data, []byte(VersionSlot)); n != 1 {
+		return nil, fmt.Errorf("web: the bundle's index.html has %d version slots, not one (%s); rebuild web/ with `npm run build`", n, VersionSlot)
+	}
+	idx.data = bytes.Replace(idx.data, []byte(VersionSlot),
+		[]byte(`<meta name="drydock-version" content="`+html.EscapeString(version)+`">`), 1)
 	idx.cache = CacheIndex
 	idx.etag = "" // no-store: there is nothing to revalidate against
 	h.index = idx

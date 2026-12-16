@@ -53,6 +53,13 @@ session killed, as the copy says) and opens one on the second. Each switch goes 
 this file and not every spec after it; the last spec makes `drydock claude-mode` refuse for real (a
 workspace row exists) and reads the card from the Drydock that came back.
 
+The update notice (`update.spec.ts`, frontend §4.3a): a page loaded from a binary stamped
+`v0.0.1` (`Stack.buildRelease`, `-X main.version=` as `deploy/package.sh` stamps one) asks
+`GET /api/meta` again when Drydock restarts onto the same release and says nothing; restarted
+onto `v0.0.2`, it shows *Drydock was updated — reload* at 360 px without reloading itself, and
+**Reload** loads a new document from the new binary, which says nothing. The tier's own binary is
+put back after.
+
 A spec that only needs a document on a preview origin loads `PREVIEW_PAGE` (`/.drydock/denied`),
 since a preview root starts the handshake.
 

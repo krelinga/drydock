@@ -106,11 +106,16 @@ describe('a drop the browser retries (readyState CONNECTING)', () => {
 describe('a stream that fails for good (readyState CLOSED)', () => {
   it('probes the session; a 401 signs out and nothing reconnects', async () => {
     freshBackend({ signedIn: false })
+    // Earlier specs' opens each asked GET /api/meta; let those answers land
+    // before counting this one's 401s.
+    await settle()
     const stream = useStreamStore()
     const on401 = vi.fn(() => stream.disconnect())
     onUnauthorized(on401)
     stream.connect()
-    FakeEventSource.latest().open().refuse()
+    // Refused before it opened, as the server refuses a signed-out stream: an
+    // open would also ask GET /api/meta (stores/release.ts), a second 401.
+    FakeEventSource.latest().refuse()
     expect(stream.phase).toBe('probing')
     await settle()
     expect(on401).toHaveBeenCalledTimes(1)

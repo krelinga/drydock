@@ -11,6 +11,7 @@
 // none.
 
 import pkg from '../package.json'
+import { isRelease } from '../../web/src/core/lib/release'
 
 export interface Meta {
   version: string
@@ -44,11 +45,13 @@ export function skew(api: number, range: readonly [number, number] = API_RANGE):
   return { kind: 'ok' }
 }
 
-const RELEASE = /^v\d+\.\d+\.\d+$/
-
-/** The release's `.vsix` for a server's `version`, or null when the version is not a release's. */
+/**
+ * The release's `.vsix` for a server's `version`, or null when the version is
+ * not a release's (web/src/core/lib/release.ts, the rule the web UI's update
+ * notice shares).
+ */
 export function vsixURL(version: unknown): string | null {
-  if (typeof version !== 'string' || !RELEASE.test(version)) return null
+  if (!isRelease(version)) return null
   return `https://github.com/krelinga/drydock/releases/download/${version}/drydock-vscode.vsix`
 }
 
