@@ -256,7 +256,8 @@ async function send(kind: 'line' | 'text'): Promise<void> {
 }
 
 // The one-press /exit. Only a Sign in terminal offers it: on the per-workspace
-// View session terminal (kind 'session') /exit would end the workspace's own
+// View session terminal (kind 'session', or any kind but 'signin': it fails
+// closed) /exit would end the workspace's own
 // Claude Code session, and that page already has End session. The mark is only
 // "a request is in flight".
 const exiting = ref(false)
@@ -388,7 +389,7 @@ function isCursor(i: number): boolean {
             :data-test="'key-' + k.key" @click="key(k.key)"
           >{{ k.label }}</button>
           <button
-            v-if="!isSession" type="button" class="btn key" data-test="key-exit" aria-label="Send /exit and Enter"
+            v-if="view?.kind === 'signin'" type="button" class="btn key" data-test="key-exit" aria-label="Send /exit and Enter"
             :disabled="exiting" @click="sendExit"
           >/exit</button>
         </div>

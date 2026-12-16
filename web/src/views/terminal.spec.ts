@@ -419,9 +419,9 @@ describe('another terminal', () => {
 })
 
 describe('the one-press /exit', () => {
-  async function open(kind: 'signin' | 'session', workspace?: string) {
+  async function open(kind: 'signin' | 'session' | 'shell', workspace?: string) {
     const b = freshBackend({ signedIn: true })
-    const t = openMockTerminal(b, true, workspace, kind)
+    const t = openMockTerminal(b, true, workspace, kind as 'signin')
     const { wrapper } = await mountApp(`/terminal/${t.id}`)
     FakeEventSource.latest().open().pipe(b)
     await until('the first frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
@@ -445,6 +445,12 @@ describe('the one-press /exit', () => {
   it("View session never has it: /exit there would end the workspace's own session", async () => {
     const { wrapper } = await open('session', WS_RUNNING)
     // The control: the other keys are there, so the page rendered its row.
+    expect(wrapper.find('[data-test="key-enter"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="key-exit"]').exists()).toBe(false)
+  })
+
+  it('a kind it does not know (a future shell) never has it: only Sign in does', async () => {
+    const { wrapper } = await open('shell', WS_RUNNING)
     expect(wrapper.find('[data-test="key-enter"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="key-exit"]').exists()).toBe(false)
   })
