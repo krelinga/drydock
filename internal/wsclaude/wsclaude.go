@@ -46,7 +46,7 @@
 //     Drydock caused (End, idle, sign out, the workspace stopping, shutdown)
 //     kills the tmux session too; an /exit has ended it already. Only a
 //     running workspace's. Every web-terminal tmux client starts with
-//     TmuxClient's flags, without which tmux (measured, 3.4, under docker
+//     TmuxClient's flags (fewer on a tmux before 3.2, which has no -T), without which tmux (measured, 3.4, under docker
 //     exec's TERM=xterm and no locale) draws Claude Code's symbols as `_`,
 //     its colours as eight, and drops its OSC 8 sign-in link; and turns its
 //     session's status line off before attaching.

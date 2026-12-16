@@ -1,6 +1,7 @@
 package wsclaude
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -108,8 +109,30 @@ func lookAt(s *terminal.Screen) look {
 	return l
 }
 
-func (l look) whole() bool {
-	if l.link != standInLink || l.orange != "#d77757" || l.c256 != "#d78787" || !l.box || l.status || len(l.bare) < 2 {
+// expect is what a look must show beyond what every terminal here draws (the
+// box line, C256's colour, the bare URL as one link, no status line): LINK's
+// href and ORANGE's colour, which depend on the tmux.
+type expect struct{ link, orange string }
+
+// direct is what the stand-in run with no tmux shows.
+var direct = expect{link: standInLink, orange: "#d77757"}
+
+// through is what a TmuxClient shows on tmux major.minor, as measured: the
+// OSC 8 link from 3.4 (hyperlinks), truecolour from 3.2 (-T RGB); before 3.2
+// the client is -2 -u and ORANGE is the nearest of 256.
+func through(major, minor int) expect {
+	e := direct
+	if major < 3 || major == 3 && minor < 4 {
+		e.link = ""
+	}
+	if major < 3 || major == 3 && minor < 2 {
+		e.orange = "#d7875f"
+	}
+	return e
+}
+
+func (l look) is(e expect) bool {
+	if l.link != e.link || l.orange != e.orange || l.c256 != "#d78787" || !l.box || l.status || len(l.bare) < 2 {
 		return false
 	}
 	for _, h := range l.bare {
@@ -137,6 +160,9 @@ func TestTmuxClientDraws(t *testing.T) {
 		}
 		t.Skip("tmux is not installed")
 	}
+	major, minor := tmuxVersion(t, tmux)
+	want := through(major, minor)
+	t.Logf("tmux %d.%d: want %+v", major, minor, want)
 	root := t.TempDir()
 	prog := standIn(t, root)
 	// Each part runs tmux on a server of its own (TMUX_TMPDIR), never the
@@ -162,8 +188,8 @@ func TestTmuxClientDraws(t *testing.T) {
 	const cols, rows = 60, 12
 
 	env, _ := server("control")
-	control := drawn(t, []string{prog}, env, cols, rows, look.whole)
-	if !control.whole() {
+	control := drawn(t, []string{prog}, env, cols, rows, func(l look) bool { return l.is(direct) })
+	if !control.is(direct) {
 		t.Fatalf("the stand-in with no tmux: %+v", control)
 	}
 
@@ -182,7 +208,7 @@ func TestTmuxClientDraws(t *testing.T) {
 	// relay's process lost, Sign in opened again), and tmux redraws it.
 	env, _ = server("signin")
 	for _, pass := range []string{"new", "again"} {
-		if got := drawn(t, signIn, env, cols, rows, look.whole); !got.whole() {
+		if got := drawn(t, signIn, env, cols, rows, func(l look) bool { return l.is(want) }); !got.is(want) {
 			t.Errorf("Sign in through tmux (%s): %+v; want %+v", pass, got, control)
 		}
 	}
@@ -191,18 +217,76 @@ func TestTmuxClientDraws(t *testing.T) {
 	// detached: tmux redraws it for the client.
 	env, tm := server("view")
 	tm("new-session", "-d", "-x", "60", "-y", "11", "-s", container.TmuxSession, "--", prog)
-	if got := drawn(t, ViewArgv, env, cols, rows, look.whole); !got.whole() {
+	if got := drawn(t, ViewArgv, env, cols, rows, func(l look) bool { return l.is(want) }); !got.is(want) {
 		t.Errorf("View session through tmux: %+v; want %+v", got, control)
 	}
 
 	// What the flags are for, on the version this was measured on: the same
 	// client without them loses the link and both colours.
-	if out, _ := exec.Command(tmux, "-V").Output(); strings.TrimSpace(string(out)) == "tmux 3.4" {
+	if major == 3 && minor == 4 {
 		env, _ := server("unflagged")
 		bare := []string{tmux, "new-session", "-A", "-s", SignInSession, prog}
 		got := drawn(t, bare, env, cols, rows, func(l look) bool { return strings.Contains(l.text, "Paste") })
 		if got.link != "" || got.orange == control.orange || got.box || !got.status {
 			t.Errorf("tmux 3.4 with no flags drew %+v; the measurement this fix rests on no longer holds", got)
+		}
+	}
+}
+
+// tmuxVersion is `tmux -V`'s major and minor: "tmux 3.1c" is 3, 1; a
+// "next-3.6" build is 3, 6.
+func tmuxVersion(t *testing.T, tmux string) (major, minor int) {
+	t.Helper()
+	out, err := exec.Command(tmux, "-V").Output()
+	if err != nil {
+		t.Fatalf("tmux -V: %v", err)
+	}
+	v := strings.TrimSpace(string(out))
+	v = v[strings.IndexAny(v, "0123456789"):]
+	if _, err := fmt.Sscanf(v, "%d.%d", &major, &minor); err != nil {
+		t.Fatalf("tmux -V said %q", out)
+	}
+	return major, minor
+}
+
+// TestTmuxClientChoosesByTmux runs TmuxClient's script against a fake tmux,
+// once as one that takes -T (3.2 and later) and once as one that refuses it
+// as tmux 3.1c does (`unknown option -- T`, exit 1, nothing run): the first
+// is started with -u -T 256,RGB,hyperlinks, the second with -2 -u and never
+// -T, and each gets Drydock's arguments word for word (";" and a space
+// included). Real tmux 3.0a, 3.1c and 3.3a were measured by hand in
+// containers with TestTmuxClientDraws; this pins the choice in every run.
+func TestTmuxClientChoosesByTmux(t *testing.T) {
+	dir := t.TempDir()
+	fake := "#!/bin/sh\n" +
+		"for a in \"$@\"; do [ \"$a\" = -T ] && [ \"$TAKES_T\" != 1 ] && { echo 'tmux: unknown option -- T' >&2; exit 1; }; done\n" +
+		"for a in \"$@\"; do [ \"$a\" = -V ] && { echo \"tmux $VERSION\"; exit 0; }; done\n" +
+		"printf '%s\\n' \"$@\" > \"$LOG\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"new-session", "-A", "-d", "-s", "signin", "a b", ";", "attach-session", "-t", "=signin"}
+	for _, c := range []struct {
+		version, takesT string
+		want            []string
+	}{
+		{"3.4", "1", []string{"-u", "-T", "256,RGB,hyperlinks"}},
+		{"3.1c", "0", []string{"-2", "-u"}},
+	} {
+		log := filepath.Join(dir, "log-"+c.version)
+		argv := append(append([]string(nil), TmuxClient...), args...)
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "LOG=" + log, "VERSION=" + c.version, "TAKES_T=" + c.takesT}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("tmux %s: %v: %s", c.version, err, out)
+		}
+		b, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatalf("tmux %s: the client never ran: %v", c.version, err)
+		}
+		got := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+		if want := append(append([]string(nil), c.want...), args...); strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("tmux %s ran with %q, want %q", c.version, got, want)
 		}
 	}
 }

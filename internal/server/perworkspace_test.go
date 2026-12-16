@@ -231,7 +231,7 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 	}
 	waitUntil("the sign-in's exec", func() bool {
 		return strings.Contains(callsNow(), "--id-label drydock.test.server.workspace="+id.ID) &&
-			strings.Contains(callsNow(), "-- tmux -u -T 256,RGB,hyperlinks new-session -A -d -s signin claude ; set-option -t =signin: status off ; attach-session -t =signin")
+			strings.Contains(callsNow(), " tmux new-session -A -d -s signin claude ; set-option -t =signin: status off ; attach-session -t =signin")
 	})
 	listed := func() string { return do("GET", "/api/terminals", "").body }
 	waitUntil("the terminal running", func() bool { return strings.Contains(listed(), `"state":"running"`) })
@@ -312,7 +312,7 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 		t.Fatalf("View session: %+v", got)
 	}
 	waitUntil("the view's exec", func() bool {
-		return strings.Contains(callsNow(), "-- tmux -u -T 256,RGB,hyperlinks set-option -t =drydock: status off ; attach-session -t =drydock")
+		return strings.Contains(callsNow(), " tmux set-option -t =drydock: status off ; attach-session -t =drydock")
 	})
 	if session() != "running" {
 		t.Error("viewing the session changed it")

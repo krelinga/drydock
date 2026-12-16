@@ -32,10 +32,22 @@ const SignInSession = "signin"
 //     drops OSC 8 still; Screen links the bare URL then (terminal's
 //     bareLinks).
 //
+// -T is tmux 3.2's: an older tmux (Debian bullseye's 3.1c, Ubuntu 20.04's
+// 3.0a) refuses it, `unknown option -- T`, before running anything. So the
+// client is started by tmuxClientScript, which asks the container's own tmux
+// whether it takes -T and, if not, starts it with -2 -u (256 colours, UTF-8;
+// truecolour becomes the nearest of 256, and links are bare-URL ones). The
+// question is a feature test, not a version parse, and costs no exec of its
+// own; it works with every Feature already in a container.
+//
 // Each client also turns its session's status line off before it attaches
 // (attachArgs), since the line would take a row of the page and show the
 // container's hostname.
-var TmuxClient = []string{"tmux", "-u", "-T", "256,RGB,hyperlinks"}
+var TmuxClient = []string{"sh", "-c", tmuxClientScript, "tmux"}
+
+// tmuxClientScript is a constant: its only parameters are tmux's arguments,
+// passed as positional ones ("$@"), each one word as Drydock spelled it.
+const tmuxClientScript = `if tmux -T 256 -V >/dev/null 2>&1; then exec tmux -u -T 256,RGB,hyperlinks "$@"; fi; exec tmux -2 -u "$@"`
 
 // attachArgs is a TmuxClient's commands after first (which leaves the
 // session existing): the session's status line off, for that session alone

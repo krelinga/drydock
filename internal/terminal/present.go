@@ -66,8 +66,13 @@ func bareLinks(rows [][]cell) [][]string {
 		}
 		if text := b.String(); strings.Contains(text, "://") {
 			for _, m := range bareURL.FindAllStringIndex(text, -1) {
-				u := trimURL(text[m[0]:m[1]])
-				if len(u) > maxLinkLen || len(u) <= strings.Index(u, "://")+3 {
+				// Too long is skipped before any work on it: a program
+				// chooses what it prints, so the cost must not be its.
+				if m[1]-m[0] > maxLinkLen {
+					continue
+				}
+				u, _ := trimURL(text[m[0]:m[1]])
+				if len(u) <= strings.Index(u, "://")+3 {
 					continue
 				}
 				for k := m[0]; k < m[0]+len(u); k++ {
@@ -85,20 +90,39 @@ func bareLinks(rows [][]cell) [][]string {
 }
 
 // trimURL drops what prose puts after a URL: closing punctuation, and a
-// closing bracket the URL did not open.
-func trimURL(u string) string {
+// closing bracket the URL did not open. Brackets are counted once and kept
+// as it trims, so it is linear in len(u); work is the bytes it examined, for
+// the test that holds it to that.
+func trimURL(u string) (_ string, work int) {
+	var open, shut [2]int // ( ) and [ ]
+	for i := 0; i < len(u); i++ {
+		work++
+		switch u[i] {
+		case '(':
+			open[0]++
+		case ')':
+			shut[0]++
+		case '[':
+			open[1]++
+		case ']':
+			shut[1]++
+		}
+	}
 	for len(u) > 0 {
+		work++
 		last := u[len(u)-1]
 		switch {
 		case strings.IndexByte(".,:;!?'", last) >= 0:
-		case last == ')' && strings.Count(u, "(") < strings.Count(u, ")"):
-		case last == ']' && strings.Count(u, "[") < strings.Count(u, "]"):
+		case last == ')' && open[0] < shut[0]:
+			shut[0]--
+		case last == ']' && open[1] < shut[1]:
+			shut[1]--
 		default:
-			return u
+			return u, work
 		}
 		u = u[:len(u)-1]
 	}
-	return u
+	return u, work
 }
 
 // vs15 is VARIATION SELECTOR-15, which asks for a character's text

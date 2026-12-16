@@ -114,3 +114,48 @@ func TestScreenTextPresentation(t *testing.T) {
 		t.Errorf("the screen's own text changed: %+q", got)
 	}
 }
+
+// TestTrimURL: prose after a URL is dropped, brackets the URL opened are
+// kept; and the work is linear in the URL's length, on input a program can
+// choose to make the old per-byte recount quadratic (thousands of ")").
+func TestTrimURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://a.example/b).":                    "https://a.example/b",
+		"https://en.wikipedia.org/wiki/Foo_(bar)":  "https://en.wikipedia.org/wiki/Foo_(bar)",
+		"https://en.wikipedia.org/wiki/Foo_(bar))": "https://en.wikipedia.org/wiki/Foo_(bar)",
+		"https://a.example/[x]],":                  "https://a.example/[x]",
+		"https://a.example/x?y=1":                  "https://a.example/x?y=1",
+	} {
+		if got, _ := trimURL(in); got != want {
+			t.Errorf("trimURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for _, n := range []int{1 << 10, 1 << 15} {
+		in := "http://a/" + strings.Repeat(")", n)
+		got, work := trimURL(in)
+		if got != "http://a/" {
+			t.Errorf("%d brackets: trimmed to %q", n, got)
+		}
+		if work > 2*len(in)+1 {
+			t.Errorf("%d brackets: %d bytes examined for %d: not linear", n, work, len(in))
+		}
+	}
+}
+
+// TestScreenBareURLTooLong: a URL longer than maxLinkLen stays text, and the
+// one beside it, of ordinary length, is still a link (the control).
+func TestScreenBareURLTooLong(t *testing.T) {
+	s := NewScreen(250, 60, nil)
+	long := "https://a.example/" + strings.Repeat("x", maxLinkLen)
+	feed(s, "https://ok.example/y\r\n"+long+"\r\n")
+	snap := s.Snapshot(-1)
+	got := hrefsOf(snap, snap.Lines)
+	if got["https://ok.example/y"] != "https://ok.example/y" {
+		t.Errorf("the ordinary URL: %q", got)
+	}
+	for text, h := range got {
+		if h != "https://ok.example/y" {
+			t.Errorf("%.40q… links to %.40q…", text, h)
+		}
+	}
+}
