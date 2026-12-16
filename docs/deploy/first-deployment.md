@@ -891,7 +891,10 @@ That restart is the upgrade, so back up the database first, as for any upgrade
   line from Drydock at boot is a problem**. The serving line comes first, and boot's failures follow it
   (each is written as its boot step finishes). On a Drydock that has been up a while the journal also
   holds ordinary activity after the serving line, such as `drydock: terminal <id> (signin) opened` and
-  `drydock: terminal <id> ended (closed)` for each web terminal; those are not problems. The ones boot can write:
+  `drydock: terminal <id> ended (closed)` for each web terminal; those are not problems. Neither are `drydock: port discovery for workspace <id> is holding back <n> port
+  changes: …` and `… is recording every change again` (a burst of port changes; the port list shows
+  *limited*), or `drydock: workspace <id>: its container is paused; not opening its GitHub access` /
+  `…not starting its session server` (a container you paused is left alone). The ones boot can write:
   - `drydock: reconcile: …`: Drydock cannot list containers. This is usually Docker access
     ([§11](#11-troubleshooting)).
   - `drydock: sweeping helper containers: …`: the short-lived helper containers an earlier run

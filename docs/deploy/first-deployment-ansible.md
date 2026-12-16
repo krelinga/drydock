@@ -1212,9 +1212,9 @@ system store otherwise.
 
 The journal check reads only the **running** process's lines (`_PID=` its main PID), so a failure
 from an earlier start in the same boot does not fail it. It is an allowlist: nothing may come before the
-serving line, and after it every line must be the serving line or a web terminal opening or ending
-(`drydock: terminal <id> (signin) opened`, `… ended (closed)`: ordinary activity of a Drydock that has been
-up a while), and any other line fails it, whether or not [runbook §7.1](first-deployment.md#71-on-the-server) lists it. The first catalog refresh logs only when it
+serving line, and after it every line must be the serving line or ordinary activity: a web terminal opening or ending
+(`drydock: terminal <id> (signin) opened`, `… ended (closed)`), port discovery holding back or resuming
+recording a burst of port changes, or a container the operator paused being left alone at boot, and any other line fails it, whether or not [runbook §7.1](first-deployment.md#71-on-the-server) lists it. The first catalog refresh logs only when it
 fails, and asynchronously, so a wrong App key can show up seconds after this check has passed: look
 at `journalctl -u drydock -o cat` once more after signing in. That assertion carries its own tag,
 `drydock_verify_journal`, so `--skip-tags drydock_verify_journal` leaves it out while you fix
@@ -1279,9 +1279,17 @@ something it already told you about.
   tags: [drydock_verify_journal]
   vars:
     drydock_serving_line: 'drydock: serving on /run/drydock/http.sock and /run/drydock/preview.sock'
-    # Ordinary runtime activity a Drydock that has been up a while has logged:
-    # a web terminal opening and ending. Nothing else is allowed.
-    drydock_runtime_line: '^drydock: terminal [0-9a-f]+ (\([a-z-]+\) opened|ended \([a-z-]+\))$'
+    # Ordinary activity, not faults: a web terminal opening and ending; port
+    # discovery holding back a burst of port changes and recording again (the
+    # `limited` state); and, at boot, a container the operator paused. Exact
+    # patterns, only the id and the count vary. Nothing else is allowed.
+    drydock_terminal_line: '^drydock: terminal [0-9a-f]+ (\([a-z-]+\) opened|ended \([a-z-]+\))$'
+    drydock_budget_line: >-
+      ^drydock: port discovery for workspace [0-9A-Za-z]+ is
+      (holding back [0-9]+ port changes: its ports change faster than discovery records them|recording every change again)$
+    drydock_paused_line: >-
+      ^drydock: workspace [0-9A-Za-z]+: its container is paused; not
+      (opening its GitHub access|starting its session server)$
   ansible.builtin.assert:
     that:
       - drydock_serving_line in drydock_journal.stdout_lines
@@ -1293,13 +1301,15 @@ something it already told you about.
       # Drydock logs its serving line before it reconciles, reopens sockets,
       # resumes servers and so on, and those report failures after it. So the
       # lines after it are not skipped: each must be blank, the serving line
-      # or the runtime activity above, and a failure line added later fails
+      # or the ordinary activity above, and a failure line added later fails
       # this too.
       - >-
         drydock_journal.stdout_lines[drydock_journal.stdout_lines.index(drydock_serving_line) + 1:]
         | reject('equalto', '')
         | reject('equalto', drydock_serving_line)
-        | reject('match', drydock_runtime_line)
+        | reject('match', drydock_terminal_line)
+        | reject('match', drydock_budget_line)
+        | reject('match', drydock_paused_line)
         | list | length == 0
     fail_msg: "{{ drydock_journal.stdout }}"
     quiet: true
