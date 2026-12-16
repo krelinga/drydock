@@ -255,6 +255,25 @@ async function send(kind: 'line' | 'text'): Promise<void> {
   }
 }
 
+// The one-press /exit. Only a Sign in terminal offers it: on the per-workspace
+// View session terminal (kind 'session', or any kind but 'signin': it fails
+// closed) /exit would end the workspace's own
+// Claude Code session, and that page already has End session. The mark is only
+// "a request is in flight".
+const exiting = ref(false)
+async function sendExit(): Promise<void> {
+  if (exiting.value) return
+  exiting.value = true
+  refusal.value = null
+  try {
+    await terminals.input(id.value, { line: '/exit' })
+  } catch (e) {
+    if (session.status === 'signed-in') refusal.value = describeError(e)
+  } finally {
+    exiting.value = false
+  }
+}
+
 async function key(name: string): Promise<void> {
   refusal.value = null
   try {
@@ -306,7 +325,7 @@ function isCursor(i: number): boolean {
       <p v-else-if="running" class="note">
         Choose a text style, choose your <b>Claude account</b> to sign in with (not an Anthropic Console
         API key), and answer anything else Claude Code asks, such as whether to trust its folder. Then
-        type <span class="mono">/exit</span>. Type in portrait: in landscape the keyboard covers the screen.
+        type <span class="mono">/exit</span>, or press <b>/exit</b>. Type in portrait: in landscape the keyboard covers the screen.
       </p>
       <p v-if="reconnecting && !ended" class="state" role="status" data-test="terminal-reconnecting">
         <span class="spinner" aria-hidden="true" /> Reconnecting… The terminal is still running.
@@ -369,6 +388,10 @@ function isCursor(i: number): boolean {
             v-for="k in KEY_ROW" :key="k.key" type="button" class="btn key" :aria-label="k.aria"
             :data-test="'key-' + k.key" @click="key(k.key)"
           >{{ k.label }}</button>
+          <button
+            v-if="view?.kind === 'signin'" type="button" class="btn key" data-test="key-exit" aria-label="Send /exit and Enter"
+            :disabled="exiting" @click="sendExit"
+          >/exit</button>
         </div>
         <!-- No <form>: nothing here may be offered to autofill or a password
              manager, and Enter is Send's. -->

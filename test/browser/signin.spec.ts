@@ -37,9 +37,10 @@ test('a Console login leaves no Claude account login, and the page says so', asy
   await page.locator('[data-test="key-down"]').click()
   await page.locator('[data-test="key-enter"]').click()
   await expect(screen).toContainText('synthetic prompt', { timeout: 30_000 })
-  const line = page.locator('[data-test="terminal-line"]')
-  await line.fill('/exit')
-  await line.press('Enter')
+  // The one-press /exit ends it, and at 360 px the key row wraps: no sideways scroll.
+  await page.setViewportSize({ width: 360, height: 740 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
+  await page.locator('[data-test="key-exit"]').click()
   await expect(page.locator('[data-test="signin-not-claude"]')).toContainText('Anthropic Console API key', { timeout: 30_000 })
   await expect(page.locator('[data-test="signin-ok"]')).toHaveCount(0)
 })

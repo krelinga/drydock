@@ -1137,7 +1137,7 @@ account.
   sign in, and paste the code Claude shows into the line box, then **Send ⏎**. You can leave the page
   meanwhile: Settings offers **View** to come back to the same terminal, and another device sees
   only **End**.
-- [ ] When Claude Code is at its prompt, type `/exit` and **Send ⏎**. The page says *Checking the
+- [ ] When Claude Code is at its prompt, type `/exit` and **Send ⏎**, or press the **/exit** button. The page says *Checking the
   sign-in…*, then *Signed in. Every workspace uses this login.*, and Settings names the account. If
   it says *The sign-in ended without a Claude account login…*, the sign-in chose something
   Remote Control cannot use: **Back to Settings**, then **Sign in to Claude** again. A terminal left with nothing typed for 15 minutes
@@ -1465,7 +1465,7 @@ where it stands:
   workspace's folder, in its own container. Answer it as in [8.6](#86-a-claude-session-phase-5):
   the text style, then your **Claude account** (the subscription), never an Anthropic Console API
   key; yes to trusting the folder; the sign-in link, and the code pasted into the line box with
-  **Send ⏎**. Then type `/exit`. The page says *Signed in. This workspace uses this login; start a
+  **Send ⏎**. Then type `/exit` or press the **/exit** button. The page says *Signed in. This workspace uses this login; start a
   session from its page.*, and **Back to the workspace**. If the card then says *Signed in without
   an organization* (*Remote Control needs your Claude subscription: sign in again and choose it.*),
   the login is not one Remote Control can use: **Sign in** again. If it says *Could not tell

@@ -418,6 +418,44 @@ describe('another terminal', () => {
   })
 })
 
+describe('the one-press /exit', () => {
+  async function open(kind: 'signin' | 'session' | 'shell', workspace?: string) {
+    const b = freshBackend({ signedIn: true })
+    const t = openMockTerminal(b, true, workspace, kind as 'signin')
+    const { wrapper } = await mountApp(`/terminal/${t.id}`)
+    FakeEventSource.latest().open().pipe(b)
+    await until('the first frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
+    return { b, wrapper }
+  }
+
+  for (const [what, ws] of [['the shared mode', undefined], ["a workspace's", WS_RUNNING]] as const) {
+    it(`${what} Sign in has it, and it sends exactly the /exit line`, async () => {
+      const { b, wrapper } = await open('signin', ws)
+      const btn = wrapper.find('[data-test="key-exit"]')
+      expect(btn.exists()).toBe(true)
+      expect(btn.text()).toBe('/exit')
+      await btn.trigger('click')
+      await until('the input', () => b.terminalInputs.length > 0)
+      expect(b.terminalInputs.map((x) => [x.query, x.body])).toEqual([['?type=line', '/exit']])
+      // Not disabled once the send has settled.
+      await until('settled', () => btn.attributes('disabled') === undefined)
+    })
+  }
+
+  it("View session never has it: /exit there would end the workspace's own session", async () => {
+    const { wrapper } = await open('session', WS_RUNNING)
+    // The control: the other keys are there, so the page rendered its row.
+    expect(wrapper.find('[data-test="key-enter"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="key-exit"]').exists()).toBe(false)
+  })
+
+  it('a kind it does not know (a future shell) never has it: only Sign in does', async () => {
+    const { wrapper } = await open('shell', WS_RUNNING)
+    expect(wrapper.find('[data-test="key-enter"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="key-exit"]').exists()).toBe(false)
+  })
+})
+
 describe('the page logic', () => {
   it('reads SSE frames split anywhere, and skips comments', () => {
     const r = new SseReader()
