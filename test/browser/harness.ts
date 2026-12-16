@@ -330,7 +330,7 @@ exit 0
 S='${state}'
 printf '%s\\n' "$*" >>"$S/devcontainer.log"
 case " $* " in
-*" -- tmux new-session -A -s signin claude ")
+*" tmux new-session -A -d -s signin claude ; set-option -t =signin: status off ; attach-session -t =signin ")
 	printf 'Stand-in sign-in, waiting.\\r\\n'
 	exec cat >/dev/null ;;
 *" -- tmux kill-session -t signin ") exit 0 ;;
