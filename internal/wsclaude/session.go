@@ -437,12 +437,14 @@ func (w *capWriter) Write(p []byte) (int, error) {
 }
 
 // ViewArgv is *View session*: the web terminal attached to the session.
-var ViewArgv = []string{"tmux", "attach-session", "-t", "=" + container.TmuxSession}
+// It is a tmux client like Sign in's (TmuxClient).
+var ViewArgv = attachArgs(container.TmuxSession)
 
 var _ terminal.Launcher = (*ViewLauncher)(nil)
 
-// ViewLauncher is the terminal.KindSession launcher: `tmux attach-session
-// -t =drydock` by devcontainer exec in the workspace's running container.
+// ViewLauncher is the terminal.KindSession launcher: ViewArgv (a TmuxClient
+// attached to =drydock) by devcontainer exec in the workspace's running
+// container.
 // Its end never touches the session: a viewer leaving, idle or signed out,
 // detaches; only End session ends the conversation.
 type ViewLauncher struct {

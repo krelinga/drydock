@@ -400,6 +400,9 @@ function isCursor(i: number): boolean {
   position: relative; overflow-x: auto; overflow-y: auto; min-height: 40vh; max-height: 70vh;
   background: #1e1e1e; color: #d4d4d4; border-radius: var(--r); padding: 4px;
   font-family: var(--mono); font-size: 12px; line-height: 1.3;
+  /* Claude Code's symbols as text in the run's colour, never a colour emoji
+     (the server adds VS15 too: internal/terminal's textDefault). */
+  font-variant-emoji: text;
 }
 .row { white-space: pre; min-height: 1.3em; }
 .row.sb { opacity: 0.85; }

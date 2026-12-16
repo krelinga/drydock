@@ -68,9 +68,18 @@
 // runs plain interactive `claude`; the server's OnEnd asks the identity watch
 // for a check, since only the credential file can say whether a login
 // happened. In the per-workspace mode (stage 2) KindSignIn is a workspace's:
-// its Launcher (internal/wsclaude) execs `tmux new-session -A -s signin
-// claude` in that workspace's container, keyed by the workspace, and
-// CloseWorkspace ends a workspace's relays when it stops or goes (reason
-// workspace). KindSession is View session: `tmux attach-session -t
-// =drydock` in a workspace's container, whose end only detaches.
+// its Launcher (internal/wsclaude) execs a tmux client running `claude` in
+// the tmux session signin in that workspace's container, keyed by the
+// workspace, and CloseWorkspace ends a workspace's relays when it stops or
+// goes (reason workspace). KindSession is View session: a tmux client
+// attached to =drydock in a workspace's container, whose end only detaches.
+// Each tmux client declares what Screen draws (wsclaude.TmuxClient: UTF-8,
+// 256 colours, RGB, hyperlinks) and turns its session's status line off.
+//
+// A snapshot adds two things to the screen's text (present.go): an http(s)
+// URL the program printed as bare text is a link, found across soft wraps
+// (autowrap marks a row's last cell), for a tmux older than 3.4 that drops
+// OSC 8; and a single emoji whose default presentation is text (⚠ ✔ ⏺ …)
+// gets VS15, so the page never draws it as a colour emoji ignoring its run's
+// colour.
 package terminal

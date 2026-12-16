@@ -76,12 +76,12 @@ func TestSignInLauncher(t *testing.T) {
 	got := calls(log)[0]
 	for _, want := range []string{"exec --workspace-folder /srv/drydock/ws/" + running + "/r",
 		"--id-label drydock.test.wsc.workspace=" + running, "--remote-env DRYDOCK_WORKSPACE=" + running,
-		"-- tmux new-session -A -s signin claude"} {
+		"-- sh -c " + tmuxClientScript + " tmux new-session -A -d -s signin claude ; set-option -t =signin: status off ; attach-session -t =signin"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("argv %q lacks %q", got, want)
 		}
 	}
-	if !strings.HasSuffix(got, "-- tmux new-session -A -s signin claude") {
+	if !strings.HasSuffix(got, "-- sh -c "+tmuxClientScript+" tmux new-session -A -d -s signin claude ; set-option -t =signin: status off ; attach-session -t =signin") {
 		t.Errorf("argv %q does not end with the sign-in", got)
 	}
 	kill(t, p)
