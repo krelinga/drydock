@@ -887,8 +887,11 @@ That restart is the upgrade, so back up the database first, as for any upgrade
   ```
   drydock: serving on /run/drydock/http.sock and /run/drydock/preview.sock
   ```
-  Everything else Drydock does at boot logs **only when it fails**. So silence is success, and **any other line from Drydock is a
-  problem**. The ones boot can write:
+  Everything else Drydock does at boot logs **only when it fails**. So silence is success, and **any other
+  line from Drydock at boot is a problem**. The serving line comes first, and boot's failures follow it
+  (each is written as its boot step finishes). On a Drydock that has been up a while the journal also
+  holds ordinary activity after the serving line, such as `drydock: terminal <id> (signin) opened` and
+  `drydock: terminal <id> ended (closed)` for each web terminal; those are not problems. The ones boot can write:
   - `drydock: reconcile: …`: Drydock cannot list containers. This is usually Docker access
     ([§11](#11-troubleshooting)).
   - `drydock: sweeping helper containers: …`: the short-lived helper containers an earlier run

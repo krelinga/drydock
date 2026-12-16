@@ -114,6 +114,11 @@ journal() { # journal WANT(pass|fail) DESCRIPTION LINE...
 }
 journal pass "control: the serving line alone" "$serving"
 journal pass "control: the serving line and blank lines" "$serving" ""
+journal pass "control: runtime terminal lines after serving" "$serving" "drydock: terminal 44313ded059a78b1fa11eaa5 (signin) opened" "drydock: terminal 44313ded059a78b1fa11eaa5 ended (exited)" "drydock: terminal 0183bb17ef2840e4c87ca75c (session) opened" "drydock: terminal 0183bb17ef2840e4c87ca75c ended (closed)"
+journal fail "a line before the serving line" "drydock: terminal 44313ded059a78b1fa11eaa5 (signin) opened" "$serving"
+journal fail "a boot failure before the serving line" "drydock: secrets: x" "$serving"
+journal fail "a failure after runtime lines" "$serving" "drydock: terminal 44313ded059a78b1fa11eaa5 (signin) opened" "drydock: broker: x"
+journal fail "a terminal failure line" "$serving" "drydock: terminal 44313ded059a78b1fa11eaa5: the program did not start: x"
 journal fail "no serving line" "drydock: secrets: x"
 journal fail "the login sweep's old boot line" "$serving" "drydock: login: removed 2 leftover login container(s)"
 journal fail "a broker failure" "$serving" "drydock: broker: reopening the sockets: permission denied"
