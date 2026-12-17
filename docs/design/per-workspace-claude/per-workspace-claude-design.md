@@ -11,6 +11,9 @@ records the choices this design left open.** It replaces the plan in [#217](http
 [Spike 11](../spikes/11-phone-terminal.md) measured, what stage 2's first PR must still check, and
 a staged path.
 
+[*Sign in* without tmux](signin-without-tmux.md) is a **proposal**, not built, to run *Sign in*
+without its tmux session, revising decision 20's `drydock signin`.
+
 ## The shape
 
 A **per-instance mode** (one switch) in which:
