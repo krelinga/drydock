@@ -16,9 +16,9 @@
 # recording raw bytes is that a Claude Code bump can be checked by re-recording
 # and diffing, and that is only cheap if the recording is one command.
 #
-# Order matters and the ritual says so: **re-run the four spike harnesses
-# first.** They drive the real binary and fail loudly on a behavioural change;
-# this script only records whatever comes out. Re-recording first would quietly
+# Order matters and the ritual says so: **re-run the per-workspace harnesses'
+# installer rows first.** They drive the real binary and fail loudly on a
+# behavioural change; this script only records whatever comes out. Re-recording first would quietly
 # bake a regression into the fixtures and leave the parser tests green.
 #
 # Every fixture gets a sidecar `.meta` file rather than an inline header. The
@@ -268,8 +268,8 @@ record_identity() {
 			"$(case $name in
 				absent)  echo 'loggedIn:false — indistinguishable from blanked; the FILE separates them';;
 				valid)   echo 'loggedIn:true';;
-				expired) echo 'loggedIn:TRUE — auth status ignores expiry; the countdown comes from the file';;
-				blanked) echo 'loggedIn:false — every workspace just died; different words from absent';;
+				expired) echo 'loggedIn:TRUE — auth status ignores the token's expiry; only the file shows it';;
+				blanked) echo 'loggedIn:false — a dead login, its tokens emptied; only the file separates it from absent';;
 			esac)"
 		say "  authstatus/$name.json: $(jq -c '{loggedIn,authMethod}' "$HERE/authstatus/$name.json" 2>/dev/null)"
 	done

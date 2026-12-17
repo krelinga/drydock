@@ -3,4 +3,4 @@ recorded_at:    2026-10-04T06:14:41Z
 command:        claude auth status --json
 pty_width:      -
 provenance:     recorded
-must_yield:     loggedIn:TRUE — auth status ignores expiry; the countdown comes from the file
+must_yield:     loggedIn:TRUE — auth status ignores the token's expiry; only the file shows it

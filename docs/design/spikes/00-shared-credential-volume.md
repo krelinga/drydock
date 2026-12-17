@@ -1,5 +1,9 @@
 # Spike 00 — Concurrent credential refresh on a shared volume
 
+> **Retired mode.** Drydock retired the shared Claude Code mode after v0.26.1 (per-workspace-claude
+> design, stage 3; v0.27.0), and with it the shared credential volume it measured. The measurements below are kept as
+> they were, as the record of why; they are not re-run on a Claude Code bump (testing §11.1).
+
 **Question** (design doc §15.1, the one open question that could force a redesign): *with N containers
 sharing one `CLAUDE_CONFIG_DIR`, can two credential refreshes interleave badly enough to corrupt
 `.credentials.json` or strand the fleet without a valid token?*

@@ -342,10 +342,10 @@ type Provisioner struct {
 	// the logout helper. It returns an Outcome — the delete goes on whatever
 	// it found — or, cut off, the context's error. Nil runs no logout.
 	ClaudeLogout func(ctx context.Context, id string, inContainer bool) error
-	// ClaudeCodeVersion is the Claude Code version step 7 requires `claude
-	// --version` to report: claudeimage.ClaudeCodeVersion, the version whose
-	// output the classifiers were recorded against, which the server also
-	// passes as the Feature's claudeCodeVersion option. Empty skips the
+	// ClaudeCodeVersion, when set, is a version step 7 requires `claude
+	// --version` to start with. Only tests set it: production leaves it
+	// empty, since the session runs whatever Claude Code's updater installed
+	// and the Feature's pin is only the first boot's fallback. Empty skips the
 	// comparison but not the check that claude runs.
 	ClaudeCodeVersion string
 	// RemoteEnv is added to every workspace's --remote-env, beside

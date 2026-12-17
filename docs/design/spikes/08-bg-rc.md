@@ -1,5 +1,9 @@
 # Spike 08 — Is `claude --bg --rc` safe and workable per workspace?
 
+> **Retired mode.** Drydock retired the shared Claude Code mode after v0.26.1 (per-workspace-claude
+> design, stage 3; v0.27.0), and with it the shared volume this spike's collision depended on. The measurements below are kept as
+> they were, as the record of why; they are not re-run on a Claude Code bump (testing §11.1).
+
 **Question.** [Spike 06](06-terminal-attach.md) found that Claude Code's own background mode,
 `claude --bg --remote-control` with `claude attach <id>`, gives an operator a conversation shared
 between a terminal and the Claude app with no tmux. It held that back until measured in two

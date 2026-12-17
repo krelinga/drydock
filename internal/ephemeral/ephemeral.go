@@ -1,8 +1,8 @@
 // Package ephemeral is how Drydock runs a short-lived helper container — the
-// delete's cleanup helper, the credential volume's owner helper, the identity
-// watch's reads, the login container, the docker guard's log probe, the
-// per-workspace mode's logout on delete — and how it makes sure none outlives
-// its use.
+// delete's cleanup helper, the config volume's owner helper, the docker
+// guard's log probe, the delete's logout (and, until the shared Claude Code
+// mode was retired after v0.26.1, the identity watch's reads and the login
+// container) — and how it makes sure none outlives its use.
 //
 // One rule, measured more than once: the subprocess lifecycle is not the Go
 // lifecycle. A killed `docker run` or `docker create` client leaves its
@@ -61,18 +61,22 @@ const (
 	// Cleanup is the delete's cleanup helper (internal/container), valued
 	// with the workspace id.
 	Cleanup Kind = "cleanup"
-	// Identity is the identity watch's read (internal/identity), valued "1".
+	// Identity was the shared mode's identity watch's read, valued "1".
+	// Nothing runs one since that mode was retired after v0.26.1; the kind
+	// stays so boot's sweep removes one a v0.26.1 process left behind.
 	Identity Kind = "identity"
-	// Login is the login handshake's container (internal/login), valued
-	// with the login id.
+	// Login was the shared mode's sign-in container, valued with the
+	// terminal id. Nothing runs one since that mode was retired after
+	// v0.26.1; the kind stays so boot's sweep removes one left behind.
 	Login Kind = "login"
 	// LogProbe is the docker guard's probe of the daemon's log default
 	// (internal/dockerguard), valued with the workspace id.
 	LogProbe Kind = "log-probe"
-	// VolumeOwner is the credential volume's owner helper
-	// (internal/container), valued with the volume's name.
+	// VolumeOwner is the config volume's owner helper (internal/container),
+	// which gives a workspace's new volume to Drydock's uid, valued with the
+	// volume's name.
 	VolumeOwner Kind = "volume-owner"
-	// Logout is the per-workspace mode's logout on delete
+	// Logout is the delete's logout
 	// (internal/container's Logout), valued with the workspace id: `claude
 	// auth logout` in Drydock's Claude image over the workspace's own config
 	// volume, for a workspace whose container is not running.
@@ -291,8 +295,8 @@ type Lease struct {
 // removed first, under ctx; if that fails nothing is registered.
 //
 // Run and Create call it; a caller that starts its container some other way
-// (the login's `docker run` on a PTY) calls it before the start, and the
-// Lease's End on every path after.
+// (as the shared mode's login, retired after v0.26.1, ran its `docker run` on
+// a PTY) calls it before the start, and the Lease's End on every path after.
 func (h Helper) Begin(ctx context.Context) (*Lease, error) {
 	if h.Kind.retired() {
 		return nil, fmt.Errorf("%w: %s", ErrRetired, h.Kind)

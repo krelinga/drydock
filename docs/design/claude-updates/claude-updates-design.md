@@ -63,8 +63,10 @@ the refusals and the gate prompts, if the experiment above says they need no ser
 still a credential the repo holds. CLAUDE.md's "store no credential but the App key" is about
 Drydock, but the owner should decide it.
 
-**C. The version becomes data.** Today `classify.ClaudeCodeVersion` is compiled into the Feature
-option `server.go` passes, step 7's `claude --version` check, `claudeimage`'s build, and the corpus.
+**C. The version becomes data.** When this was written, `classify.ClaudeCodeVersion` was compiled
+into the Feature option `server.go` passed, step 7's `claude --version` check, `claudeimage`'s build,
+and the corpus. (Since v0.27.0 it is `claudeimage.ClaudeCodeVersion`, step 7 requires no version,
+and the pin is only the first boot's fallback.)
 The Feature already accepts any exact `X.Y.Z`. For a version other than its `CLAUDE_PIN` it checks
 only Anthropic's manifest, without its own pinned SHA-256. C makes the version an operator setting
 (`--claude-code-version`, defaulting to the compiled one). It records the installed version on the

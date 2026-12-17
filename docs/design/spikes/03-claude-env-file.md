@@ -1,5 +1,9 @@
 # Spike 03 — Is `CLAUDE_ENV_FILE` re-read before each Bash command?
 
+> **Retired mode.** Drydock retired the shared Claude Code mode after v0.26.1 (per-workspace-claude
+> design, stage 3; v0.27.0), and with it the per-command `CLAUDE_ENV_FILE` prelude it measured (secrets are now fetched at each start of the session). The measurements below are kept as
+> they were, as the record of why; they are not re-run on a Claude Code bump (testing §11.1).
+
 **Question** (design doc §10.3, the unverified row in *Adding or rotating a secret on a live session*):
 *can a rotated secret reach a running session without restarting the supervisor, by pointing
 `CLAUDE_ENV_FILE` at a script that runs `eval "$(drydock-secrets export)"`?*

@@ -14,7 +14,7 @@ assets); an adversarial security review (`docs/design/security-review.md`); an e
 non-root Docker (`docs/design/rootless-docker/`, declined for now); options for keeping Claude Code
 current without a manual bump each time (`docs/design/claude-updates/`, proposed); an exploration of
 one Claude Code per workspace, run in tmux and signed in through a web terminal
-(`docs/design/per-workspace-claude/`, the owner's decisions recorded, built as `--claude-mode per-workspace`); and eleven spikes with
+(`docs/design/per-workspace-claude/`, the owner's decisions recorded, built, and since v0.27.0 the only mode); and eleven spikes with
 re-runnable harnesses under `docs/design/spikes/`. Read the overall design before making
 architectural decisions — most "why is it like this?" questions are answered there. When a change
 contradicts it, update the doc in the same change.
@@ -218,16 +218,16 @@ The runbook's *Known issues* are installer gaps; fixing one means deleting its e
 ## What Drydock is
 
 A single Go binary on one dev server that turns a GitHub repo into a running dev container with a
-supervised `claude remote-control` session inside it, driven from a web UI on the LAN. One click
-clones the repo to host disk, brings up its dev container with an injected Drydock feature, and
-starts a session server reachable from the Claude app — with GitHub push credentials scoped to that
-one repo.
+Claude Code Remote Control session inside it, driven from a web UI on the LAN. One click clones the
+repo to host disk and brings up its dev container with an injected Drydock feature; the workspace
+signs in to Claude Code on its own, through a web terminal, and its session runs in tmux, reachable
+from the Claude app — with GitHub push credentials scoped to that one repo.
 
 ## Architecture in one pass
 
 Everything is one process plus subprocesses; the only pieces that are more than glue are the
-**session supervisor** (owns long-lived PTYs) and the **token broker** (the only component that ever
-holds a GitHub credential).
+**token broker** (the only component that ever holds a GitHub credential) and the **web terminal**
+(relays a PTY to the browser and holds what is typed only in memory).
 
 - **Caddy** owns the only LAN-facing listener (`:443`, strict host matching) and forwards to
   Drydock's Unix socket. It knows nothing about Drydock.
@@ -240,9 +240,13 @@ holds a GitHub credential).
 - **Workspace manager** owns the host bind-mounted clone at `/srv/drydock/ws/<id>/<name>`, named after
   the repository without its owner, any leading characters other than a letter or digit dropped
   (`.github` → `github`; `repo` if nothing is left), and recorded on the row at create (a real git repo, so
-  `remote-control --spawn worktree` works). Clones survive container rebuild and delete.
-- **Session supervisor** runs one `claude remote-control` process per workspace serving *many*
-  sessions, with restart backoff and a log ring buffer.
+  Claude Code's worktrees work). Clones survive container rebuild and delete.
+- **The session** is `drydock-session`, the Feature's wrapper, in the container's tmux session
+  `drydock`: it runs `claude --remote-control <name>`, fetching the secrets at each start, and
+  restarts it with backoff. Drydock starts and ends it by `devcontainer exec` and reads its state
+  file every 15 s; it holds no PTY of the session's, which survives a Drydock restart.
+- **Web terminal** relays *Sign in* (`claude` in tmux session `signin`) and *View session* to the
+  browser, rendered server-side.
 - **Token broker** holds the GitHub App private key and listens on one Unix socket per workspace,
   bind-mounted into that container only.
 - **SQLite (WAL)** beside the binary. See §4 of the design doc for the schema.
@@ -275,15 +279,13 @@ These come from §2 (Claude Code constraints) and §13.5 (non-negotiables). Most
   setup token can only make model requests). This is why *Sign in* runs Claude Code's own interactive login on a terminal Drydock relays (§7.2; per-workspace-claude design, stage 1).
 - **`.credentials.json` alone is not enough.** Remote Control also needs the `oauthAccount` record
   from `.claude.json` in the same directory — without `organizationUuid` it refuses to start though the
-  token works for model requests (Spike 02). Sharing the whole `CLAUDE_CONFIG_DIR` carries it; copying
-  the credential file does not, which is why that option is struck. Two more keys gate a headless
-  start: `hasTrustDialogAccepted` for the workspace path, and `remoteDialogSeen` — without it the
-  server *hangs* on `Enable Remote Control? (y/n)`. In the shared mode the Feature writes those two;
-  `oauthAccount` comes only from a login, and the Feature never writes it. **In the per-workspace
-  mode the Feature writes nothing** (decision 8: no seeding): *Sign in* runs plain interactive
-  `claude` in the workspace folder, where the operator answers the trust prompt along with the
-  login (a folder's trust covers the folders under it), and the session runs in tmux, where *View
-  session* shows anything it asks.
+  token works for model requests (Spike 02) — plus `hasTrustDialogAccepted` for the folder and
+  `remoteDialogSeen`. **The Feature writes none of them** (per-workspace-claude decision 8: no
+  seeding): *Sign in* runs plain interactive `claude` in the workspace folder, on the workspace's
+  own config volume, where the operator answers the trust prompt along with the login (a folder's
+  trust covers the folders under it), and the session runs in tmux, where *View session* shows
+  anything it asks. The sign-in check (`ClassifySignIn` over `auth status --json`) tells
+  `signed_in` from `no_organization`.
 - **These variables must stay unset in every container:** `ANTHROPIC_BASE_URL` (or point at
   `api.anthropic.com`), `DISABLE_TELEMETRY`, `DO_NOT_TRACK`,
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_GROWTHBOOK`. Any of them disables Remote
@@ -357,66 +359,46 @@ These come from §2 (Claude Code constraints) and §13.5 (non-negotiables). Most
   (Spike 01), but Drydock holds the code in memory where a request log or crash dump can leak it, and
   non-echoing is undocumented behaviour of a pinned version: redact the code, and never store the PTY
   buffer verbatim.
-- **`drydock-secrets export` must be silent on success and `exit` non-zero on failure.** It runs as a
-  prelude before *every* Bash command (Spike 03), so anything it prints is prepended to every tool
-  result the agent reads, and an `exit` is what makes a broker outage fail the command loudly instead
-  of running tests with the secret silently missing. Diagnostics go to Drydock's event log over the
-  socket. **Its exit status alone does nothing**: `eval "$(…)"` evaluates the empty string a failed
-  substitution leaves and succeeds, so the helper also prints `exit 69` for the `eval` to run. A test
-  of this asserts the command *after* the prelude did not run — a test of the helper's status passes
-  while the bug stands.
-- **The `CLAUDE_ENV_FILE` script is one constant line** (the shared mode):
-  `eval "$(drydock-secrets export || echo exit 69)"`. Its *text* is cached per session and passed to
-  every command shell as `argv` (Spike 03), so a text change needs a supervisor restart and resolved
-  values must never be inlined — invoking the helper is the only reason values stay out of `ps`. The
-  `|| echo exit 69` is not decoration: a helper that cannot run at all prints nothing, and without it
-  `eval ""` succeeds and the command runs without its secrets. **In the per-workspace mode** the shim
-  and `drydock-session` unset `CLAUDE_ENV_FILE`: the wrapper runs that same line in its own subshell
+- **`drydock-secrets export` must be silent on success and `exit` non-zero on failure.** Its line
+  runs before `claude` starts, and anything it prints lands in the session's pane; an `exit` is what
+  makes a broker outage stop the start loudly — the wrapper parks the session, open, saying why —
+  instead of running the agent with the secret silently missing. **Its exit status alone does
+  nothing**: `eval "$(…)"` evaluates the empty string a failed substitution leaves and succeeds, so
+  the helper also prints `exit 69` for the `eval` to run. A test of this asserts the command *after*
+  the line did not run — a test of the helper's status passes while the bug stands.
+- **The session's secrets line is one constant line**:
+  `eval "$(drydock-secrets export || echo exit 69)"`, run by `drydock-session` in a fresh subshell
   before each start of `claude`, so the session and every command it runs inherit the secrets as
-  they were at that start, a change reaches it only through *Restart session* (*Restart to apply
-  secret changes*), and a broker outage parks the session, open, before `claude` runs.
-- **Stop a `remote-control` server with `SIGTERM`, escalating to `SIGKILL` only on timeout.** A clean
-  stop deregisters the folder; a `SIGKILL` of a server with no live session blocks the next start for
-  one to three minutes (Spike 02) — a wait, not a crash, which must not consume the restart budget.
-  **Match it on `already served by a terminal`, never on `409`** (`2.1.246` prefixed the status code
-  and `2.1.289` dropped it), so a classifier keyed on the number silently reclassifies the one
-  retryable refusal.
-- **Two of the three config gates *hang* rather than fail.** A missing `remoteDialogSeen` waits on
-  `Enable Remote Control? (y/n)`, and a missing trust record waits on `Trust <dir>? [y/N]` — the latter
-  only on a PTY, which is what the supervisor gives it; redirected, it exits `1`. A hang has no error
-  string, so those scenarios assert a **timeout**. That is the shared mode's supervisor; in the
-  per-workspace mode a human answers both, in *Sign in* or *View session*.
-- **Pin the Claude Code version and set `DISABLE_AUTOUPDATER=1`** in the Feature. An unpinned rebuild
-  once silently moved `2.1.246` → `2.1.289` and falsified three recorded findings. Bump only through
-  the §11.1 ritual: two places scrape Claude Code's terminal output, and every spike measures
-  undocumented internals of one version. **Current state: all four Claude Code spikes are re-measured
-  on `2.1.289`.** **Re-run all four Claude Code harnesses (`00`–`03`) on every bump** and update the
-  version here, in the Feature, in `internal/claudeimage`, in `internal/claudetest` (with its pins), and
-  in each spike report. Spike `04` is about browser behaviour and has its own trigger (testing §11.6).
-  **This holds in full for the shared mode.** The per-workspace mode
-  (per-workspace-claude design, decision 11) departs from it deliberately: there the
-  session runs the user-level install Claude Code's updater keeps on the workspace's own volume, and
-  the Feature's pin is only the first boot's fallback. That exception is built
-  (`--claude-mode per-workspace`) and covers only that mode's workspaces.
-- **The shared credential volume must be a local Docker volume — never NFS or CIFS.** Claude Code's
-  cross-container refresh lock is a `mkdir(2)` lockfile at `$CLAUDE_CONFIG_DIR/.oauth_refresh.lock`,
-  and network filesystems do not make `mkdir` atomic (Spike 00). Enforced twice: step 4 refuses a
-  non-local driver or driver options, and `drydock-preflight` refuses a network filesystem at
-  `CLAUDE_CONFIG_DIR`. Nothing in Drydock removes the shared volume; in the per-workspace mode each
-  workspace's own volume (`<prefix>-claude-<id>`, labelled with its id) follows the same rules, and
-  a delete removes that one, by name and label, and nothing else.
-- **Anything Drydock writes into the shared `.claude.json` takes Claude Code's own lock**
-  (`$CLAUDE_CONFIG_DIR/.claude.json.lock`, a `mkdir` lock, re-reading under it), then writes temp +
-  `rename(2)`, merging so `oauthAccount` survives. It waits and never steals the lock.
-- **Never reap `.oauth_refresh.lock`.** An abandoned lock self-heals after 60s, and a cleanup pass
-  racing the 5s heartbeat is strictly worse than waiting (Spike 00).
-- **A blanked credential is not an expired one.** On a dead login Claude Code rewrites
-  `.credentials.json` with `accessToken: ""` / `refreshToken: ""` / `expiresAt: 0`, killing every
-  container on the volume at once. The expiry watch reports it as "signed out, sign in again", never as
-  part of the expiry countdown (§7.3). That countdown is the **login's** — `refreshTokenExpiresAt` —
-  never the access token's `expiresAt`, which a real sign-in sets about eight hours out: counting down
-  on that greets every login with a false warning and teaches the operator to ignore the one banner
-  that announces `blanked`.
+  they were at that start; a change reaches it only through *Restart session* (*Restart to apply
+  secret changes*). Resolved values are never inlined into an argv or a file — invoking the helper is
+  the only reason values stay out of `ps`. The `|| echo exit 69` is not decoration: a helper that
+  cannot run at all prints nothing, and without it `eval ""` succeeds and `claude` starts without
+  its secrets. The shim and the wrapper unset `CLAUDE_ENV_FILE` and `DISABLE_AUTOUPDATER`, which
+  an image or a container built from Feature `:1` may still set. (Until v0.26.1 the shared mode ran
+  this line through `CLAUDE_ENV_FILE` before every Bash command, Spike 03.)
+- **End a session with `SIGTERM`.** *End*, a stop, a rebuild and a delete send it to the wrapper,
+  which forwards it to `claude` — a clean exit archives its app session — then kill the tmux session
+  (`wsclaude`). A failure to end it never fails the stop, rebuild or delete (`EndForStop`). tmux
+  targets are exact (`=drydock`), and no secret is ever in an argv.
+- **Claude Code updates itself; the pin is a fallback.** The session runs the user-level install
+  Claude Code's updater keeps on the workspace's own volume, through the Feature's shim
+  (per-workspace-claude decisions 11 and 17); the Feature's pinned build, checked by SHA-256 and kept
+  out of `PATH`, runs only until the first install, and `internal/claudeimage` builds the `logout`
+  helper from it. The pin is `claudeimage.ClaudeCodeVersion`. An unpinned
+  rebuild once silently moved `2.1.246` → `2.1.289` and falsified three recorded findings, so the
+  pin still moves only through testing §11.1's ritual: the constant and the Feature together, the
+  per-workspace harnesses' installer rows, `authstatus` re-recorded (the one output Drydock still
+  parses) and the container tier. The shared mode's spikes (`00`–`03`, `08`, `09`) are history and
+  not re-run; the corpus they were re-measured on `2.1.289` stays frozen.
+- **Each workspace's config volume must be a local Docker volume — never NFS or CIFS.** Claude
+  Code's refresh and config locks are `mkdir(2)` lockfiles in `CLAUDE_CONFIG_DIR`, and network
+  filesystems do not make `mkdir` atomic (Spike 00). Enforced twice: step 4 refuses a non-local
+  driver or driver options, and `drydock-preflight` refuses a network filesystem at
+  `CLAUDE_CONFIG_DIR`. The volume is `<prefix>-claude-<id>`, labelled with the workspace's id; one
+  of that name labelled otherwise is refused, never adopted.
+  A delete logs out, then removes that one volume, by name and label, and nothing else. Drydock
+  never writes into a config volume itself and never reaps a lock in it (an abandoned
+  `.oauth_refresh.lock` self-heals after 60 s).
 
 ## Working conventions from the design
 
@@ -424,32 +406,26 @@ These come from §2 (Claude Code constraints) and §13.5 (non-negotiables). Most
   can someone do with this?") is a real control, not documentation.
 - **Workspaces are one trust domain.** Repos are trusted; the agent is held only at a few cheap
   chokepoints (broker socket, no Docker socket, the approval gate; the docker guard stays as built and
-  is not extended). The shared `CLAUDE_CONFIG_DIR` carries hooks, MCP servers, plugins and skills, so
-  one workspace can very likely run code in another's Claude Code: accepted, not a bug (design §13,
-  Spike 08). So a running workspace with host access approved puts the host in every workspace's
+  is not extended). Every workspace signs in to the same Anthropic account, so one workspace's
+  login can take over another's app session and prompt its agent (Spike 11 2.5–2.9,
+  per-workspace-claude decision 15), and workspaces also meet through the clone, VS Code, the
+  `docker` group, approved host access and Docker's default bridge: accepted, not a bug (design
+  §13). So a running workspace with host access approved puts the host in every workspace's
   reach — and so does one the operator has VS Code attached to: its code can run on the laptop and
   reach the SSH key, `docker` on the server (overall §6, vscode-extension §8.2, Spike 05 #5).
-- **Sessions are observed, not owned.** Drydock never creates a Remote Control session; it tails
-  `--verbose` output and upserts `rc_session` rows. If the cache drifts, the Claude app is right. The UI
-  links out with a count; it does not reimplement a session browser. The handle is the **environment
-  id** (`env_…`, one per workspace, survives restart), linked as `claude.ai/code?environment=<id>`;
-  `Capacity: N/4` gives the count. Scrape **ids**, not URLs, **only from OSC 8 hyperlink targets** — the
-  URL and its label run together in the byte stream (Spike 02), and a bare `session_…` match would accept an id the model printed in its own prose. The terminator is BEL
-  on `2.1.289`, ST on `2.1.246`.
+- **Sessions are observed, not owned.** Drydock never creates a Remote Control session: `claude
+  --remote-control <name>` does, in the wrapper, and the Claude app browses them. Drydock records
+  only what it reads — the wrapper's state file and version, every 15 s by one `docker exec`, and
+  the sign-in check's verdict. If the two disagree, the container is right.
 - **Agent branches go under a `drydock/` prefix**, configured in the Feature. Commits use the App's
   bot identity.
 - **Nothing stops a workspace automatically.** No idle reaper — mistaking "an agent thinking" for
   "idle" destroys work. Capacity is a hand-managed cap plus a stop button.
 - **Every step of clone → container writes an event**, so a failure names its step.
-- **A fault with one cause gets one message and one button, wherever it manifests.** A blanked
-  credential takes every workspace down at once; rendering each card from its own row produces ten
-  *Restart session server* buttons, none of which can work. So fleet-wide identity state overrides
-  per-card presentation, narrowly: only what the credential broke is replaced, and a card whose image
-  build failed keeps its own status and action. A per-card action that cannot work is never shown
-  disabled; it is replaced by the action that can (frontend §6.6).
-- **`blanked` and `absent` are different sentences.** *"Signed out. Sign in again."* means everyone
-  just lost access; *"No one has signed in yet."* is the first-run state. `auth status --json` says
-  `loggedIn:false` for both and only the credential file separates them (§7.3).
+- **A fault with one cause gets one message and one button, wherever it manifests.** A card shows
+  the one action that can fix what it shows: a workspace that is signed out offers *Sign in*, not a
+  session button that cannot work. A per-card action that cannot work is never shown disabled; it
+  is replaced by the action that can.
 - **The context rule.** #83, #85 and #94's probe cleanup each ran under a context from the wrong
   parent. (1) A request's context is for the synchronous part of a handler only. (2) Background work
   runs under its component's context (a `life.Group`'s). (3) Bookkeeping or cleanup
@@ -505,15 +481,15 @@ Design §14 orders the phases so the riskiest unknown resolves first.
 2. **Walking skeleton** — done, reboot drill included.
 3. **Credentials** — done.
 4. **Secrets** — done.
-5. **Claude** — done on the owner's real account. Still open (§15.1): whether a real login's thirty
-   days are the server's figure or Claude Code's default.
+5. **Claude** — done on the owner's real account, in the shared mode, which phase 7 retired.
 6. **Livability** — done.
-7. **Per-workspace Claude** (per-workspace-claude design's staged path) — stage 1 (the web terminal's
-   relay and *Sign in*) and stage 2 (the mode, `--claude-mode per-workspace`) are built; stage 3,
-   retiring the shared mode, waits on the owner's switch.
+7. **Per-workspace Claude** (per-workspace-claude design's staged path) — done: stage 1 (the web
+   terminal's relay and *Sign in*), stage 2 (the mode) and stage 3 (v0.27.0: the shared mode
+   retired after v0.26.1, a database that recorded it refused, its tables, flags and Feature `:1`
+   gone, no rollback).
 
-Phases 2–4 are independently useful; if Phase 5 is blocked by something in §2, what remains is still
-most of the value.
+Phases 2–4 are independently useful; had Phase 5 been blocked by something in §2, what remained
+would still have been most of the value.
 
 ## Testing
 

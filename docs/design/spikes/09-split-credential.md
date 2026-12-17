@@ -1,5 +1,9 @@
 # Spike 09 — A per-container config with one shared credential
 
+> **Retired mode.** Drydock retired the shared Claude Code mode after v0.26.1 (per-workspace-claude
+> design, stage 3; v0.27.0), and with it the shared credential this spike split out. The measurements below are kept as
+> they were, as the record of why; they are not re-run on a Claude Code bump (testing §11.1).
+
 **Question.** [Spike 08](08-bg-rc.md) found `claude --bg --rc` supervisable inside one container but
 not workable as Drydock's per-workspace model, because every container's daemon reads and writes one
 roster and one `jobs/` in the shared `CLAUDE_CONFIG_DIR` (design §7.1): a job launched in B ran in A,

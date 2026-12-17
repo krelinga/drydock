@@ -12,12 +12,13 @@ import (
 )
 
 // TestTheFeaturePinsTheRecordedVersion: the Claude Code the Feature installs
-// by default, the version its install.sh carries checksums for, and the
-// version CLAUDE.md says the spikes were re-measured on are all the version
-// this corpus was recorded against. Drydock passes claudeimage.ClaudeCodeVersion to the
-// Feature explicitly and step 7 refuses a container reporting another, so a
-// drift here fails every workspace — loudly, but at a distance from the bump
-// that caused it. This is where it fails first.
+// as its fallback by default, the version its install.sh carries checksums
+// for, and the version CLAUDE.md names as the pin are all the version this
+// corpus was recorded against. Drydock passes claudeimage.ClaudeCodeVersion to
+// the Feature explicitly and builds the logout helper's image from it, and the
+// authstatus documents ClassifySignIn reads were recorded on it, so the pin
+// moves only with all of them (testing §11.1). A drift between them would
+// surface far from the bump that caused it; this is where it fails first.
 func TestTheFeaturePinsTheRecordedVersion(t *testing.T) {
 	root := filepath.Join("..", "..")
 	b, err := os.ReadFile(filepath.Join(root, "feature", "src", "drydock", "devcontainer-feature.json"))

@@ -3,4 +3,4 @@ recorded_at:    2026-10-04T06:14:42Z
 command:        claude auth status --json
 pty_width:      -
 provenance:     recorded
-must_yield:     loggedIn:false — every workspace just died; different words from absent
+must_yield:     loggedIn:false — a dead login, its tokens emptied; only the file separates it from absent

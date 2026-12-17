@@ -24,7 +24,7 @@ is not republished.
 **It must never declare `dependsOn`**: the CLI writes an injected Feature's dependencies into every
 repository's `devcontainer-lock.json` (design §6, §11).
 
-### Claude Code (Feature `2.0.1`, major `:2`)
+### Claude Code (Feature `2`, major `:2`)
 
 One mode: each workspace's `CLAUDE_CONFIG_DIR` is a config volume of its own (per-workspace-claude
 design). Major `2` is Feature `1`'s `claudeMode: per-workspace` path as it was, with the shared
