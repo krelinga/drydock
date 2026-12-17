@@ -353,7 +353,8 @@ func TestShimUnsetsTheSharedModesVariables(t *testing.T) {
 		}
 		os.RemoveAll(s.standinDir)
 		cmd := exec.Command(filepath.Join(s.bin, "claude"))
-		cmd.Env = s.env("STANDIN_PLAN=20:0", "DISABLE_AUTOUPDATER=1", "CLAUDE_ENV_FILE=/usr/local/drydock/etc/claude-env.sh", "KEPT=yes")
+		cmd.Env = s.env(append([]string{"STANDIN_PLAN=20:0", "DISABLE_AUTOUPDATER=1", "CLAUDE_ENV_FILE=/usr/local/drydock/etc/claude-env.sh", "KEPT=yes"},
+			remoteControlKillers...)...)
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -361,7 +362,7 @@ func TestShimUnsetsTheSharedModesVariables(t *testing.T) {
 		env := environ(t, read(filepath.Join(s.standinDir, "pid.1")))
 		cmd.Process.Signal(syscall.SIGTERM)
 		cmd.Wait()
-		for _, k := range []string{"DISABLE_AUTOUPDATER", "CLAUDE_ENV_FILE"} {
+		for _, k := range append([]string{"DISABLE_AUTOUPDATER", "CLAUDE_ENV_FILE"}, killerNames()...) {
 			if v, ok := env[k]; ok {
 				t.Errorf("volume %v: claude runs with %s=%q", volume, k, v)
 			}

@@ -53,7 +53,8 @@ four places, and nothing else (and `drydock-probe` records the workspace folder 
   boot's fallback (decision 11). **The shim**, `src/drydock/per-workspace/claude-shim`, is
   installed as `claude` at both links (`/usr/local/drydock/bin`, `/usr/local/bin`) and as
   `drydock-claude-which`. It unsets `DISABLE_AUTOUPDATER` and `CLAUDE_ENV_FILE` (a Feature's
-  `containerEnv` is static, so both are still set for every shell); acts on the volume only as its
+  `containerEnv` is static, so both are still set for every shell), and the five variables that
+  silently disable Remote Control (below); acts on the volume only as its
   owner (root and any other uid run the fallback and write nothing); makes
   `$HOME/.local/share/claude` and `$HOME/.local/state/claude` links into
   `$CLAUDE_CONFIG_DIR/drydock-install/{share,state}` with `ln -sn`, tolerating `EEXIST` and
@@ -74,7 +75,9 @@ four places, and nothing else (and `drydock-probe` records the workspace folder 
   the pane are ignored, so a parked session stays open with its message. Its state, one word
   (`running`, `backoff`, `parked`, `ended`), is `/tmp/drydock-session/state`; that directory must
   be the remote user's own and not a link, or the wrapper stays open saying so. It unsets the
-  same two variables itself.
+  same two variables itself, and, like the shim, the five that silently disable Remote Control
+  (`ANTHROPIC_BASE_URL`, `DISABLE_TELEMETRY`, `DO_NOT_TRACK`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`,
+  `DISABLE_GROWTHBOOK`): the session inherits the tmux server's environment, which is whoever started it.
 - **`drydock-claude-config` writes nothing** (decision 8: no seeding), reading the mode from
   `etc/feature.env`'s `CLAUDE_MODE`.
 - **`drydock`** (Feature `1.2.0`; `src/drydock/per-workspace/drydock`, at both links), so a
@@ -84,8 +87,10 @@ four places, and nothing else (and `drydock-probe` records the workspace folder 
     256,RGB,hyperlinks`, or `-2 -u` on a tmux before 3.2). Once the `signin` session is gone it
     sends one `SIGNIN-ENDED` over the broker socket, and Drydock checks; a sign-in left detached
     (Ctrl-b d) asks nothing until a later `drydock signin` sees it end. Inside a tmux of the same
-    server it switches that client, and back when the sign-in ends, waiting in the shell it ran
-    from. It refuses any user but the owner of `CLAUDE_CONFIG_DIR`, and refuses without the
+    server it switches that client to the sign-in and waits in the shell it ran from; when the
+    sign-in ends tmux detaches that client (and any other on it, a web Sign in included), and the
+    command has said how to get back. It never sets `detach-on-destroy`, which would move them all
+    elsewhere. It refuses any user but the owner of `CLAUDE_CONFIG_DIR`, and refuses without the
     folder `drydock-probe` records at each start (`~/.local/state/drydock/workspace-folder`).
   - `drydock status` — Drydock's recorded sign-in and session, from one `GET-CLAUDE`.
   - `drydock attach` — `tmux attach-session -t =drydock` (status off, the same client flags),
@@ -137,7 +142,7 @@ git against the fake's git remote.
   canary secret swept from every process's argv, tmux's environment and options, and every file.
   Also `drydock` and the reminder (`drydock_test.go`), with the real `drydock-broker` over a
   stand-in socket and a tmux server of the test's own: `signin` asks once its session ends and
-  never when detached, in the folder, switching clients inside tmux; `attach` with no session, a
+  never when detached, in the folder, switching clients inside tmux, where a second client on the sign-in ends with it rather than moves; the five Remote Control killers in the tmux server's environment never reach `claude`; `attach` with no session, a
   session, and inside tmux; `status`'s lines; the reminder in an interactive bash and zsh on a
   terminal, silent in every other shell and beside the `CLAUDE_ENV_FILE` prelude (the command
   after it runs with nothing prepended), and silent and quick with no socket, a socket that never

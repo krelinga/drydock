@@ -294,14 +294,24 @@ func TestDrydockSigninAsksOnceItEnds(t *testing.T) {
 
 // TestDrydockSigninInsideTmux: from a shell inside a tmux client of the same
 // server, `drydock signin` switches that client to the sign-in — never a
-// nested client — back again when it ends, and then asks once.
+// nested client — and asks once when it ends. A second client attached to
+// the same sign-in (the web's Sign in, whose relay must end for its own
+// check to run) ends with it, as does this one: neither is moved to another
+// session (a session option such as detach-on-destroy off would move both,
+// and a web terminal moved onto the drydock session would never end, its
+// /exit button then ending the conversation). Mutation-checked: setting
+// detach-on-destroy off on the sign-in fails it.
 func TestDrydockSigninInsideTmux(t *testing.T) {
 	need(t, "tmux", "DRYDOCK_REQUIRE_TMUX")
 	need(t, "socat", "DRYDOCK_REQUIRE_TRANSPORTS")
 	e := newCmdEnv(t)
 	e.broker.set("SIGNIN-ENDED", "OK\n")
-	if out, err := e.tm("new-session", "-d", "-s", "outer", "-x", "120", "-y", "40", "sh"); err != nil {
-		t.Fatalf("outer: %v %s", err, out)
+	// Another session, as a running conversation would be, for a moved
+	// client to land on.
+	for _, s := range []string{"drydock", "outer"} {
+		if out, err := e.tm("new-session", "-d", "-s", s, "-x", "120", "-y", "40", "sh"); err != nil {
+			t.Fatalf("%s: %v %s", s, err, out)
+		}
 	}
 	c := e.onPTY(e.env, "tmux", "attach-session", "-t", "=outer")
 	until(t, "the outer client", func() bool { return slices.Equal(e.clients(), []string{"outer"}) }, c.output)
@@ -310,14 +320,27 @@ func TestDrydockSigninInsideTmux(t *testing.T) {
 	}
 	pane := func() string { o, _ := e.tm("capture-pane", "-p", "-t", "=outer:"); return o }
 	until(t, "the client switched to the sign-in", func() bool { return slices.Equal(e.clients(), []string{"signin"}) }, pane)
+	web := e.onPTY(e.env, "tmux", "attach-session", "-t", "=signin")
+	until(t, "the second client", func() bool { return slices.Equal(e.clients(), []string{"signin", "signin"}) }, web.output)
 	if got := e.broker.lines(); len(got) != 0 {
 		t.Fatalf("asked %v while the sign-in runs", got)
 	}
 	os.WriteFile(filepath.Join(e.sdir, "exit"), nil, 0o600)
-	until(t, "back to the outer session", func() bool { return slices.Equal(e.clients(), []string{"outer"}) }, pane)
 	until(t, "the request", func() bool { return len(e.broker.lines()) > 0 }, pane)
 	if got := e.broker.lines(); !slices.Equal(got, []string{"SIGNIN-ENDED"}) {
 		t.Errorf("requests %v, want one SIGNIN-ENDED", got)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if got := e.clients(); len(got) != 0 {
+		t.Errorf("clients %v after the sign-in ended: moved, not ended", got)
+	}
+	for name, p := range map[string]*ptyRun{"the second client": web, "this client": c} {
+		if p.running() {
+			t.Errorf("%s is still attached after the sign-in ended", name)
+		}
+	}
+	if p := pane(); !strings.Contains(p, "tmux attach -t '=outer' returns here") {
+		t.Errorf("no way back said:\n%s", p)
 	}
 }
 

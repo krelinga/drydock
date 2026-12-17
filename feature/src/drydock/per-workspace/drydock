@@ -86,12 +86,17 @@ signin() {
 	[ -d "$folder" ] || die "the recorded workspace folder $folder is not a directory. Restart the workspace from Drydock."
 
 	if in_server; then
-		# Inside tmux: switch this client to the sign-in, and back when it
-		# ends (detach-on-destroy off), then wait here for it to end.
+		# Inside tmux: switch this client to the sign-in, then wait here for
+		# it to end. When it ends tmux detaches every client on it, this one
+		# included — never a session option moving them elsewhere, which
+		# would move a web Sign in attached to the same sign-in too, so its
+		# terminal never ended — and this shell, still running in the
+		# session it came from, asks Drydock.
+		back=$(tmux display-message -p '#S' 2>/dev/null) || back=
+		say "waiting for the sign-in to end (Ctrl-C stops waiting, and Drydock is then not asked to check). When it ends tmux detaches this client: tmux attach -t '=$back' returns here."
 		tmux new-session -A -d -s signin -c "$folder" claude \; \
-			set-option -t =signin: status off \; set-option -t =signin: detach-on-destroy off \; \
+			set-option -t =signin: status off \; \
 			switch-client -t =signin || die "could not start the sign-in in tmux."
-		say "waiting for the sign-in to end (Ctrl-C stops waiting, and Drydock is then not asked to check)."
 		while dtmux has-session -t =signin 2>/dev/null; do
 			sleep 1
 		done

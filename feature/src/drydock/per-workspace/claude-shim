@@ -50,6 +50,11 @@
 set -u
 
 unset DISABLE_AUTOUPDATER CLAUDE_ENV_FILE
+# The five variables that silently disable Remote Control, which must stay
+# unset in every container (CLAUDE.md): every claude this mode runs — the
+# session, Sign in, the sign-in check — comes through here, some from a tmux
+# server whose environment is whoever started it.
+unset ANTHROPIC_BASE_URL DISABLE_TELEMETRY DO_NOT_TRACK CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC DISABLE_GROWTHBOOK
 
 pinned=${DRYDOCK_CLAUDE_PINNED:-}
 if [ -z "$pinned" ] && [ -r /usr/local/drydock/etc/claude-pinned ]; then
