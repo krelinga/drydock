@@ -64,6 +64,123 @@ func TestScreenBareURLAcrossSoftWraps(t *testing.T) {
 	}
 }
 
+// hardBrokenURL is a made-up sign-in URL; cut is it in rows of n columns.
+const hardBrokenURL = "https://example.com/oauth/authorize?code=true&client_id=00000000-1111-2222-3333-444444444444&state=abcdefghijklmnopqrstuvwxyz0123456789"
+
+func cut(u string, n int) []string {
+	var rows []string
+	for len(u) > n {
+		rows, u = append(rows, u[:n]), u[n:]
+	}
+	return append(rows, u)
+}
+
+// drawnBy33a is how tmux 3.3a draws Claude Code's sign-in URL for a client
+// (measured, debian:bookworm): Claude Code printed it in rows of the
+// terminal's width, each with a newline of its own and an OSC 8 link to the
+// whole URL; tmux drops the OSC 8 and places each row by cursor position
+// in one SGR, with the line after it at the first column. sgr is that style
+// ("" for none), rows the URL's rows, from screen row 3.
+func drawnBy33a(sgr string, rows []string, after string) string {
+	var b strings.Builder
+	b.WriteString("\x1b[1;1HBrowser didn't open? Use the url below")
+	b.WriteString("\x1b[3;1H" + sgr)
+	for i, r := range rows {
+		if i > 0 {
+			b.WriteString("\x1b[" + string(rune('3'+i)) + ";1H")
+		}
+		b.WriteString(r)
+	}
+	if sgr != "" {
+		b.WriteString("\x1b[39m")
+	}
+	b.WriteString("\x1b[" + string(rune('3'+len(rows))) + ";1H" + after)
+	return b.String()
+}
+
+// TestScreenBareURLHardBroken: Claude Code's sign-in URL as tmux 3.3a draws
+// it — full-width rows broken by the program, not by autowrap, in its
+// subdued colour — is one link to the whole URL on every row, on the screen
+// and when its first rows have scrolled off, and the line after it is no
+// link. The controls: the same rows with no style, a row whose style changes
+// at the break, and a row that goes on with a space are not run on into the
+// next (each row's own text is its link, if any), so an unstyled URL ending
+// at the edge never takes the next row's text.
+func TestScreenBareURLHardBroken(t *testing.T) {
+	const cols = 50
+	rows := cut(hardBrokenURL, cols)
+	if len(rows) != 3 || len(rows[0]) != cols || len(rows[1]) != cols {
+		t.Fatalf("the fixture must fill two rows exactly: %q", rows)
+	}
+	const subdued = "\x1b[38;5;246m"
+
+	whole := func(name string, snap Snapshot, lines [][]Run) {
+		t.Helper()
+		got := hrefsOf(snap, lines)
+		n := 0
+		for _, r := range rows {
+			if h, ok := got[r]; ok {
+				n++
+				if h != hardBrokenURL {
+					t.Errorf("%s: row %q links to %q, want the whole URL", name, r, h)
+				}
+			}
+		}
+		if n == 0 {
+			t.Errorf("%s: no row of the URL is a link: %q", name, got)
+		}
+	}
+
+	s := NewScreen(cols, 8, nil)
+	feed(s, drawnBy33a(subdued, rows, "Paste code here if prompted >"))
+	snap := s.Snapshot(-1)
+	got := hrefsOf(snap, snap.Lines)
+	for _, r := range rows {
+		if got[r] != hardBrokenURL {
+			t.Errorf("row %q links to %q, want the whole URL", r, got[r])
+		}
+	}
+	if h, ok := got["Paste code here if prompted >"]; ok {
+		t.Errorf("the line after the URL links to %q", h)
+	}
+
+	// Scrolled: the screen keeps only the URL's last row and what follows.
+	s = NewScreen(cols, 8, nil)
+	feed(s, drawnBy33a(subdued, rows, "Paste code here if prompted >"))
+	feed(s, "\x1b[8;1H\r\n\r\n\r\n\r\n")
+	full := s.Snapshot(-1)
+	if len(full.Scrollback) < 4 {
+		t.Fatalf("too little scrolled off: %d rows", len(full.Scrollback))
+	}
+	for _, sbv := range []int{-1, full.SBVersion} {
+		snap := s.Snapshot(sbv)
+		whole("scrolled, screen", snap, snap.Lines)
+	}
+	whole("scrolled, scrollback", full, full.Scrollback)
+
+	for _, c := range []struct {
+		name string
+		in   string
+	}{
+		{"no style", drawnBy33a("", rows, "Paste")},
+		{"the style changes at the break", drawnBy33a(subdued, rows[:1], "\x1b[38;5;174m"+rows[1])},
+		{"a space after the break", drawnBy33a(subdued, rows[:1], " "+rows[1])},
+	} {
+		s := NewScreen(cols, 8, nil)
+		feed(s, c.in)
+		snap := s.Snapshot(-1)
+		got := hrefsOf(snap, snap.Lines)
+		if got[rows[0]] != rows[0] {
+			t.Errorf("%s: the first row links to %q, want its own text", c.name, got[rows[0]])
+		}
+		for text, h := range got {
+			if text != rows[0] {
+				t.Errorf("%s: %q links to %q", c.name, text, h)
+			}
+		}
+	}
+}
+
 // TestScreenBareURLFromScrollback: a URL whose first rows have scrolled off
 // is still the whole URL on the screen's rows, in a snapshot that does not
 // send the scrollback as in one that does.

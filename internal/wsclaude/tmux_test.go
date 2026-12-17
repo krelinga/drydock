@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -230,6 +231,179 @@ func TestTmuxClientDraws(t *testing.T) {
 		if got.link != "" || got.orange == control.orange || got.box || !got.status {
 			t.Errorf("tmux 3.4 with no flags drew %+v; the measurement this fix rests on no longer holds", got)
 		}
+	}
+}
+
+// signInURL is a made-up sign-in URL, longer than signInCols is wide.
+const (
+	signInURL  = "https://example.com/oauth/authorize?code=true&client_id=00000000-1111-2222-3333-444444444444&state=abcdefghijklmnopqrstuvwxyz0123456789"
+	signInCols = 50
+)
+
+// signInRows is signInURL in rows of signInCols.
+func signInRows() []string {
+	var rows []string
+	u := signInURL
+	for len(u) > signInCols {
+		rows, u = append(rows, u[:signInCols]), u[signInCols:]
+	}
+	return append(rows, u)
+}
+
+// signInStandIn writes a stand-in printing the sign-in URL as Claude Code
+// 2.1.289's interactive login prints it (measured on a 50-column PTY): broken
+// by Claude Code itself into rows of the terminal's width, each row in its
+// own OSC 8 link (BEL-ended, with an id) to the whole URL, in colour 246,
+// ended by \r\r\n.
+func signInStandIn(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	b.WriteString(`Browser did not open? Use the url below\r\r\n\r\r\n`)
+	for _, r := range signInRows() {
+		b.WriteString(`\033]8;id=1a2b3c;` + signInURL + `\007\033[38;5;246m` + r + `\033[39m\033]8;;\007\r\r\n`)
+	}
+	b.WriteString(`\r\r\nPaste code here if prompted >\r\r\n`)
+	p := filepath.Join(dir, "signin-standin")
+	if err := os.WriteFile(p, []byte("#!/bin/sh\nprintf '"+b.String()+"'\nexec sleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// urlLinks is the href of each row of signInURL that s shows, by row.
+func urlLinks(s *terminal.Screen) map[string]string {
+	snap := s.Snapshot(-1)
+	got := map[string]string{}
+	for _, row := range snap.Lines {
+		for _, r := range row {
+			for _, u := range signInRows() {
+				if r[0].(string) == u {
+					got[u] = snap.Styles[r[1].(int)].Href
+				}
+			}
+		}
+	}
+	return got
+}
+
+// oneLink reports whether every row of signInURL is shown, each a link to
+// the whole URL.
+func oneLink(got map[string]string) bool {
+	if len(got) != len(signInRows()) {
+		return false
+	}
+	for _, h := range got {
+		if h != signInURL {
+			return false
+		}
+	}
+	return true
+}
+
+// screenOf runs argv as drawn does and returns the rows of signInURL that
+// the Screen shows with their hrefs, once oneLink holds or ten seconds pass,
+// and every byte the client wrote.
+func screenOf(t *testing.T, argv, env []string) (map[string]string, string) {
+	t.Helper()
+	p, err := terminal.StartProc(subproc.Exec{}, subproc.Cmd{Name: argv[0], Args: argv[1:], Env: env}, signInCols, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := terminal.NewScreen(signInCols, 12, func(b []byte) { p.Master.Write(b) })
+	var mu sync.Mutex
+	var raw strings.Builder
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := p.Master.Read(buf)
+			mu.Lock()
+			raw.Write(buf[:n])
+			mu.Unlock()
+			s.Write(buf[:n])
+			if err != nil {
+				return
+			}
+		}
+	}()
+	defer func() {
+		if proc, err := os.FindProcess(p.Pid()); err == nil {
+			proc.Kill()
+		}
+		<-p.Exited()
+		p.Master.Close()
+	}()
+	var got map[string]string
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if got = urlLinks(s); oneLink(got) {
+			break
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return got, raw.String()
+}
+
+// TestTmuxSignInURLIsOneLink: Claude Code's sign-in URL, which it breaks into
+// rows of the terminal's width itself, is one link to the whole URL on every
+// row of Sign in's page — run with no tmux (the control: each row's own OSC
+// 8), through Sign in's tmux client, and through a client that drops OSC 8,
+// as tmux 3.3a (Debian bookworm's) does even with TmuxClient's flags. That
+// last is what the operator saw: tmux places each row by cursor position, so
+// no soft wrap is left, and before the fix the first row linked to its own
+// text alone and the rest to nothing. On tmux 3.2 and later the client that
+// drops OSC 8 is TmuxClient's without hyperlinks; the test checks it sent no
+// OSC 8, so the bare-URL path is the one under test.
+func TestTmuxSignInURLIsOneLink(t *testing.T) {
+	tmux, err := exec.LookPath("tmux")
+	if err != nil {
+		if os.Getenv("DRYDOCK_REQUIRE_TMUX") != "" {
+			t.Fatal("DRYDOCK_REQUIRE_TMUX is set and tmux is not installed")
+		}
+		t.Skip("tmux is not installed")
+	}
+	major, minor := tmuxVersion(t, tmux)
+	root := t.TempDir()
+	prog := signInStandIn(t, root)
+	// A tmux server of its own per run, never the user's (as in
+	// TestTmuxClientDraws).
+	server := func(name string) []string {
+		dir := filepath.Join(root, name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + root, "TERM=xterm", "TMUX_TMPDIR=" + dir}
+		t.Cleanup(func() {
+			cmd := exec.Command(tmux, "kill-server")
+			cmd.Env = env
+			cmd.Run()
+		})
+		return env
+	}
+
+	if got, _ := screenOf(t, []string{prog}, server("control")); !oneLink(got) {
+		t.Fatalf("the stand-in with no tmux: %q", got)
+	}
+
+	signIn := append([]string(nil), SignInArgv...)
+	for i, a := range signIn {
+		if a == "claude" {
+			signIn[i] = prog
+		}
+	}
+	if got, _ := screenOf(t, signIn, server("signin")); !oneLink(got) {
+		t.Errorf("Sign in through tmux %d.%d: %q", major, minor, got)
+	}
+
+	if major < 3 || major == 3 && minor < 2 {
+		return // TmuxClient is -2 -u there, which drops OSC 8: covered above
+	}
+	noLinks := []string{tmux, "-u", "-T", "256,RGB", "new-session", "-A", "-s", SignInSession, prog}
+	got, raw := screenOf(t, noLinks, server("nolinks"))
+	if strings.Contains(raw, "\x1b]8;") || !strings.Contains(raw, signInRows()[1]) {
+		t.Fatalf("the client was to draw the URL with no OSC 8: %q", raw)
+	}
+	if !oneLink(got) {
+		t.Errorf("through a tmux client that drops OSC 8: %q", got)
 	}
 }
 

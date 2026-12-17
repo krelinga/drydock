@@ -998,7 +998,7 @@ func (s *Screen) Snapshot(sbv int) Snapshot {
 	snap := Snapshot{Cols: s.cols, Rows: s.rows, Alt: s.altActive, SBVersion: s.sbVersion, Version: s.version,
 		AppCursor: s.appCursor, Paste: s.bracketedPaste, styleIdx: map[Style]int{}}
 	withSB := sbv != s.sbVersion
-	// Bare URLs are found over whole soft-wrapped lines: the scrollback when
+	// Bare URLs are found over whole lines (joins): the scrollback when
 	// it is sent, or else only its rows that wrap into the screen's first.
 	// The alternate screen continues no scrollback row.
 	var sbLinks, lineLinks [][]string
@@ -1012,7 +1012,7 @@ func (s *Screen) Snapshot(sbv int) Snapshot {
 		from := 0
 		if !withSB {
 			from = n
-			for from > 0 && n-from < maxLinkRows && wrapped(s.scrollback[from-1]) {
+			for from > 0 && n-from < maxLinkRows && joins(s.scrollback[from-1], s.lineAfter(from-1)) {
 				from--
 			}
 		}
@@ -1035,6 +1035,15 @@ func (s *Screen) Snapshot(sbv int) Snapshot {
 		snap.Lines = append(snap.Lines, s.runs(&snap, l, cx, lineLinks[y]))
 	}
 	return snap
+}
+
+// lineAfter is the line after scrollback row i: the next scrollback row, or
+// the screen's first.
+func (s *Screen) lineAfter(i int) []cell {
+	if i+1 < len(s.scrollback) {
+		return s.scrollback[i+1]
+	}
+	return s.lines[0]
 }
 
 // runs renders one line; bare is its cells' bare-URL links (bareLinks), nil

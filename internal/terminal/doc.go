@@ -77,9 +77,12 @@
 // 256 colours, RGB, hyperlinks) and turns its session's status line off.
 //
 // A snapshot adds two things to the screen's text (present.go): an http(s)
-// URL the program printed as bare text is a link, found across soft wraps
-// (autowrap marks a row's last cell), for a tmux older than 3.4 that drops
-// OSC 8; and a single emoji whose default presentation is text (⚠ ✔ ⏺ …)
+// URL the program printed as bare text is a link to the whole URL on every
+// row it spans, for a tmux older than 3.4 that drops OSC 8 — found across
+// soft wraps (autowrap marks a row's last cell) and across a styled URL a
+// program broke at the row's edge itself, as Claude Code breaks its sign-in
+// URL (a row filled to its last column, its last cell and the next row's
+// first URL characters in one style other than the default); and a single emoji whose default presentation is text (⚠ ✔ ⏺ …)
 // gets VS15, so the page never draws it as a colour emoji ignoring its run's
 // colour.
 package terminal
