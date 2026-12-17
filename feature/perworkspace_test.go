@@ -646,6 +646,41 @@ func TestWrapperParksOnTheFifthCrash(t *testing.T) {
 	}
 }
 
+// End lands in the window between a wait loop's `stopping` check (or the job's
+// start) and the recording of the job it then waits on: the trap runs with no
+// child to kill. The wrapper's test-only gap variables hold that window open
+// (the trap runs when the gap's sleep ends), so the signal lands in it every
+// time. The wrapper must still end promptly, not wait out the hour's sleep, the
+// long backoff or the 20 s claude (until Drydock's escalation SIGKILLs it).
+func TestWrapperEndInTheGapBeforeTheJobIsRecorded(t *testing.T) {
+	cases := []struct {
+		name, state string
+		env         []string
+	}{
+		{"hold", "parked", []string{"STANDIN_PLAN=0:1", "DRYDOCK_SESSION_TEST_HOLD_GAP=2"}},
+		{"backoff", "backoff", []string{"STANDIN_PLAN=0:1", "DRYDOCK_SESSION_SLEEP=sleep", "DRYDOCK_SESSION_BACKOFF_START=60", "DRYDOCK_SESSION_TEST_BACKOFF_GAP=2"}},
+		{"start", "running", []string{"STANDIN_PLAN=20:0", "DRYDOCK_SESSION_TEST_START_GAP=2"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			w := startWrapper(t, false, nil, c.env...)
+			w.until(c.state, func() bool { return w.stateIs(c.state) })
+			start := time.Now()
+			if err := w.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			if rc := w.wait(); rc != 0 || !w.stateIs("ended") {
+				t.Fatalf("End in the gap: exit %d, state %q", rc, read(filepath.Join(w.state, "state")))
+			}
+			// The gap is 2 s; the control is that the gap really was held open.
+			if d := time.Since(start); d > 5*time.Second || d < time.Second {
+				t.Fatalf("End took %v, want the 2 s gap and no more than 5 s", d)
+			}
+			w.noneLeft()
+		})
+	}
+}
+
 // End session: SIGTERM stops the loop and reaches claude, promptly.
 func TestWrapperEndForwardsSIGTERM(t *testing.T) {
 	w := startWrapper(t, false, nil, "STANDIN_PLAN=20:0")
