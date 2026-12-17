@@ -32,7 +32,6 @@ import { WORKSPACE_STEPS, type StreamEvent } from '../core/types'
 import { describeError } from '../core/messages'
 import ActionButton from '../components/ActionButton.vue'
 import WorkspaceAction from '../components/WorkspaceAction.vue'
-import WorkspaceIdentityNote from '../components/WorkspaceIdentityNote.vue'
 import { useStreamRefetch } from '../lib/refetch'
 import { relativeTime } from '../core/lib/time'
 import MakeRoom from '../components/MakeRoom.vue'
@@ -42,7 +41,6 @@ import ResourceLine from '../components/ResourceLine.vue'
 import ReadOnlyNote from '../components/ReadOnlyNote.vue'
 import OpenInVSCode from '../components/OpenInVSCode.vue'
 import ClaudeSection from '../components/ClaudeSection.vue'
-import { useIdentityStore } from '../stores/identity'
 import { githubAccess } from '../lib/githubAccess'
 import * as api from '../api/client'
 import type { BuildLogBody } from '../core/types'
@@ -50,7 +48,7 @@ import { diskBreakdown } from '../lib/resources'
 import { capacity } from '../core/lib/capacity'
 import { escapeFormat } from '../core/lib/text'
 import { actionStepTitle, cardStatus, stepTitle, withRoom } from '../core/lib/workspaceCard'
-import { ACTION_STEPS, becameRunning, failedStep, liveAction, runSteps, stopFailed } from '../core/reducer'
+import { ACTION_STEPS, becameRunning, failedStep, liveAction, runSteps, sessionLive, stopFailed } from '../core/reducer'
 import { useStreamStore } from '../stores/stream'
 import { catalogEvent, useCatalogStore } from '../stores/catalog'
 import { deleteKey, rebuildKey, stopKey, useWorkspacesStore } from '../stores/workspaces'
@@ -64,7 +62,7 @@ const id = computed(() => String(route.params.id ?? ''))
 const ws = computed(() => stream.entities.workspaces[id.value] ?? null)
 const deleted = computed(() => stream.entities.gone[id.value] !== undefined)
 const load = computed(() => workspaces.detail[id.value] ?? { status: 'idle', error: null })
-const status = computed(() => (ws.value !== null ? cardStatus(ws.value, stream.entities.identity?.state ?? null, identity.perWorkspace || ws.value.claude !== null) : null))
+const status = computed(() => (ws.value !== null ? cardStatus(ws.value) : null))
 /** The preview the device was opening when authorize sent it here, if it is this workspace's. */
 const openedPreview = computed(() => {
   const q = route.query.preview
@@ -183,8 +181,6 @@ const runRows = computed(() => {
   return names.map((step) => ({ step, title: actionStepTitle(step), rec: r.steps[step] ?? null }))
 })
 const RUN_TITLE: Record<string, string> = { stop: 'Stop', delete: 'Delete' }
-const identity = useIdentityStore()
-
 // Rebuild beside the card's action, where it can work and is not already it:
 // from running or stopped, with no stop in progress (design §5).
 const canRebuild = computed(() => {
@@ -194,17 +190,13 @@ const canRebuild = computed(() => {
   return (w.state === 'running' || w.state === 'stopped') && liveAction(w) === null
 })
 
-// Stop, now that the session half has the card (§6.1): here, beside
-// Rebuild, and it asks first when sessions are live — design §12: the count
-// makes stop an informed action, and "Capacity N" counts the pre-created one.
+// Stop: here, beside Rebuild, and it asks first while the workspace's own
+// Claude Code session is live (design §12: stop is an informed action).
 const canStop = computed(() => {
   const w = ws.value
   return w !== null && w.state === 'running' && liveAction(w) === null && status.value?.action !== 'stop'
 })
-const liveSessions = computed(() => {
-  const s = ws.value?.session
-  return ws.value?.supervisor?.state === 'serving' && s != null && s.capacityUsed !== null ? s.capacityUsed : 0
-})
+const liveSession = computed(() => sessionLive(ws.value?.claude ?? null))
 const stopAsked = ref(false)
 watch(id, () => { stopAsked.value = false })
 
@@ -262,7 +254,6 @@ watch(id, () => {
         <ResourceLine :workspace="ws" />
         <PortCount :workspace="ws" :panel="ws.state !== 'deleting'" />
         <ReadOnlyNote :workspace="ws" />
-        <WorkspaceIdentityNote :state="ws.state" part="waiting" />
         <template v-if="openedPreview">
           <p v-if="ws.state !== 'running'" class="note" data-test="preview-not-running">
             This workspace is not running, so port {{ openedPreview.containerPort }}'s preview cannot answer. It
@@ -273,10 +264,9 @@ watch(id, () => {
             <a :href="openedPreview.url" target="_blank" rel="noopener noreferrer">{{ openedPreview.host }}</a>
           </p>
         </template>
-        <p v-if="status.since" class="note" data-test="waiting-since">Waiting since {{ relativeTime(status.since) }}.</p>
-        <WorkspaceAction :workspace="ws" :action="status.action" :link="status.link" primary />
+        <WorkspaceAction :workspace="ws" :action="status.action" primary />
         <OpenInVSCode :workspace="ws" note />
-        <ClaudeSection v-if="identity.perWorkspace || ws.claude !== null" :workspace="ws" />
+        <ClaudeSection :workspace="ws" />
         <dl class="facts">
           <div><dt>Workspace</dt><dd class="mono">{{ ws.id }}</dd></div>
           <div v-if="ws.containerId"><dt>Container</dt><dd class="mono" :title="ws.containerId">{{ shortId(ws.containerId) }}</dd></div>
@@ -284,16 +274,7 @@ watch(id, () => {
           <div v-if="ws.adopted"><dt>Adopted</dt><dd>Found running after a restart</dd></div>
           <div v-if="breakdown" data-test="disk-breakdown">
             <dt>Disk</dt>
-            <dd>{{ breakdown }}. Deleting the workspace frees it; images and the shared Claude login are not counted.</dd>
-          </div>
-          <div v-if="ws.session?.url"><dt>Environment</dt><dd class="mono">{{ ws.session.environmentId }}</dd></div>
-          <div v-if="ws.session && ws.session.sessions > 0"><dt>Sessions seen</dt><dd>{{ ws.session.sessions }}</dd></div>
-          <div v-if="ws.supervisor && ws.supervisor.restartCount > 0">
-            <dt>Restarts</dt><dd>{{ ws.supervisor.restartCount }}</dd>
-          </div>
-          <div v-if="ws.supervisor">
-            <dt>Session log</dt>
-            <dd><RouterLink :to="{ name: 'workspace-logs', params: { id: ws.id } }" data-test="logs-link">Open the log</RouterLink></dd>
+            <dd>{{ breakdown }}. Deleting the workspace frees it; images are not counted.</dd>
           </div>
         </dl>
       </div>
@@ -373,17 +354,17 @@ watch(id, () => {
       <div v-if="canStop || canRebuild || canDelete || showSheet" class="block" data-test="more-actions">
         <div class="sec-label"><span>Actions</span></div>
         <div v-if="canStop" class="more" data-test="stop-block">
-          <p class="sub">Stop ends the session server and stops the container. The clone survives, and Start brings it back.</p>
-          <template v-if="liveSessions > 0 && !stopAsked">
+          <p class="sub">Stop ends its Claude Code session and stops the container. The clone survives, and Start brings it back.</p>
+          <template v-if="liveSession && !stopAsked">
             <button type="button" class="btn" data-test="stop-ask" @click="stopAsked = true">Stop…</button>
           </template>
           <template v-else>
-            <p v-if="liveSessions > 0" class="sub" data-test="stop-sessions">
-              {{ liveSessions === 1 ? 'One session is' : `${liveSessions} sessions are` }} live. Stopping ends
-              {{ liveSessions === 1 ? 'it' : 'them' }}; unpushed work in the clone and its worktrees survives.
+            <p v-if="liveSession" class="sub" data-test="stop-sessions">
+              Its Claude Code session is running. Stopping ends it; unpushed work in the clone and its worktrees
+              survives.
             </p>
             <ActionButton
-              :label="liveSessions > 0 ? 'Stop and end the sessions' : 'Stop'" :flight-key="stopKey(ws.id)"
+              :label="liveSession ? 'Stop and end the session' : 'Stop'" :flight-key="stopKey(ws.id)"
               :run="() => workspaces.stop(ws!.id)" data-test="stop"
             />
           </template>

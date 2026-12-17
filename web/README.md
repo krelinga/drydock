@@ -21,7 +21,7 @@ path, so it runs *the* reducer, not a similar one. It holds `types.ts` (the wire
 and `resources.ts`, `settle.ts` (each action's `OVER` predicate and its `settles*`, re-exported by
 the stores so no call site names it), `marks.ts` (the in-flight marks, on an injected `Clock`),
 `errors.ts` (`ApiError`, re-exported by `api/client.ts`), `messages.ts` (sentence per error code),
-and `lib/` — `workspaceCard`, `claudeCard`, `capacity`, `identity`, `portDiagnosis`, `time`, `approval` (what a
+and `lib/` — `workspaceCard`, `claudeCard`, `capacity`, `portDiagnosis`, `time`, `approval` (what a
 host-access request says, rendered by the web card and the extension's review document alike)
 and `text` (`escapeFormat`: control, separator and Unicode format characters in
 repository-written text shown as `\uXXXX`, so none can forge a line or reorder what is read),
@@ -79,17 +79,16 @@ for a mark whose request was accepted (its `2xx`) before that snapshot was reque
 whose settling event fell in a `resync` gap; a snapshot showing the action under way keeps it.
 Never clear a mark on the `202` or on the state move written before the action's end. A start
 settles when the workspace leaves its build, as a rebuild does, and a failed stop on its
-annotation. Settings' *Check now* settles on `settlesCheck` (`core/settle.ts`):
-`auth.identity`, `auth.identity_check_failed` or `auth.identity_checked` — the last is the healthy
-press's only answer.
+annotation.
 
 **A workspace job's end settles its press, whatever path it took.** The server ends every
-workspace job — create, start, rebuild, approve, stop, delete, supervisor — with one
+workspace job — create, start, rebuild, approve, stop, delete, and the session's new, end and restart — with one
 `workspace.job` `{kind, outcome}` after its other events, and `mutate` adds one clause to each job
 action's predicate: `settlesJob(id, kind, since)`, a `workspace.job` of that kind for that
 workspace newer than the mark. It changes no entity (the reducer only feeds it), so the `OVER`
 predicates still decide the card and still back the snapshot path. Clone (no workspace id) and
-decline (no job) keep their own rule; *Check now* and the catalog refresh are not workspace jobs.
+decline (no job) keep their own rule; a workspace's *Check now* and the catalog refresh are not
+workspace jobs.
 
 ### Resources
 
@@ -109,13 +108,12 @@ event id. Unknown is *"—"*, never 0; stale says so; memory only for `running`.
   settling event, *"no response yet"* after 10 s and never a failure, refusals by code,
   `in_progress` a note. A workspace's card action (Start, Stop, Rebuild, *Delete again*) is
   `components/WorkspaceAction.vue`, chosen by `core/lib/workspaceCard.ts`.
-- `core/lib/workspaceCard.ts` is §6.1's table as a pure function of both halves: `supervisorHalf()`
-  reads the reducer's supervisor entity (`supervisor.state` events, the views' `supervisor`), never
-  `workspace.state`, and `cardStatus(w, fleet, perWorkspace)` takes the fleet login (`stream.entities.identity`)
-  for §6.6's override: a signed-out fleet leaves the card *Running* with no session action, and
-  *"Waiting on Claude sign-in."* is `WorkspaceIdentityNote`'s alone, never also the card's line. A
-  view with no `supervisor` field (a server older than Phase 5) keeps the workspace half. The
-  environment link is built from an `env_…` id, never taken from the wire.
+- `core/lib/workspaceCard.ts` is §6.1's table as a pure function of the workspace
+  (`cardStatus(w)`): a running workspace is *Running* with Stop, whatever its Claude Code is doing;
+  the session is the Claude Code section's (below). The shared mode's supervisor, session and
+  fleet-login entities are gone: the reducer feeds the kinds that wrote them (`supervisor.state`,
+  `session.status`, `auth.identity*`), which an older install's log still holds, to the activity
+  feed and changes no entity on them.
 - Delete's confirm compares the typed name exactly and sends it as typed; a stuck delete's resume
   asks for nothing. `workspace.action` events are reduced into `Workspace.action`, and `liveAction`
   says whether a stop or delete is still running; a failed stop and a stuck delete are ended by the
@@ -146,26 +144,21 @@ event id. Unknown is *"—"*, never 0; stale says so; memory only for `running`.
   card says nothing (one setting, one message) and nothing is ever shown disabled. A view
   without the field says nothing. The mock's `vscodeHost` plays it (`dev:mock` sets one; specs
   default to a server that says nothing).
-- `components/SignInTerminal.vue` is *Sign in* (frontend §6.2a) in Settings' Claude section: it
-  opens the web terminal, or offers View and End on this device's open one and End on another's
-  (`stores/terminals.ts`, `GET /api/terminals` refetched on `terminal.*`); on Settings the fleet
-  banner drops its link, so its button is the one *Sign in to Claude*. `views/TerminalView.vue`
-  (`/terminal/:id`, lazy) draws the server's frames (`lib/terminal.ts`: the SSE reader, the
+- `views/TerminalView.vue` (`/terminal/:id`, lazy) is a workspace's *Sign in* or *View session*
+  (frontend §6.2a; `stores/terminals.ts`, `GET /api/terminals` refetched on `terminal.*`): it draws the server's frames (`lib/terminal.ts`: the SSE reader, the
   http(s)-only link rule, the fit), sends a line or text as a raw body and a key by name, and
   re-attaches when its stream drops (a new id starts clean; one that ended while the stream was
   down shows its `terminal.ended`, kept off the event stream, or says it ended unseen). Frames
   are never entities. The code-paste handshake it replaced is gone, reducer field and all (S7).
-- **The per-workspace mode** (per-workspace-claude design). The server answers `GET
-  /api/auth/claude` `409 claude_per_workspace`, which `stores/identity.ts` records as
-  `perWorkspace` (configuration, not entity state): no fleet banner, and Settings' Claude section
-  says each workspace signs in on its own card. A workspace's `claude` (its `ClaudeView`) is an
+- **A workspace's own Claude Code** (per-workspace-claude design), the only mode the UI runs:
+  there is no fleet login, and Settings' Claude section says each workspace signs in on its own
+  card. A workspace's `claude` (its `ClaudeView`) is an
   entity field written by views and `workspace.claude` (the whole view each time, newest wins);
   *Restart to apply secret changes* is the server's `secrets_changed` or, live, a `secret.*` event
   newer than the session's start (`reducer.secretsChanged`, the server's rule). `lib/claudeCard.ts`
   maps it to a line and the presses that can work, which `components/ClaudeSection.vue` renders
   (compact on the running card, whole on the workspace's page, the `tmux attach -t drydock` line
-  included); `cardStatus(w, fleet, perWorkspace)` then never offers the shared mode's session
-  server. New, End and Restart session settle on their `workspace.job` (`session_new`,
+  included). New, End and Restart session settle on their `workspace.job` (`session_new`,
   `session_end`, `session_restart`). A *Sign in* that ends signed in starts the session with no
   press (decision 19): no in-flight mark exists for it, so nothing spins, and the card's
   *Starting the session…* is the server's `session_starting` (in the view and on the announcing
@@ -224,7 +217,7 @@ The ports panel (frontend §6.3; port forwarding §13 step 4), on the workspace'
 ## Secrets UI: `src/views/secrets/`, `src/lib/secretRules.ts`
 
 One lazy chunk: the list, the write-only form (`reach` labelled with the literal question), grants
-with the `all_repos` confirm, the two-kinds rotate result, delete.
+with the `all_repos` confirm, the rotate result (the running workspaces still holding the old value), delete.
 
 - Secret entities are written only by `GET /api/secrets` and `secret.*` events. The `PUT`'s 200
   body is used for its `stale` lists and never applied.
@@ -263,13 +256,14 @@ Settings' *API tokens* section (vscode-extension §4.2), `id="tokens"` so `/sett
 
 - It serves the token routes; `tokens` holds the metadata and `tokenValues` each minted token,
   which only the mint's `201` carries, for the canary spec.
-- `supervisor: true` plays the session server (`dev:mock` sets it; specs default to false).
+- It models only the per-workspace mode: a run ends at verify (no session starts on its own), and
+  a workspace's Claude Code is what a spec, or dev:mock's `drydockMock.claude(id, view)`, emits as
+  `workspace.claude`.
 - It serves the workspace routes with the cap and the duplicate check; `scriptMode: 'manual'`
   holds a create's events for a spec to play with `playScript`. `schedule` ends every job's script
   with its `workspace.job`, as the server's `launch` does (a script's `outcome` and `endAt` say
   how and where), and the job a delete cuts off ends `cancelled` after the move to `deleting`,
   before the delete's first sub-step.
-- `loginMode: 'manual'` holds each login phase for `loginReady`/`loginVerdict`.
 - It serves the port routes with the server's refusals and one `port.*` event per mutation;
   `seedPorts` (dev:mock's) declares a listening Vite port and a silent one on the running sample,
   `listening` is what a probe finds answering, and `previewDomain: null` is previews off.
@@ -284,9 +278,4 @@ Settings' *API tokens* section (vscode-extension §4.2), `id="tokens"` so `/sett
   `TestDiscoveryEventsGolden`) and demands the same events at the same scans, so the two cannot
   drift. `scanMode: 'manual'` leaves a rescan's scan to the spec; dev:mock scans every 5 s, and
   `drydockMock.listen(port, bind)` / `unlisten(port)` play a server starting and stopping.
-- It checks identity as the watch does (`startIdentityCheck`/`finishIdentityCheck`/
-  `intervalIdentityCheck`, `identityCheckMode: 'manual'`): silent for an unchanged interval check,
-  `auth.identity_checked` for an unchanged requested one, a press during a check answered by the check queued after it, and
-  `identityWatchStopped` refusing a check `503` as the route does after shutdown. **A mock that
-  announces every check passes specs a real server fails** — keep the mock as strict as the
-  server.
+

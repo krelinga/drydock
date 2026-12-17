@@ -14,7 +14,7 @@ import { freshBackend, settle, useMockApi } from '../test/setup'
 import { playScript, workspaceList, WS_FAILED, WS_RUNNING, type MockBackend } from '../mocks/backend'
 import { useStreamStore } from './stream'
 import {
-  claudeCheckKey, claudeSessionKey, deleteKey, rebuildKey, sessionKey, settlesJob, startKey, stopKey, useWorkspacesStore,
+  claudeCheckKey, claudeSessionKey, deleteKey, rebuildKey, settlesJob, startKey, stopKey, useWorkspacesStore,
 } from './workspaces'
 
 useMockApi()
@@ -38,25 +38,25 @@ function jobEnd(id: string, kind: string, outcome = 'failed', evId?: number): St
 
 describe('a workspace.job ends the press that started its job', () => {
   it('settles a restart whose server path wrote nothing but the end (#86\'s shape), and nothing else does', async () => {
-    freshBackend({ signedIn: true, scriptMode: 'manual', supervisor: true })
+    freshBackend({ signedIn: true, scriptMode: 'manual' })
     const stream = useStreamStore()
     const ws = useWorkspacesStore()
     // Something already on the stream, so "older than the mark" can be said.
     stream.receive({ id: 40, level: 'info', kind: 'token.issued', message: 'x', at: new Date().toISOString() })
-    await ws.restartSession(WS_RUNNING)
-    expect(sessionKey(WS_RUNNING) in stream.inFlight).toBe(true)
+    await ws.restartClaudeSession(WS_RUNNING)
+    expect(claudeSessionKey(WS_RUNNING) in stream.inFlight).toBe(true)
 
     // Another kind's end, for this workspace: not this press.
     stream.receive(jobEnd(WS_RUNNING, 'stop'))
     // This kind's end, for another workspace: not this press either.
-    stream.receive(jobEnd(WS_FAILED, 'supervisor'))
+    stream.receive(jobEnd(WS_FAILED, 'session_restart'))
     // A late one, from before the mark: an earlier press's job.
-    stream.receive(jobEnd(WS_RUNNING, 'supervisor', 'ok', 39))
-    expect(sessionKey(WS_RUNNING) in stream.inFlight).toBe(true)
+    stream.receive(jobEnd(WS_RUNNING, 'session_restart', 'ok', 39))
+    expect(claudeSessionKey(WS_RUNNING) in stream.inFlight).toBe(true)
 
-    // The job's own end — no supervisor.state, no workspace.state — settles it.
-    stream.receive(jobEnd(WS_RUNNING, 'supervisor', 'failed'))
-    expect(sessionKey(WS_RUNNING) in stream.inFlight).toBe(false)
+    // The job's own end — no workspace.claude, no workspace.state — settles it.
+    stream.receive(jobEnd(WS_RUNNING, 'session_restart', 'failed'))
+    expect(claudeSessionKey(WS_RUNNING) in stream.inFlight).toBe(false)
     // And it changed no entity: the workspace is as it was, the event in its feed.
     const w = stream.entities.workspaces[WS_RUNNING]
     expect(w === undefined || w.state === null || w.state === 'running').toBe(true)
@@ -106,18 +106,6 @@ describe('the mock ends every job with one workspace.job, as the server does', (
   }
   const ends = (b: MockBackend, id: string, since: number) =>
     b.events.filter((e) => e.kind === 'workspace.job' && e.workspace_id === id && e.id > since).map((e) => e.data)
-
-  it('a restart whose stop fails ends failed, and its press settles', async () => {
-    const b = freshBackend({ signedIn: true, scriptMode: 'manual', supervisor: true })
-    b.supervisorStopFails = 'stop_failed'
-    const { stream, ws } = await live(b)
-    const mark = b.events.length
-    await ws.restartSession(WS_RUNNING)
-    playScript(b, WS_RUNNING)
-    await settle()
-    expect(ends(b, WS_RUNNING, mark)).toEqual([{ kind: 'supervisor', outcome: 'failed' }])
-    expect(sessionKey(WS_RUNNING) in stream.inFlight).toBe(false)
-  })
 
   it('a rebuild cut off by a delete ends cancelled, after the move to deleting and before the delete\'s first sub-step', async () => {
     const b = freshBackend({ signedIn: true, scriptMode: 'manual' })

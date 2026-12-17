@@ -51,7 +51,7 @@ describe('the card, workspace half (§6.1)', () => {
     expect(cardStatus(withState('stopped')).note).toBe('The clone is intact.')
   })
 
-  it('running claims nothing about a session: the supervisor half is a seam', () => {
+  it('running claims nothing about a session: that is the Claude Code section’s', () => {
     const s = cardStatus(withState('running'))
     expect(s.line).not.toMatch(/session|capacity|claude/i)
     // Its action is the workspace's own, Stop — never a session action.

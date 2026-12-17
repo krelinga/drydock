@@ -49,11 +49,6 @@
 //                      {state, from: state}  ClearDetail: a retry clearing either
 //                                           as it starts (§4.5 #15, #16)
 //   workspace.gone     {}
-//   supervisor.state   {state, from, reason, detail, restart_count}
-//                                           internal/supervisor: the session
-//                                           server's process state (design §8)
-//   session.status     {environment_id, url, capacity_used, capacity_total, sessions}
-//                                           what the server's output announced
 //   workspace.adopted  {container_id}       a known row matched to a container
 //   repo.refreshed     {count, added, removed}
 //   repo.refresh_failed {}                  the reason is in `message`
@@ -67,23 +62,9 @@
 //                                           level error; sent when delivery
 //                                           breaks or the broken set changes
 //   secret.deliverable    {}                the condition cleared
-//   auth.identity      {identity}           internal/identity: the stored verdict
-//                                           changed, or a failing check recovered
-//   auth.identity_check_failed {check_error: {at, problem, message}}
-//                                           the stored state stands
-//   auth.identity_checked {identity}        a check someone asked for found
-//                                           nothing to announce: the same
-//                                           view, last_checked_at moved. It
-//                                           is what settles "Check now" (§4.2)
 //   api_token.created  {token}              internal/auth: a token minted —
 //   api_token.revoked  {token}              or revoked — its metadata, never
 //                                           the token (vscode-extension §4.2)
-//
-// The Claude identity has its own snapshot, `identity` — a GET
-// /api/auth/claude body — and is written by it and the three auth.identity*
-// events, versioned by one id like every field. It is one fleet-wide value,
-// not a per-workspace one: the banner and the card overlay read the same
-// field, which is the whole of frontend §6.6.
 //
 // Resources — memory and disk — have a seventh, `resources`: the stream's
 // named frame, one per sampling round, with no event id (it is a measurement
@@ -118,62 +99,18 @@
 // workspace or repository: if it names a workspace it joins that workspace's
 // feed, and that is all. An unknown kind must never be an error — the server
 // names nothing precisely so a kind the client does not know reaches this
-// branch rather than vanishing (events_routes.go).
+// branch rather than vanishing (events_routes.go). That includes the kinds
+// the retired shared mode wrote (supervisor.state, session.status and the
+// three auth.identity*): an install that ran it keeps those rows in its
+// append-only log and replays them, and they change nothing here.
 
 import {
-  IDENTITY_STATES, WORKSPACE_STATES, WORKSPACE_STEPS, type CatalogView, type ClaudeIdentityBody,
-  type IdentityCheckError, type IdentityState, type InstallationView, type RepoView, type SecretList,
+  WORKSPACE_STATES, WORKSPACE_STEPS, type CatalogView, type InstallationView, type RepoView, type SecretList,
   type SecretMeta, type ApiTokenMeta, type TokenList, type TokenScope, TOKEN_SCOPES, type StepStatus, type StreamEvent, type ApprovalView, type WorkspaceDetail, type WorkspaceList, type WorkspaceState,
-  type WorkspaceView, SUPERVISOR_STATES, type SupervisorState, type HostDiskView, type ResourcesView,
+  type WorkspaceView, type HostDiskView, type ResourcesView,
   type HostHeader, type PortList, type PortView, type DiscoveryState,
 } from './types'
 import { frameParts, mergeHostDisk, mergeResources, type HostDisk, type Resources } from './resources'
-
-/**
- * The shared Claude login as the watch last stored it (design §7.3). Named
- * fields only: nothing about the credential is in the API, and nothing here
- * could hold it.
- */
-export interface ClaudeIdentity {
-  /** Null: no check has ever succeeded — not yet known, never "absent". */
-  state: IdentityState | null
-  accountEmail: string | null
-  /** The access token's expiry: hours, renewed by every refresh. Never a countdown. */
-  expiresAt: string | null
-  /** The login's (the refresh token's) expiry; what `expiring` counts down to. */
-  loginExpiresAt: string | null
-  loggedInAt: string | null
-  lastCheckedAt: string | null
-  volume: string
-  /** The last check's failure, null when it succeeded. */
-  checkError: IdentityCheckError | null
-}
-
-/**
- * The session server's process state (design §8), from `supervisor.state`
- * events and the views' `supervisor`. Its own state machine, beside the
- * workspace's: the card joins the two (lib/workspaceCard.ts).
- */
-export interface Supervisor {
-  state: SupervisorState
-  /** A code (internal/supervisor Reason): the card's sentence is chosen by it, never by `detail`. */
-  reason: string | null
-  /** Drydock's sentence for the reason. Shown, never parsed. */
-  detail: string | null
-  restartCount: number
-  /** When it entered this state: the waiting card's elapsed time. */
-  since: string
-}
-
-/** What the session server announced (`session.status`). */
-export interface SessionStatus {
-  environmentId: string | null
-  /** Built here from the id, never taken from the wire: an href is a capability to send the user somewhere. */
-  url: string | null
-  capacityUsed: number | null
-  capacityTotal: number | null
-  sessions: number
-}
 
 export interface StepInfo {
   name: string
@@ -245,21 +182,6 @@ export interface Workspace {
    * where it was.
    */
   stateEventId: number
-  /** The session server's state, or null when none was ever started. */
-  supervisor: Supervisor | null
-  /**
-   * Whether anything has said what the supervisor is: a supervisor.state
-   * event, or a view carrying the `supervisor` field. A server older than
-   * Phase 5 never sends it, and its running card must not claim "no session"
-   * on the strength of a field it does not have.
-   */
-  supervisorKnown: boolean
-  /** The id of the event (or snapshot position) that last wrote `supervisor`. */
-  supervisorAt: number
-  /** What the server last announced, or null. */
-  session: SessionStatus | null
-  /** The id of the event (or snapshot position) that last wrote `session`. */
-  sessionAt: number
   /**
    * The host-access request a stopped workspace waits on (design §6), or
    * null. Written with `state` and versioned with it: the workspace.state
@@ -276,8 +198,8 @@ export interface Workspace {
   /** The snapshot position that last wrote `vscode`. */
   vscodeAt: number
   /**
-   * The workspace's own Claude Code in the per-workspace mode — its sign-in
-   * and its session — or null (the shared mode, or nothing known yet). Every
+   * The workspace's own Claude Code — its sign-in and its session — or
+   * null when nothing is known yet. Every
    * workspace.claude event carries the whole of it, so the newest wins.
    */
   claude: Claude | null
@@ -552,10 +474,6 @@ export interface Entities {
    * compares a live session's start with.
    */
   secretsChangedAt: string | null
-  /** Null until GET /api/auth/claude or an auth.identity event has been applied. */
-  identity: ClaudeIdentity | null
-  /** The event id (or snapshot position) that last wrote `identity`. */
-  identityAt: number
   /** Each workspace's latest measurements, by id; absent until measured. */
   resources: Record<string, Resources>
   /** The workspace filesystem against the disk limit; null until measured. */
@@ -584,7 +502,6 @@ export type Action =
   | { type: 'workspace'; at: number; view: WorkspaceDetail }
   | { type: 'secrets'; at: number; view: SecretList }
   | { type: 'tokens'; at: number; view: TokenList }
-  | { type: 'identity'; at: number; view: ClaudeIdentityBody }
   | { type: 'resources'; frame: unknown }
   | { type: 'ports'; at: number; workspaceId: string; view: PortList }
 
@@ -611,8 +528,6 @@ export function emptyEntities(): Entities {
     secretFaultAt: 0,
     cap: null,
     secretsChangedAt: null,
-    identity: null,
-    identityAt: 0,
     resources: {},
     hostDisk: null,
     ports: {},
@@ -658,70 +573,7 @@ export function reduce(prev: Entities, action: Action): Entities {
       return applyTokenList(prev, action.at, action.view)
     case 'ports':
       return applyPortList(prev, action.at, action.workspaceId, action.view)
-    case 'identity': {
-      // The body stands unless an identity event newer than it was applied.
-      const lastEventId = Math.max(prev.lastEventId, action.at)
-      let next = prev
-      const identity = prev.identityAt <= action.at ? toIdentity(action.view?.identity) : null
-      if (identity !== null) next = { ...next, identity, identityAt: action.at }
-      if (next === prev) return lastEventId === prev.lastEventId ? prev : { ...prev, lastEventId }
-      return { ...next, lastEventId }
-    }
   }
-}
-
-/**
- * The identity, field by named field. A state outside the five is not
- * guessed at: it is "not known" (null), so an unknown verdict can never be
- * rendered as ok. Returns null for a body that is not an identity at all.
- */
-function toIdentity(v: unknown): ClaudeIdentity | null {
-  if (v === null || typeof v !== 'object') return null
-  const x = v as Record<string, unknown>
-  const state = (IDENTITY_STATES as readonly unknown[]).includes(x.state) ? x.state as IdentityState : null
-  return {
-    state,
-    accountEmail: str(x.account_email),
-    expiresAt: str(x.expires_at),
-    loginExpiresAt: str(x.login_expires_at),
-    loggedInAt: str(x.logged_in_at),
-    lastCheckedAt: str(x.last_checked_at),
-    volume: typeof x.volume === 'string' ? x.volume : '',
-    checkError: toCheckError(x.check_error),
-  }
-}
-
-function toCheckError(v: unknown): IdentityCheckError | null {
-  if (v === null || typeof v !== 'object') return null
-  const x = v as Record<string, unknown>
-  const message = str(x.message)
-  if (message === null) return null
-  return { at: typeof x.at === 'string' ? x.at : '', problem: typeof x.problem === 'string' ? x.problem : '', message }
-}
-
-/**
- * auth.identity and auth.identity_checked replace the identity — the second
- * is the same view with its last_checked_at moved; auth.identity_check_failed
- * sets only its failure.
- */
-function applyIdentityEvent(base: Entities, ev: StreamEvent): Entities {
-  if (ev.id <= base.identityAt) return base
-  const data = ev.data ?? {}
-  if (ev.kind === 'auth.identity' || ev.kind === 'auth.identity_checked') {
-    const identity = toIdentity(data.identity)
-    return identity === null ? base : { ...base, identity, identityAt: ev.id }
-  }
-  if (ev.kind === 'auth.identity_check_failed') {
-    // A failure the body cannot describe is still a failure: the kind is the
-    // fact, and the event's own sentence says it.
-    const checkError = toCheckError(data.check_error) ?? { at: ev.at, problem: '', message: ev.message }
-    const cur: ClaudeIdentity = base.identity ?? {
-      state: null, accountEmail: null, expiresAt: null, loginExpiresAt: null, loggedInAt: null, lastCheckedAt: null, volume: '',
-      checkError: null,
-    }
-    return { ...base, identity: { ...cur, checkError, lastCheckedAt: checkError.at || cur.lastCheckedAt }, identityAt: ev.id }
-  }
-  return base // an auth.* kind from a later phase
 }
 
 /**
@@ -776,7 +628,7 @@ function stub(id: string): Workspace {
     id, repositoryId: null, fullName: null, branch: null, state: null, detail: null, step: null,
     steps: {}, containerId: null, createdAt: null, adopted: false, stateAt: 0, stepAt: 0, containerAt: 0,
     action: null, lastAction: null, stateEventId: 0,
-    supervisor: null, supervisorAt: 0, supervisorKnown: false, session: null, sessionAt: 0, approval: null,
+    approval: null,
     vscode: null, vscodeAt: 0, claude: null, claudeAt: 0,
   }
 }
@@ -907,36 +759,6 @@ export function vscodeConfigured(w: Workspace): boolean | null {
   return w.vscode === null ? null : w.vscode.configured
 }
 
-const ENV_ID = /^env_[A-Za-z0-9]+$/
-
-/** The card's link for an environment id (design §8), or null for anything else. */
-export function environmentURL(id: string | null): string | null {
-  return id !== null && ENV_ID.test(id) ? `https://claude.ai/code?environment=${id}` : null
-}
-
-function toSupervisor(d: Record<string, unknown>, at: string): Supervisor | null {
-  const state = d.state
-  if (typeof state !== 'string' || !(SUPERVISOR_STATES as readonly string[]).includes(state)) return null
-  return {
-    state: state as SupervisorState,
-    reason: str(d.reason),
-    detail: str(d.detail),
-    restartCount: num(d.restart_count) ?? 0,
-    since: typeof d.at === 'string' ? d.at : at,
-  }
-}
-
-function toSession(d: Record<string, unknown>, envFallback: string | null): SessionStatus {
-  const environmentId = str(d.environment_id) ?? envFallback
-  return {
-    environmentId,
-    url: environmentURL(environmentId),
-    capacityUsed: num(d.capacity_used),
-    capacityTotal: num(d.capacity_total),
-    sessions: num(d.sessions) ?? 0,
-  }
-}
-
 function applyEvent(prev: Entities, ev: StreamEvent): Entities {
   if (!Number.isInteger(ev.id) || ev.id <= 0) return prev // not an id the server issues
   const lastEventId = Math.max(prev.lastEventId, ev.id)
@@ -963,7 +785,6 @@ function applyEvent(prev: Entities, ev: StreamEvent): Entities {
   }
   if (ev.kind.startsWith('secret.')) return applySecretEvent(base, ev)
   if (ev.kind === 'api_token.created' || ev.kind === 'api_token.revoked') return applyTokenEvent(base, ev)
-  if (ev.kind.startsWith('auth.identity')) return applyIdentityEvent(base, ev)
 
   const wsId = str(ev.workspace_id)
   if (wsId === null) return base
@@ -994,21 +815,6 @@ function applyEvent(prev: Entities, ev: StreamEvent): Entities {
   const fed = feed === base.feeds[wsId] ? base : { ...base, feeds: { ...base.feeds, [wsId]: feed! } }
 
   if (ev.kind.startsWith('port.')) return applyPortEvent(fed, wsId, ev)
-
-  if (ev.kind === 'supervisor.state' || ev.kind === 'session.status') {
-    const known = fed.workspaces[wsId]
-    const cur = known ?? stub(wsId)
-    let next = cur
-    if (ev.kind === 'supervisor.state' && ev.id > cur.supervisorAt) {
-      const s = toSupervisor(data, ev.at)
-      if (s !== null) next = { ...cur, supervisor: s, supervisorAt: ev.id, supervisorKnown: true }
-    }
-    if (ev.kind === 'session.status' && ev.id > cur.sessionAt) {
-      next = { ...cur, session: toSession(data, cur.session?.environmentId ?? null), sessionAt: ev.id }
-    }
-    if (next === cur && known !== undefined) return fed
-    return { ...fed, workspaces: { ...fed.workspaces, [wsId]: next } }
-  }
 
   if (!ev.kind.startsWith('workspace.')) return fed
   // A job's end (internal/workspace KindJob) says a request is over, which
@@ -1317,24 +1123,6 @@ function mergeView(cur: Workspace | undefined, at: number, v: WorkspaceView): Wo
     : la === null || !isStepStatus(la.status) || str(la.action) === null || str(la.step) === null
       ? null
       : { name: la.action, step: la.step, status: la.status, detail: str(la.detail), at }
-  // The supervisor and session halves, by the same rule. A body without the
-  // fields (an older server) says nothing either way.
-  let supervisor = base.supervisor
-  let supervisorAt = base.supervisorAt
-  const supervisorKnown = base.supervisorKnown || v.supervisor !== undefined
-  if (v.supervisor !== undefined && base.supervisorAt <= at) {
-    supervisor = v.supervisor === null ? null : toSupervisor(v.supervisor as unknown as Record<string, unknown>, v.supervisor.at)
-    supervisorAt = at
-  }
-  let session = base.session
-  let sessionAt = base.sessionAt
-  if ((v.session !== undefined || v.environment_id !== undefined) && base.sessionAt <= at) {
-    const env = str(v.environment_id)
-    session = v.session == null
-      ? (env === null ? null : toSession({}, env))
-      : toSession(v.session as unknown as Record<string, unknown>, env)
-    sessionAt = at
-  }
   // VS Code: only views write it, so the newest view wins. A body without
   // the field (an older server) says nothing either way.
   let vscode = base.vscode
@@ -1354,7 +1142,6 @@ function mergeView(cur: Workspace | undefined, at: number, v: WorkspaceView): Wo
   return {
     ...base,
     vscode, vscodeAt, claude, claudeAt,
-    supervisor, supervisorAt, supervisorKnown, session, sessionAt,
     action: staleRun ? null : base.action,
     lastAction,
     repositoryId: v.repository_id,

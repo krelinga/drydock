@@ -42,17 +42,17 @@
 //                                 reason (deleting it is that one's repair)
 //   drydockMock.fetchSecrets(id)  a workspace fetches its secrets: last access moves,
 //                                 with no event, so only a refetch shows it
-//   drydockMock.needsRestart(id)  a rotation reports that workspace as
-//                                 needs_supervisor_restart (Phase 5's hook)
 //   drydockMock.rotateElsewhere(name)  another device rotates a secret
 //
-// The shared Claude login (Phase 5, design §7.3):
+// A workspace's own Claude Code (per-workspace-claude design):
 //
-//   drydockMock.identity('blanked')   the watch stores a new verdict and says so:
-//                                 ok | expiring | expired | blanked | absent. The
-//                                 fleet banner and every running card follow
-//   drydockMock.identity('expiring', 36 * 3600e3)   the login (refresh token) ends
-//                                 36 hours out; the access token is always ~8 h
+//   drydockMock.claude(id, { signin: 'signed_in', session: 'running' })   the
+//                                 server records a sign-in check or session read:
+//                                 one workspace.claude carrying the whole view
+//                                 (fields not given are null)
+//
+// Ports and previews (port forwarding):
+//
 //   drydockMock.backend.previewDomain = null  previews off: ports listed, none enabled
 //   drydockMock.listen(8080)      something in the running sample's container starts
 //                                 listening on 8080 (0.0.0.0); discovery scans every
@@ -60,15 +60,13 @@
 //                                 nothing else happens (port forwarding §8.2)
 //   drydockMock.listen(9229, '127.0.0.1')   …on loopback: listed, said so
 //   drydockMock.unlisten(8080)    it stops: gone three scans later
-//   drydockMock.identityCheckFails()  a check could not read the volume; the
-//                                 stored state stands and Settings says why
 
 import { setupWorker } from 'msw/browser'
-import type { IdentityState } from '../core/types'
+import type { ClaudeView } from '../core/types'
 import {
-  cloneScript, completeRefresh, emit, failIdentityCheck, handlersFor, identityView, MOCK_PASSWORD, newBackend,
+  cloneScript, completeRefresh, emit, handlersFor, MOCK_PASSWORD, newBackend,
   nextWorkspaceId, recordSecretFetch, scanPorts, scheduleDelete, scheduleStop, secretMeta, secretUndeliverable, seedPorts,
-  setIdentity, WS_RUNNING,
+  WS_RUNNING,
 } from './backend'
 
 /** The server's detail for each refusal dev:mock can force: what internal/secrets would say. */
@@ -90,7 +88,7 @@ const REFUSALS: Record<string, { status: number; message: string; detail?: strin
 }
 
 export async function startMockWorker(): Promise<void> {
-  const backend = newBackend({ supervisor: true, vscodeHost: 'owner@devbox.lan' })
+  const backend = newBackend({ vscodeHost: 'owner@devbox.lan' })
   seedPorts(backend)
   const worker = setupWorker(...handlersFor(backend))
   await worker.start({ onUnhandledFrame: 'bypass', quiet: true })
@@ -158,15 +156,19 @@ export async function startMockWorker(): Promise<void> {
       return secretUndeliverable(backend, name === undefined ? undefined : [{ name, reason }])
     },
     fetchSecrets(id: string) { return recordSecretFetch(backend, id) },
-    needsRestart(id: string) { backend.staleRestart.push(id) },
-    identity(state: IdentityState, loginExpiresInMs?: number) { return setIdentity(backend, identityView(state, loginExpiresInMs)) },
-    identityCheckFails() { return failIdentityCheck(backend) },
+    claude(id: string, view: Partial<ClaudeView>) {
+      const claude: ClaudeView = {
+        signin: null, signin_checked_at: null, session: null, session_started_at: null,
+        session_detail: null, version: null, version_fallback: false, secrets_changed: false, ...view,
+      }
+      return emit(backend, 'workspace.claude', { workspace_id: id, message: 'Recorded what Claude Code said.', data: { claude } })
+    },
     rotateElsewhere(name: string) {
       const s = backend.secrets[name]
       if (s === undefined) return
       s.value = `${s.value}x`
       s.rotated_at = new Date().toISOString()
-      emit(backend, 'secret.rotated', { message: `Rotated the secret ${name}.`, data: { secret: secretMeta(backend, s), stale: { new_commands: [], needs_supervisor_restart: [] } } })
+      emit(backend, 'secret.rotated', { message: `Rotated the secret ${name}.`, data: { secret: secretMeta(backend, s), stale: { new_commands: [] } } })
     },
   }
   ;(window as unknown as { drydockMock: typeof handle }).drydockMock = handle

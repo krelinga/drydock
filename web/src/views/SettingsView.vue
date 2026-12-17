@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // /settings — the device list (design §13.2: "a device list in the UI, and
 // one button that kills all sessions"), the API tokens (vscode-extension
-// §4.2), the shared Claude login (design §7.3) and the catalog refresh. Capacity joins it in a later phase.
+// §4.2), a pointer to where Claude Code is signed in (each workspace's own
+// card) and the catalog refresh.
 //
 // The API offers two revocations, both of which include this device: sign out
 // here, or sign out everywhere. Neither is a surprise — the list marks which
@@ -15,9 +16,6 @@ import { relativeTime } from '../core/lib/time'
 import { useSessionStore } from '../stores/session'
 import { REFRESH_KEY, useCatalogStore } from '../stores/catalog'
 import { useStreamStore } from '../stores/stream'
-import { CHECK_KEY, useIdentityStore } from '../stores/identity'
-import { identitySentence } from '../core/lib/identity'
-import SignInTerminal from '../components/SignInTerminal.vue'
 import ApiTokens from '../components/ApiTokens.vue'
 
 const session = useSessionStore()
@@ -39,25 +37,6 @@ async function refreshCatalog(): Promise<void> {
     await catalog.refresh()
   } catch (e) {
     if (session.status === 'signed-in') refreshError.value = describeError(e)
-  }
-}
-
-// The Claude identity (design §7.3). Loaded by the fleet banner on every
-// screen; this section renders the same reducer field in full. "Check now"
-// is a 202: in flight until the check's event lands.
-const identity = useIdentityStore()
-const id = computed(() => stream.entities.identity)
-// Past the login's recorded end: shown as a passed date, never as "expires … ago".
-const loginDatePassed = computed(() => id.value?.loginExpiresAt != null && Date.parse(id.value.loginExpiresAt) <= Date.now())
-const checkFlight = computed(() => stream.inFlight[CHECK_KEY] ?? null)
-const checkError = ref<string | null>(null)
-
-async function checkNow(): Promise<void> {
-  checkError.value = null
-  try {
-    await identity.check()
-  } catch (e) {
-    if (session.status === 'signed-in') checkError.value = describeError(e)
   }
 }
 
@@ -183,75 +162,14 @@ async function signOut(everywhere: boolean): Promise<void> {
          extension's Create a token in Drydock lands. -->
     <ApiTokens />
 
-    <!-- The shared Claude login (design §7.3, frontend §5). The fleet banner's
-         one Sign in to Claude lands here. -->
-    <!-- The per-workspace mode has no fleet-wide login: each workspace signs
-         in on its own card (per-workspace-claude design). -->
-    <section v-if="identity.perWorkspace" id="claude" class="block" aria-labelledby="claude-h" data-test="claude-per-workspace">
+    <!-- There is no fleet-wide login: each workspace signs in on its own
+         card (per-workspace-claude design). -->
+    <section id="claude" class="block" aria-labelledby="claude-h" data-test="claude-per-workspace">
       <div class="sec-label"><span id="claude-h">Claude</span></div>
       <p class="state-line">
         Each workspace has its own Claude Code login, on a volume of its own: sign in, and start a session, from the
         workspace's card. Deleting a workspace logs it out.
       </p>
-    </section>
-    <section v-else id="claude" class="block" aria-labelledby="claude-h" data-test="claude-identity">
-      <div class="sec-label"><span id="claude-h">Claude</span></div>
-      <p class="state-line" data-test="claude-state">{{ identitySentence(id) }}</p>
-      <dl v-if="id !== null" class="facts">
-        <template v-if="id.accountEmail">
-          <dt>Account</dt><dd data-test="claude-account">{{ id.accountEmail }}</dd>
-        </template>
-        <!-- The login's own end (the refresh token's), when Claude Code
-             recorded one. The access token's expiry is not shown as an
-             expiry: it is hours away after every sign-in and moves with
-             every refresh (design §7.3) — only its lapse, which is
-             informational. -->
-        <template v-if="id.loginExpiresAt && !loginDatePassed">
-          <dt>Login expires</dt>
-          <dd data-test="claude-expires">{{ relativeTime(id.loginExpiresAt) }}</dd>
-        </template>
-        <!-- Past the recorded date the login is not known to be over: the
-             next refresh either works (the date was Claude Code's thirty-day
-             default) or blanks the file, which the banner then says. -->
-        <template v-if="id.loginExpiresAt && loginDatePassed">
-          <dt>Login date passed</dt>
-          <dd data-test="claude-login-date-passed">
-            {{ relativeTime(id.loginExpiresAt) }}. The next refresh either works or signs Claude out, and then this page says so.
-          </dd>
-        </template>
-        <template v-if="id.state === 'expired' && id.expiresAt">
-          <dt>Access token lapsed</dt>
-          <dd data-test="claude-access-lapsed">{{ relativeTime(id.expiresAt) }}</dd>
-        </template>
-        <template v-if="id.loggedInAt">
-          <dt>First seen</dt><dd>{{ relativeTime(id.loggedInAt) }}</dd>
-        </template>
-        <template v-if="id.lastCheckedAt">
-          <dt>Checked</dt><dd data-test="claude-checked">{{ relativeTime(id.lastCheckedAt) }}</dd>
-        </template>
-        <dt>Volume</dt><dd class="mono">{{ id.volume }}</dd>
-      </dl>
-      <div v-if="id?.checkError" class="msg warn" role="status" data-test="claude-check-error">
-        <span class="glyph" aria-hidden="true">!</span>
-        <span>{{ id.checkError.message }} Last tried {{ relativeTime(id.checkError.at) }}.</span>
-      </div>
-      <!-- Sign in (per-workspace-claude design, stage 1): the fleet banner's one Sign in
-           to Claude leads here, and on this page the banner offers no second
-           one — this is it. -->
-      <SignInTerminal />
-      <div class="action">
-        <button
-          type="button" class="btn" data-test="claude-check"
-          :disabled="checkFlight !== null" :aria-busy="checkFlight !== null" @click="checkNow"
-        >
-          <span v-if="checkFlight" class="spinner" aria-hidden="true" />
-          Check now
-        </button>
-        <p class="note">Drydock checks the login every six hours by itself.</p>
-      </div>
-      <div v-if="checkError" class="msg bad" role="alert" data-test="claude-check-refused">
-        <span class="glyph" aria-hidden="true">×</span><span>{{ checkError }}</span>
-      </div>
     </section>
 
     <section class="block" aria-labelledby="catalog-h">
@@ -309,13 +227,6 @@ async function signOut(everywhere: boolean): Promise<void> {
 .note { font-size: 12.5px; color: var(--ink-3); }
 .danger-text { color: var(--bad); border-color: var(--bad); }
 .state-line { font-size: 14px; font-weight: 500; }
-.facts {
-  margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px;
-  font-size: 12.5px; color: var(--ink-2);
-}
-.facts dt { color: var(--ink-3); }
-.facts dd { margin: 0; overflow-wrap: anywhere; }
-.facts .mono { font-family: var(--mono); font-size: 12px; }
 .spinner {
   width: 12px; height: 12px; border-radius: 50%;
   border: 2px solid var(--line); border-top-color: var(--ink-2);
