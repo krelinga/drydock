@@ -142,6 +142,44 @@ on_term() {
 trap on_term TERM HUP
 trap '' INT QUIT
 
+# adopt: record the background job just started as $child, and honour an End
+# that arrived before the record existed. on_term kills the *recorded* child,
+# so a TERM landing between the `&` and `child=$!` (or before the `&`, after a
+# `stopping` check) found nothing to kill and set stopping=1 for a loop that
+# was about to wait on a fresh job. Re-reading stopping after the assignment
+# closes every interleaving: a trap that ran earlier left stopping=1, which we
+# see here and act on; one that runs later sees $child and kills it itself; one
+# that runs between the assignment and the test does both, and killing twice is
+# harmless. Either way wait_child then returns at once. Every caller of
+# wait_child adopts first.
+#
+# The kill is sent twice, a moment apart: a job signalled in the instants
+# after fork, before the shell has cleared its inherited traps, runs the
+# trap's handler in the child and is not terminated (measured with dash: the
+# TERM is swallowed and the job lives on, an hour for hold's sleep). By the
+# second kill the job is past that and takes the default action. The job is
+# not yet waited for, so its pid cannot have been reused.
+adopt() {
+	child=$!
+	if [ "$stopping" != 0 ]; then
+		kill -TERM "$child" 2>/dev/null
+		sleep 0.1 2>/dev/null
+		kill -TERM "$child" 2>/dev/null
+	fi
+	return 0
+}
+
+# gap NAME: test-only. Sleeps the number of seconds in DRYDOCK_SESSION_TEST_NAME_GAP
+# when that is set, so a test can land End in the window each caller names.
+# Never set in production.
+gap() {
+	case $1 in
+	hold) [ -z "${DRYDOCK_SESSION_TEST_HOLD_GAP:-}" ] || sleep "$DRYDOCK_SESSION_TEST_HOLD_GAP" ;;
+	backoff) [ -z "${DRYDOCK_SESSION_TEST_BACKOFF_GAP:-}" ] || sleep "$DRYDOCK_SESSION_TEST_BACKOFF_GAP" ;;
+	start) [ -z "${DRYDOCK_SESSION_TEST_START_GAP:-}" ] || sleep "$DRYDOCK_SESSION_TEST_START_GAP" ;;
+	esac
+}
+
 # wait_child: waits for $child, sets rc; a wait cut short by a trapped
 # signal (status over 128) waits again.
 wait_child() {
@@ -152,6 +190,12 @@ wait_child() {
 		if [ "$rc" -le 128 ] || [ "$caught" = 0 ]; then
 			return 0
 		fi
+		# on_term's own kill can be lost to the same post-fork window as
+		# adopt's, so an End that cut this wait short signals again.
+		if [ "$stopping" != 0 ]; then
+			sleep 0.1 2>/dev/null
+			kill -TERM "$child" 2>/dev/null
+		fi
 	done
 }
 
@@ -160,8 +204,9 @@ hold() {
 	state parked
 	echo "$1" >&2
 	while [ "$stopping" = 0 ]; do
+		gap hold
 		sleep 3600 &
-		child=$!
+		adopt
 		wait_child
 		child=''
 	done
@@ -183,6 +228,7 @@ while :; do
 	state running
 	start=$(date +%s)
 	rm -f "$dir/fetched"
+	gap start
 	(
 		eval "$(drydock-secrets export || echo exit 69)"
 		: >"$dir/fetched"
@@ -199,7 +245,7 @@ while :; do
 		log "start $n $mode which=${w%% *}"
 		exec "$claude" "$@" 0<&3 3<&-
 	) &
-	child=$!
+	adopt
 	wait_child
 	child=''
 	dur=$(($(date +%s) - start))
@@ -233,8 +279,9 @@ while :; do
 	fi
 	state backoff
 	log "backoff ${delay}s after crash $crashes of $park"
+	gap backoff
 	$nap "$delay" &
-	child=$!
+	adopt
 	wait_child
 	child=''
 	if [ "$stopping" = 1 ]; then
