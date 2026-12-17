@@ -109,9 +109,6 @@ func TestViteHMRThroughThePreviewProxy(t *testing.T) {
 	key := filepath.Join(dir, "app.pem")
 	os.WriteFile(key, githubtest.KeyPEM(t), 0o400)
 	cfg := config.Default()
-	// The shared mode, retired at serve's boundary (cmd/drydock) but still
-	// run by the server package until the flag goes (stage 3's PR 3).
-	cfg.ClaudeMode = config.ClaudeShared
 	cfg.DiskLimitPercent = 100
 	cfg.UIOrigin, cfg.UIHost, cfg.PreviewDomain = "https://drydock.test", "drydock.test", "drydock-preview.test"
 	cfg.DatabasePath = filepath.Join(dir, "drydock.db")
@@ -120,14 +117,13 @@ func TestViteHMRThroughThePreviewProxy(t *testing.T) {
 	cfg.SocketGroup, cfg.LabelPrefix = g.Name, p
 	cfg.GitHubAppID, cfg.GitHubAppKey, cfg.GitHubAPI = 4242, key, f.URL
 	cfg.BotName, cfg.BotEmail = "krelinga-drydock-dev[bot]", botEmail
-	cfg.Feature, cfg.ClaudeVolume = newFeatureRegistry(t).Drydock, claudeVolume(p)
+	cfg.Feature = newFeatureRegistry(t).Drydock
 
 	srv, err := newServer(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv.Provisioner.Cloner.BaseURL = f.URL
-	noLogin(t, srv.DB.DB, cfg.ClaudeVolume)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ctx) }()

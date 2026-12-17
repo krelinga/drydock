@@ -35,7 +35,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/krelinga/drydock/internal/classify"
+	"github.com/krelinga/drydock/internal/claudeimage"
 )
 
 func logArgv(state, name string, args []string) {
@@ -436,7 +436,7 @@ func devExec(folder string, args []string) int {
 		}
 		return 1
 	case strings.Contains(joined, " claude --version "):
-		fmt.Printf("%s (Claude Code)\n", classify.ClaudeCodeVersion)
+		fmt.Printf("%s (Claude Code)\n", claudeimage.ClaudeCodeVersion)
 		return 0
 	}
 	return 0

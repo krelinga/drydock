@@ -23,7 +23,7 @@ func stragglingRun(t *testing.T, srv *Server, serve func() *running, after func(
 	t.Helper()
 	entered := make(chan string, 1)
 	var once sync.Once
-	srv.Provisioner.StartSupervisor = func(ctx context.Context, w workspace.Workspace) error {
+	srv.Provisioner.StartClaude = func(ctx context.Context, w workspace.Workspace) error {
 		once.Do(func() { entered <- w.ID })
 		<-ctx.Done()
 		after(w.ID)

@@ -15,7 +15,7 @@ import (
 // claudeMode prints the recorded Claude Code mode, and nothing else. The
 // setter the switch between modes used (per-workspace-claude design,
 // *Operations*) is retired with the shared mode: an argument is refused,
-// naming v0.26.1 (lastSharedRelease), whose setter still runs and knows the
+// naming v0.26.1 (store.LastSharedRelease), whose setter still runs and knows the
 // database's schema. The print may say shared: the installer asks it to
 // refuse such a database before it replaces anything.
 func claudeMode(args []string, stdout, stderr io.Writer) int {

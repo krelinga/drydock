@@ -67,12 +67,12 @@ const STATE_LABEL: Record<string, string> = {
 export const STEP_LABEL: Record<string, string> = {
   allocate: 'allocating', clone: 'cloning', resolve_config: 'resolving config',
   credential_volume: 'preparing credentials', broker_socket: 'opening the broker socket',
-  up: 'starting the container', verify: 'verifying', session_server: 'starting the session server',
+  up: 'starting the container', verify: 'verifying', session_server: 'starting Claude Code',
 }
 
 /** A stop's or a delete's sub-steps as the card says them: "Stopping · stopping the container…". */
 export const ACTION_STEP_LABEL: Record<string, string> = {
-  session_server: 'stopping the session server', container: 'stopping the container',
+  session_server: 'stopping Claude Code', container: 'stopping the container',
   containers: 'removing the containers', broker_socket: 'closing GitHub access', files: 'removing the clone',
   claude_volume: 'removing the Claude Code volume', claude_logout: 'logging Claude Code out',
 }

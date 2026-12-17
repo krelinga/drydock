@@ -415,7 +415,7 @@ func (e env) stepEvents(t *testing.T, id string) []stepEv {
 	return out
 }
 
-const closedStep8 = "The session server step failed: " + InterruptedStep
+const closedStep8 = "The Claude Code start step failed: " + InterruptedStep
 
 // TestRunClosesAStepLeftStarted: a running workspace whose step 8 was left
 // started by a process that died inside it — the hard-kill case nothing else

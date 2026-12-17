@@ -45,9 +45,6 @@ type TerminalRoutes struct {
 	// (terminal.Manager.OwnerAlive), stream or no stream; the stream ends
 	// with the relay's last frame.
 	Heartbeat time.Duration
-	// PerWorkspace is the per-workspace mode: a sign-in is a workspace's,
-	// and open requires its workspace_id; in the shared mode it refuses one.
-	PerWorkspace bool
 }
 
 // Handlers returns the map Build consumes, keyed by route Name.
@@ -65,8 +62,7 @@ func (tr TerminalRoutes) Handlers() map[string]http.HandlerFunc {
 // Stable codes for the terminal's refusals.
 const (
 	// CodeTooManyTerminals: this device already holds as many terminals as
-	// one may. Unreachable under the shared layout, whose one kind is one
-	// key (in_progress comes first); stage 2's per-workspace kind reaches it.
+	// one may.
 	CodeTooManyTerminals = "too_many_terminals"
 	// CodeTerminalNotRunning: the program has not started yet; try again.
 	CodeTerminalNotRunning = "terminal_not_running"
@@ -116,28 +112,17 @@ func (tr TerminalRoutes) open(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<10))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		WriteError(w, http.StatusBadRequest, CodeBadRequest, `The body must be {"kind": "signin", "cols": n, "rows": n}.`, "")
+		WriteError(w, http.StatusBadRequest, CodeBadRequest, `The body must be {"kind": "signin", "workspace_id": id, "cols": n, "rows": n}.`, "")
 		return
 	}
 	kind := terminal.Kind(req.Kind)
-	switch {
-	case kind == terminal.KindSignIn:
-	case kind == terminal.KindSession && tr.PerWorkspace:
-	case tr.PerWorkspace:
+	if kind != terminal.KindSignIn && kind != terminal.KindSession {
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, `A terminal is "signin" or "session".`, "")
 		return
-	default:
-		WriteError(w, http.StatusBadRequest, CodeBadRequest, `The only terminal is "signin".`, "")
-		return
 	}
-	// The shared mode's sign-in is fleet-wide; the per-workspace mode's is a
-	// workspace's, in its own container.
-	switch {
-	case tr.PerWorkspace && !workspace.ValidID(req.WorkspaceID):
-		WriteError(w, http.StatusBadRequest, CodeBadRequest, `Terminals are per workspace in this mode: give its "workspace_id".`, "")
-		return
-	case !tr.PerWorkspace && req.WorkspaceID != "":
-		WriteError(w, http.StatusBadRequest, CodeBadRequest, "Sign in is fleet-wide in this mode: it takes no workspace.", "")
+	// A terminal is a workspace's, in its own container.
+	if !workspace.ValidID(req.WorkspaceID) {
+		WriteError(w, http.StatusBadRequest, CodeBadRequest, `Terminals are per workspace: give its "workspace_id".`, "")
 		return
 	}
 	v, err := tr.Terminals.Open(r.Context(), terminal.OpenRequest{Owner: who, Kind: kind, WorkspaceID: req.WorkspaceID,

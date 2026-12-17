@@ -2,18 +2,21 @@ package container_test
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"os"
 	"os/exec"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/krelinga/drydock/internal/config"
 	"github.com/krelinga/drydock/internal/container"
+	"github.com/krelinga/drydock/internal/workspace"
 )
 
-// TestTheOwnerHelperAgainstRealDocker: §6 step 4's owner helper, which the
-// login calls too, against a real volume.
+// TestTheOwnerHelperAgainstRealDocker: §6 step 4's owner helper, run as it
+// makes a workspace's own config volume, against a real volume.
 //
 //   - A fresh volume is Drydock's uid, 0700, with the marker in it.
 //   - An empty volume another uid owns — what a non-vscode first workspace
@@ -26,10 +29,17 @@ func TestTheOwnerHelperAgainstRealDocker(t *testing.T) {
 	needDocker(t)
 	pullImage(t, config.DefaultCleanupImage)
 	p := prefix(t)
-	vol := claudeVolume(p)
-	t.Cleanup(func() { exec.Command("docker", "volume", "rm", "-f", vol).Run() })
 	ctx := context.Background()
 	m := manager(p)
+	ws, err := workspace.NewID(time.Now(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vol, err := m.WorkspaceClaudeVolume(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { exec.Command("docker", "volume", "rm", "-f", vol).Run() })
 	in := func(script string) string {
 		t.Helper()
 		return docker(t, "run", "--rm", "--network", "none", "--mount", "type=volume,source="+vol+",target=/v",
@@ -38,7 +48,7 @@ func TestTheOwnerHelperAgainstRealDocker(t *testing.T) {
 	state := func() string { return in("stat -c '%u %a' /v; ls -A /v") }
 	ours := strconv.Itoa(os.Getuid()) + " 700\n.drydock-volume"
 
-	if _, err := m.EnsureClaudeVolume(ctx, vol); err != nil {
+	if _, _, err := m.EnsureWorkspaceClaudeVolume(ctx, ws); err != nil {
 		t.Fatal(err)
 	}
 	if got := state(); got != ours {
@@ -49,7 +59,7 @@ func TestTheOwnerHelperAgainstRealDocker(t *testing.T) {
 	if got := state(); got != "1500 700" {
 		t.Fatalf("setup: %q", got)
 	}
-	if _, err := m.EnsureClaudeVolume(ctx, vol); err != nil {
+	if _, _, err := m.EnsureWorkspaceClaudeVolume(ctx, ws); err != nil {
 		t.Fatalf("an empty volume another uid owns: %v", err)
 	}
 	if got := state(); got != ours {
@@ -57,7 +67,7 @@ func TestTheOwnerHelperAgainstRealDocker(t *testing.T) {
 	}
 
 	in("echo '{}' > /v/.claude.json && chown -R 1500:1500 /v")
-	_, err := m.EnsureClaudeVolume(ctx, vol)
+	_, _, err = m.EnsureWorkspaceClaudeVolume(ctx, ws)
 	var oe *container.VolumeOwnerError
 	if !errors.As(err, &oe) || oe.OwnerName() != "uid 1500" {
 		t.Fatalf("a written volume another uid owns: %v", err)

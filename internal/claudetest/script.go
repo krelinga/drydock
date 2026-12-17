@@ -24,8 +24,7 @@
 // anything typed at a gate or a serving server, a missing PTY. Every file it
 // replays is pinned by SHA-256 in Pinned, so a re-record stops it until it is
 // re-derived. Install builds and scripts it; Start runs it on a PTY;
-// Events/NoViolations read its log. internal/pty is the PTY itself, usable by
-// the supervisor too.
+// Events/NoViolations read its log. internal/pty is the PTY itself.
 package claudetest
 
 import (
@@ -36,7 +35,7 @@ import (
 
 // Version is the Claude Code version fakeclaude impersonates, and the only one:
 // a script asking for any other makes it refuse to run rather than pretend.
-// It must equal classify.ClaudeCodeVersion, which the contract test asserts —
+// It must equal claudeimage.ClaudeCodeVersion, which the contract test asserts —
 // so a corpus bump that forgets this file fails loudly.
 const Version = "2.1.289"
 
@@ -60,14 +59,6 @@ const (
 	FixtureServe          = "env-status-block"           // the whole run, through SIGTERM
 	FixtureServeRunning   = "session-url-osc8"           // its pre-shutdown prefix
 	FixtureDelayedSession = "session-ids-delayed"        // synthetic
-	FixtureModelOutputID  = "session-id-in-model-output" // synthetic
-	FixtureHangTrust      = "hang-untrusted-tty"
-	FixtureHangDialog     = "hang-remote-dialog-tty" // synthetic
-	FixtureCrash          = "crash-after-start"      // synthetic
-	FixtureRefuseWait     = "refusal-409"
-	FixtureRefuseTrust    = "refusal-not-trusted"
-	FixtureRefuseOrg      = "refusal-no-organization"
-	FixtureRefuseCmdline  = "refusal-bad-commandline"
 )
 
 // Pinned is the SHA-256 of every corpus file fakeclaude replays, keyed by its
@@ -84,14 +75,6 @@ var Pinned = map[string]string{
 	"transcripts/claude-2.1.289/env-status-block":           "daa8296a92abc0708f4a77c8c04a45bf3c4287531507871999678601ec5a76e5",
 	"transcripts/claude-2.1.289/session-url-osc8":           "9f545ef00857c2cc6986e6076db3532bce4d16ccf61648eefe9943811809eb3b",
 	"transcripts/claude-2.1.289/session-ids-delayed":        "3633e8786adbbe4975e3b1908c16935dfec3d47376b5d71cd417c1e3abd5c25e",
-	"transcripts/claude-2.1.289/session-id-in-model-output": "c1f218ca2c5f115cea086bb01ca7ca4d00ea537bd1454f7e0485bf41c6f547ae",
-	"transcripts/claude-2.1.289/hang-untrusted-tty":         "f371dc45e51441618b760899e6c79c22919bf3eb7aa1e6b9c4a2e3ab3f010221",
-	"transcripts/claude-2.1.289/hang-remote-dialog-tty":     "0fc514759738aba98ab8242b4be936825cfaea1fcb81052c30f84769924a2e8c",
-	"transcripts/claude-2.1.289/crash-after-start":          "6a67a5354d460bd999e65fbebad6bf8e463d2ace062ac81cc2b03ec9a9c56719",
-	"transcripts/claude-2.1.289/refusal-409":                "b1f7537ea09fb63ac2c9fb8b988e22348a8c516056b708f803c3150e1d657adf",
-	"transcripts/claude-2.1.289/refusal-not-trusted":        "3d2d118900a91d59edcdf63b17c3f9993a4705409d355e856e02fad455496b4a",
-	"transcripts/claude-2.1.289/refusal-no-organization":    "3771d762057c4dbbfb82db041616c6a9e7041c980b117ea3123b6087025429b7",
-	"transcripts/claude-2.1.289/refusal-bad-commandline":    "63021740f909cce14bb8bba3186d110aa2368ebb0230f84b2bb61aae797999dd",
 	"authstatus/absent.json":                                "6a94f1f27264898c35e84630e13fe9d603b6efc641e618f0ca8e54e6d579805a",
 	"authstatus/blanked.json":                               "6a94f1f27264898c35e84630e13fe9d603b6efc641e618f0ca8e54e6d579805a",
 	"authstatus/expired.json":                               "90ccc588f8e647d7c9c6cc892d69ef0f9f6a5a0dd21683bbd1cf181cdbe096c0",
@@ -165,11 +148,8 @@ type Login struct {
 
 // AuthStatus scripts `claude auth status --json`.
 type AuthStatus struct {
-	// Shape is one of the four recorded documents — absent, valid, expired,
-	// blanked — or "from-config", which reads $CLAUDE_CONFIG_DIR/.credentials.json
-	// and answers as 2.1.289 was measured to: no file → absent, blanked
-	// tokens → blanked, tokens present → valid *whatever the expiry*, since
-	// auth status ignores it (testing §7, Identity).
+	// Shape is one of the four recorded documents: absent, valid, expired,
+	// blanked.
 	Shape string `json:"shape"`
 }
 
@@ -190,45 +170,21 @@ const (
 	// RCServeDelayedSession replays session-ids-delayed: a second session
 	// announced SessionDelay after the first.
 	RCServeDelayedSession RCMode = "serve-delayed-session"
-	// RCServeModelOutputID serves, then after SessionDelay writes a
-	// `session_…` id as model prose — the false positive discovery must
-	// reject.
-	RCServeModelOutputID RCMode = "serve-model-output-id"
-	// The four startup refusals: the recorded message, on stderr, exit 1
-	// after ExitAfter. All four exit 1 — exit status is not a discriminator.
-	RCRefuseWaitRegistration RCMode = "refuse-wait-registration"
-	RCRefuseNotTrusted       RCMode = "refuse-not-trusted"
-	RCRefuseNoOrganization   RCMode = "refuse-no-organization"
-	RCRefuseBadCommandLine   RCMode = "refuse-bad-commandline"
-	// RCHangTrust: on a PTY, `Trust <dir>? [y/N]` and then nothing, ever.
-	// Redirected, the same case exits 1 with `Workspace not trusted`, as
-	// measured.
-	RCHangTrust RCMode = "hang-trust"
-	// RCHangRemoteDialog: `Enable Remote Control? (y/n)` and then nothing.
-	// Synthetic: no recording exists.
-	RCHangRemoteDialog RCMode = "hang-remote-dialog"
-	// RCCrash: the start of a serve, then exit 1 after ExitAfter with no
-	// refusal message — an ordinary crash, for the restart budget.
-	RCCrash RCMode = "crash"
 )
 
 // Step is one stretch of a remote-control script. Each invocation of
 // `claude remote-control` runs the current step; a step ends after Times
 // invocations or once For has passed since its first, and the last step
-// repeats forever. So `[{crash, times:2}, {serve}]` is a crash loop that
-// recovers, and `[{refuse-wait-registration, for:"3s"}, {serve}]` is a
-// registration that lapses after a span the test chose — the supervisor must
-// not have the span coded into it (testing §8.4).
+// repeats forever. The serve modes stay as frozen rendering fixtures (the
+// terminal screen and Spike 11's harness replay them); the shared mode's
+// refusal, hang and crash modes went with its supervisor.
 type Step struct {
 	Mode  RCMode   `json:"mode"`
 	Times int      `json:"times,omitempty"`
 	For   Duration `json:"for,omitzero"`
 	// SessionDelay: for the serve modes, the pause before the session
-	// announcement (or the model's prose).
+	// announcement.
 	SessionDelay Duration `json:"session_delay,omitzero"`
-	// ExitAfter: for refusals and crash, the pause before exiting. The real
-	// wait refusal says "Exiting in about 50 seconds."
-	ExitAfter Duration `json:"exit_after,omitzero"`
 }
 
 // Duration is a time.Duration that reads and writes as "1.5s".

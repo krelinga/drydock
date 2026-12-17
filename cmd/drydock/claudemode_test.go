@@ -10,9 +10,26 @@ import (
 	"testing"
 	"time"
 
-	"github.com/krelinga/drydock/internal/config"
 	"github.com/krelinga/drydock/internal/store"
 )
+
+// sharedDB writes a database that reads as having recorded the shared mode,
+// as no current code path can write one (migration 13's CHECK): an instance
+// table from before migration 10 with its row, which store.RecordedClaudeMode
+// reads as shared, as that migration would have recorded it.
+func sharedDB(t *testing.T, path string) {
+	t.Helper()
+	raw, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	for _, s := range []string{`CREATE TABLE instance (id INTEGER PRIMARY KEY)`, `INSERT INTO instance (id) VALUES (1)`} {
+		if _, err := raw.Exec(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 // TestClaudeModeCommand: claude-mode only reads. It prints the recorded mode
 // — shared included, which the installer must be able to read to refuse it —
@@ -64,51 +81,58 @@ func TestClaudeModeCommand(t *testing.T) {
 		t.Fatalf("before the first boot = %d %q %q; want nothing on stdout", rc, out, errOut)
 	}
 
-	// A database v0.26.1 left recording shared, beside a running server
-	// holding the lock: read as shared (the installer's question).
+	// A database recording per-workspace, beside a running server holding
+	// the lock: read (the installer's question).
 	running, err := store.Open(ctx, path) // stands in for a live `drydock serve`
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := running.ClaimInstance(ctx, "drydock", "shared", time.Now()); err != nil {
+	if err := running.ClaimInstance(ctx, "drydock", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if rc, out, errOut := run(); rc != 0 || out != "shared\n" {
-		t.Errorf("print while serving = %d %q %q, want shared", rc, out, errOut)
+	if rc, out, errOut := run(); rc != 0 || out != "per-workspace\n" {
+		t.Errorf("print while serving = %d %q %q, want per-workspace", rc, out, errOut)
 	}
 	running.Close()
-	// The setter is refused on it, and the mode it recorded stays.
-	if rc, _, errOut := run("per-workspace"); rc != 2 || !strings.Contains(errOut, "retired after v0.26.1") {
-		t.Errorf("the setter on a shared database = %d %q, want a refusal", rc, errOut)
+
+	// A database an older Drydock left recording shared: read as shared, so
+	// the installer can refuse it. The setter is refused on it, and the mode
+	// it recorded stays.
+	old := filepath.Join(t.TempDir(), "old.db")
+	sharedDB(t, old)
+	var o, e bytes.Buffer
+	if rc := claudeMode([]string{"--db", old}, &o, &e); rc != 0 || o.String() != "shared\n" {
+		t.Errorf("print of a shared database = %d %q %q, want shared", rc, o.String(), e.String())
 	}
-	if rc, out, _ := run(); rc != 0 || out != "shared\n" {
-		t.Errorf("print after the refused setter = %d %q, want shared still", rc, out)
+	o.Reset()
+	e.Reset()
+	if rc := claudeMode([]string{"--db", old, "per-workspace"}, &o, &e); rc != 2 || !strings.Contains(e.String(), "retired after v0.26.1") {
+		t.Errorf("the setter on a shared database = %d %q, want a refusal", rc, e.String())
+	}
+	o.Reset()
+	if rc := claudeMode([]string{"--db", old}, &o, &e); rc != 0 || o.String() != "shared\n" {
+		t.Errorf("print after the refused setter = %d %q, want shared still", rc, o.String())
 	}
 }
 
 // TestServeRefusesTheSharedMode: serve's boundary, after its flags and
-// before store.Open, refuses --claude-mode shared and a database that
-// recorded shared — v0.26.1's, or one from before migration 10 with an
-// instance row — without touching the file. Its controls, in the same
+// before store.Open, refuses a database that recorded shared (one from
+// before migration 10 with an instance row reads so) without touching the
+// file. Its controls, in the same
 // function: no file (fresh), a fresh database, one recording per-workspace
 // and one from before migration 10 with no instance row all pass.
 func TestServeRefusesTheSharedMode(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	check := func(path string, mode config.ClaudeMode) error {
-		cfg := config.Default()
-		cfg.DatabasePath = path
-		cfg.ClaudeMode = mode
-		return checkClaudeModeBoundary(ctx, cfg)
-	}
-	claimed := func(name, mode string) string {
+	check := func(path string) error { return checkClaudeModeBoundary(ctx, path) }
+	claimed := func(name string, claim bool) string {
 		p := filepath.Join(dir, name)
 		db, err := store.Open(ctx, p)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if mode != "" {
-			if err := db.ClaimInstance(ctx, "drydock", mode, time.Now()); err != nil {
+		if claim {
+			if err := db.ClaimInstance(ctx, "drydock", time.Now()); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -134,17 +158,13 @@ func TestServeRefusesTheSharedMode(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		path string
-		mode config.ClaudeMode
 		want string // "" passes
 	}{
-		{"no file: fresh", missing, config.ClaudePerWorkspace, ""},
-		{"a fresh database", claimed("fresh.db", ""), config.ClaudePerWorkspace, ""},
-		{"recorded per-workspace", claimed("pw.db", "per-workspace"), config.ClaudePerWorkspace, ""},
-		{"before migration 10, no instance row", old("old-empty.db"), config.ClaudePerWorkspace, ""},
-		{"--claude-mode shared, no file", missing, config.ClaudeShared, "retired after v0.26.1"},
-		{"--claude-mode shared, per-workspace database", filepath.Join(dir, "pw.db"), config.ClaudeShared, "retired after v0.26.1"},
-		{"recorded shared", claimed("shared.db", "shared"), config.ClaudePerWorkspace, "This database records the shared Claude Code mode"},
-		{"before migration 10, an instance row", old("old-row.db", `INSERT INTO instance (id) VALUES (1)`), config.ClaudePerWorkspace, "This database records the shared Claude Code mode"},
+		{"no file: fresh", missing, ""},
+		{"a fresh database", claimed("fresh.db", false), ""},
+		{"recorded per-workspace", claimed("pw.db", true), ""},
+		{"before migration 10, no instance row", old("old-empty.db"), ""},
+		{"before migration 10, an instance row", old("old-row.db", `INSERT INTO instance (id) VALUES (1)`), "This database records the shared Claude Code mode"},
 	} {
 		var before []byte
 		if _, err := os.Stat(c.path); err == nil {
@@ -152,7 +172,7 @@ func TestServeRefusesTheSharedMode(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		err := check(c.path, c.mode)
+		err := check(c.path)
 		switch {
 		case c.want == "" && err != nil:
 			t.Errorf("%s: refused: %v", c.name, err)
@@ -181,7 +201,7 @@ func TestServeRefusesTheSharedMode(t *testing.T) {
 	if err := os.WriteFile(notDir, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := check(filepath.Join(notDir, "drydock.db"), config.ClaudePerWorkspace); err == nil ||
+	if err := check(filepath.Join(notDir, "drydock.db")); err == nil ||
 		!strings.Contains(err.Error(), "could not read the Claude Code mode") {
 		t.Errorf("an unstat-able path = %v, want a refusal", err)
 	}
@@ -189,22 +209,12 @@ func TestServeRefusesTheSharedMode(t *testing.T) {
 
 // TestServeRefusesBeforeOpening: the boundary runs inside serve, after the
 // flags and before store.Open — a refused database is left as it was, with
-// no lock file or migration — and the default is per-workspace.
+// no lock file or migration — and the retired flags are unknown ones.
 func TestServeRefusesBeforeOpening(t *testing.T) {
-	if config.Default().ClaudeMode != config.ClaudePerWorkspace {
-		t.Fatalf("config.Default().ClaudeMode = %q, want per-workspace", config.Default().ClaudeMode)
-	}
 	ctx := context.Background()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "drydock.db")
-	db, err := store.Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.ClaimInstance(ctx, "drydock", "shared", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
+	sharedDB(t, path)
 	run := func(args ...string) (int, string) {
 		var errOut bytes.Buffer
 		rc := serve(args, &errOut)
@@ -217,8 +227,10 @@ func TestServeRefusesBeforeOpening(t *testing.T) {
 	if rc, errOut := run("--db", path); rc != 1 || !strings.Contains(errOut, "This database records the shared Claude Code mode") {
 		t.Errorf("serve on a shared database = %d %q, want the refusal", rc, errOut)
 	}
-	if rc, errOut := run("--db", filepath.Join(dir, "other.db"), "--claude-mode", "shared"); rc != 1 || !strings.Contains(errOut, "retired after v0.26.1") {
-		t.Errorf("serve --claude-mode shared = %d %q, want the refusal", rc, errOut)
+	for _, flag := range []string{"--claude-mode=per-workspace", "--claude-volume=v", "--identity-expiring-window=72h", "--identity-check-timeout=2m"} {
+		if rc, errOut := run("--db", filepath.Join(dir, "other.db"), flag); rc != 2 || !strings.Contains(errOut, "flag provided but not defined") {
+			t.Errorf("serve %s = %d %q, want an unknown flag", flag, rc, errOut)
+		}
 	}
 	// The read-only check leaves the database's bytes as they were and
 	// creates no database where there was none. (Reading a cleanly closed
@@ -230,12 +242,11 @@ func TestServeRefusesBeforeOpening(t *testing.T) {
 	if left, _ := filepath.Glob(filepath.Join(dir, "other.db*")); len(left) != 0 {
 		t.Errorf("a refused serve left %v", left)
 	}
-	// Control: --claude-mode per-workspace with no database passes the
-	// boundary and is stopped by the next check, the config's (no
-	// --ui-origin), before anything is opened.
-	if rc, errOut := run("--db", filepath.Join(dir, "other.db"), "--claude-mode", "per-workspace"); rc != 1 ||
+	// Control: no database passes the boundary and is stopped by the next
+	// check, the config's (no --ui-origin), before anything is opened.
+	if rc, errOut := run("--db", filepath.Join(dir, "other.db")); rc != 1 ||
 		!strings.Contains(errOut, "drydock serve: config:") || strings.Contains(errOut, "Claude Code mode") {
-		t.Errorf("control: serve --claude-mode per-workspace = %d %q, want past the boundary to the config check", rc, errOut)
+		t.Errorf("control: serve = %d %q, want past the boundary to the config check", rc, errOut)
 	}
 	ro, err := store.OpenReadOnly(ctx, path)
 	if err != nil {

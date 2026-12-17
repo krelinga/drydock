@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/krelinga/drydock/internal/classify"
+	"github.com/krelinga/drydock/internal/claudeimage"
 	"github.com/krelinga/drydock/internal/clone"
 	"github.com/krelinga/drydock/internal/container"
 	"github.com/krelinga/drydock/internal/events"
@@ -41,7 +41,8 @@ const (
 
 const feature = "ghcr.io/krelinga/drydock/drydock:1"
 
-const claudeVolume = "drydock-test-claude-config"
+// sharedVolume is the shared mode's volume, as a host that ran it keeps it.
+const sharedVolume = "drydock-test-claude-config"
 
 // stubBroker stands in for internal/broker: the socket is the broker's
 // business and has its own tests; here what matters is that the step opens
@@ -130,7 +131,7 @@ func newFakeCLI(t *testing.T, origin string) *fakeCLI {
 		// The probe answers; git prints the origin the clone left.
 		exec: `case " $* " in
 *" drydock-probe "*) exit 0 ;;
-*" cat /usr/local/drydock/etc/feature.env "*) printf 'REQUIRE_BROKER=true\nCLAUDE_MODE=shared\n' ;;
+*" cat /usr/local/drydock/etc/feature.env "*) printf 'REQUIRE_BROKER=true\nCLAUDE_MODE=per-workspace\n' ;;
 *" claude --version "*) echo '2.1.289 (Claude Code)' ;;
 *" remote -v "*) printf 'origin\t%s (fetch)\norigin\t%s (push)\n' "` + origin + `" "` + origin + `" ;;
 *) exit 9 ;;
@@ -147,34 +148,29 @@ func claudeAnswers(e *env, body string) string {
 // TestStepSevenReadsTheFeaturesOptions: a repository can declare the Drydock
 // Feature itself and set its options, so step 7 reads what the container's
 // Feature was installed with and refuses requireBroker false and a claudeMode
-// that is not Drydock's, in either mode, naming the option. A file without a
-// key reads as an older Feature's default. The controls are the rows that
-// reach running: the Feature's own record in each mode, and an older one's.
+// that is not per-workspace, naming the option. A file without a key reads as
+// an older Feature's default, the retired shared mode. The control is the
+// Feature's own record, which reaches running.
 func TestStepSevenReadsTheFeaturesOptions(t *testing.T) {
-	const shared = `REQUIRE_BROKER=true\nCLAUDE_MODE=shared\n`
+	const own = `REQUIRE_BROKER=true\nCLAUDE_MODE=per-workspace\n`
 	for _, c := range []struct {
-		name         string
-		perWorkspace bool
-		env          string // what cat prints; "fail" exits 1
-		refusal      string // "" reaches running
+		name    string
+		env     string // what cat prints; "fail" exits 1
+		refusal string // "" reaches running
 	}{
-		{"shared, the Feature's own", false, shared, ""},
-		{"shared, an older Feature with no mode", false, `BRANCH_PREFIX=drydock/\nREQUIRE_BROKER=true\n`, ""},
-		{"per-workspace, the Feature's own", true, `REQUIRE_BROKER=true\nCLAUDE_MODE=per-workspace\n`, ""},
-		{"no broker required", false, `REQUIRE_BROKER=false\nCLAUDE_MODE=shared\n`, "requireBroker set to false"},
-		{"a shared Feature in the per-workspace mode", true, shared, `claudeMode "shared", but Drydock runs in the "per-workspace" mode`},
-		{"an older Feature in the per-workspace mode", true, `REQUIRE_BROKER=true\n`, `claudeMode "shared"`},
-		{"a per-workspace Feature in the shared mode", false, `REQUIRE_BROKER=true\nCLAUDE_MODE=per-workspace\n`, `claudeMode "per-workspace", but Drydock runs in the "shared" mode`},
-		{"unreadable", false, "fail", "could not read the Drydock Feature's settings"},
+		{"the Feature's own", own, ""},
+		{"no broker required", `REQUIRE_BROKER=false\nCLAUDE_MODE=per-workspace\n`, "requireBroker set to false"},
+		{"a shared Feature", `REQUIRE_BROKER=true\nCLAUDE_MODE=shared\n`, `claudeMode "shared"`},
+		{"an older Feature with no mode", `REQUIRE_BROKER=true\n`, `claudeMode "shared"`},
+		{"unreadable", "fail", "could not read the Drydock Feature's settings"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)
-			e.p.PerWorkspaceClaude = c.perWorkspace
 			answer := `printf '` + c.env + `'`
 			if c.env == "fail" {
 				answer = "exit 1"
 			}
-			e.cli.exec = strings.Replace(e.cli.exec, `printf 'REQUIRE_BROKER=true\nCLAUDE_MODE=shared\n'`, answer, 1)
+			e.cli.exec = strings.Replace(e.cli.exec, `printf '`+own+`'`, answer, 1)
 			e.wire(t)
 			v := e.create(t, alpha, "")
 			if c.refusal == "" {
@@ -193,11 +189,10 @@ func TestStepSevenReadsTheFeaturesOptions(t *testing.T) {
 	}
 }
 
-// seedVolume puts a volume on the fake docker before a run, as inspect
-// would print it.
+// seedVolume sets what the fake docker's next volume create makes, as inspect
+// would print it: NAME and LABELV stand for the name and the label's value.
 func seedVolume(e *env, json string) {
-	os.MkdirAll(filepath.Join(e.cli.dir, "vols"), 0o700)
-	os.WriteFile(filepath.Join(e.cli.dir, "vols", claudeVolume+".json"), []byte(json), 0o600)
+	os.WriteFile(filepath.Join(e.cli.dir, "vol-template"), []byte(json), 0o600)
 }
 
 func (c *fakeCLI) runner(t *testing.T) subproc.Runner {
@@ -314,8 +309,7 @@ func newEnv(t *testing.T, setup ...func(*githubtest.Fake)) *env {
 			UpSettle: 100 * time.Millisecond},
 		Feature:           feature,
 		FeatureOptions:    map[string]any{"botName": "krelinga-drydock-dev[bot]", "botEmail": "1+x[bot]@users.noreply.github.com"},
-		ClaudeVolume:      claudeVolume,
-		ClaudeCodeVersion: classify.ClaudeCodeVersion,
+		ClaudeCodeVersion: claudeimage.ClaudeCodeVersion,
 		Timeout:           time.Minute,
 		Logf:              t.Logf,
 	}
@@ -400,10 +394,10 @@ func TestRepositoryWithAConfigReachesRunning(t *testing.T) {
 	if v.Branch != "main" {
 		t.Errorf("branch %q; the default branch is main", v.Branch)
 	}
-	if d := v.Steps[workspace.StepSessionServer].Detail; !strings.Contains(d, "no session server was started") {
+	if d := v.Steps[workspace.StepSessionServer].Detail; !strings.Contains(d, "Nothing to start") {
 		t.Errorf("session_server says %q; a step that does nothing must say so", d)
 	}
-	if d := v.Steps[workspace.StepCredentialVolume].Detail; d != "Created the shared Claude credential volume "+claudeVolume+"." {
+	if d := v.Steps[workspace.StepCredentialVolume].Detail; d != "Created the workspace's Claude Code volume drydock.test.provision-claude-"+v.ID+"." {
 		t.Errorf("credential_volume says %q", d)
 	}
 	if d := v.Steps[workspace.StepUp].Detail; d != "" {
@@ -425,7 +419,7 @@ func TestRepositoryWithAConfigReachesRunning(t *testing.T) {
 		t.Errorf("--workspace-folder %v", got)
 	}
 	if got := flag(up, "--mount"); len(got) != 2 || got[0] != "type=bind,source=/run/drydock/sock/"+v.ID+",target="+container.BrokerMountPoint ||
-		got[1] != "type=volume,source="+claudeVolume+",target=/home/vscode/.claude" {
+		got[1] != "type=volume,source=drydock.test.provision-claude-"+v.ID+",target=/home/vscode/.claude" {
 		t.Errorf("--mount %v", got)
 	}
 	var feats map[string]map[string]string
@@ -555,84 +549,16 @@ func gitOut(t *testing.T, dir string, args ...string) string {
 	return string(out)
 }
 
-// TestTheCredentialVolumeIsMadeOnceAndShared is §6 step 4 against a fake
-// docker that keeps its volumes: the first workspace's run creates the shared
-// volume, labelled with the prefix; a second workspace and a rebuild find it
-// and create nothing; and every up mounts that one volume at the Feature's
-// CLAUDE_CONFIG_DIR, which is what makes one login serve them all.
-func TestTheCredentialVolumeIsMadeOnceAndShared(t *testing.T) {
-	e := newEnv(t)
-	// Two repositories, so git's origin is whichever this exec is for.
-	e.cli.exec = `case " $* " in
-*" drydock-probe "*) exit 0 ;;
-*" cat /usr/local/drydock/etc/feature.env "*) printf 'REQUIRE_BROKER=true\nCLAUDE_MODE=shared\n' ;;
-*" claude --version "*) echo '2.1.289 (Claude Code)' ;;
-*" remote -v "*) for a; do case $a in DRYDOCK_REPO=*) r=${a#DRYDOCK_REPO=} ;; esac; done
-  printf 'origin\t%s/%s.git (fetch)\n' '` + e.fake.URL + `' "$r" ;;
-*) exit 9 ;;
-esac`
-	e.wire(t)
-	ctx := context.Background()
-	creates := func() (n int) {
-		for _, a := range e.cli.callsTo(t, "docker") {
-			if len(a) > 2 && a[1] == "volume" && a[2] == "create" {
-				if got := strings.Join(a[1:], " "); got != "volume create --driver local --label drydock.test.provision.claude-config=true -- "+claudeVolume {
-					t.Errorf("create argv %q", got)
-				}
-				n++
-			}
-		}
-		return n
-	}
-
-	first := e.create(t, alpha, "")
-	if d := first.Steps[workspace.StepCredentialVolume].Detail; d != "Created the shared Claude credential volume "+claudeVolume+"." {
-		t.Errorf("first workspace's credential_volume says %q", d)
-	}
-	if n := creates(); n != 1 {
-		t.Fatalf("after one workspace, %d creates", n)
-	}
-	second := e.create(t, plain, "")
-	if err := e.p.Rebuild(ctx, first.ID); err != nil {
-		t.Fatal(err)
-	}
-	e.p.idle()
-	first = e.view(t, first.ID)
-	for _, v := range []workspace.View{first, second} {
-		if v.State != workspace.Running {
-			t.Fatalf("%s: %s (%s)", v.ID, v.State, deref(v.StateDetail))
-		}
-		if d := v.Steps[workspace.StepCredentialVolume].Detail; d != "The shared Claude credential volume "+claudeVolume+" is there." {
-			t.Errorf("%s: credential_volume says %q", v.ID, d)
-		}
-	}
-	if n := creates(); n != 1 {
-		t.Errorf("after two workspaces and a rebuild, %d creates; want the first only", n)
-	}
-	ups := e.cli.callsTo(t, "up")
-	if len(ups) != 3 {
-		t.Fatalf("up calls: %d", len(ups))
-	}
-	for _, up := range ups {
-		mounts := flag(up, "--mount")
-		if len(mounts) != 2 || mounts[1] != "type=volume,source="+claudeVolume+",target="+container.ClaudeConfigMountPoint {
-			t.Errorf("up mounts %v", mounts)
-		}
-	}
-}
-
-// TestPerWorkspaceVolumes is §6 step 4 and the delete in the per-workspace
-// mode (per-workspace-claude design, *Operations*): each workspace gets a
+// TestPerWorkspaceVolumes is §6 step 4 and the delete (per-workspace-claude
+// design, *Operations*): each workspace gets a
 // volume of its own, <prefix>-claude-<id>, labelled with its id, mounted at
 // the Feature's CLAUDE_CONFIG_DIR; a rebuild keeps it; a delete removes that
 // workspace's volume and nothing else — not another workspace's, not the
-// shared one — in a claude_volume sub-step after its containers. The shared
-// volume is never made in this mode. The control is the shared mode on the
-// same harness, whose delete has no claude_volume sub-step and removes no
-// volume.
+// shared one a host that ran the retired shared mode keeps — in a
+// claude_volume sub-step after its containers. The other workspace's volume
+// surviving is the control.
 func TestPerWorkspaceVolumes(t *testing.T) {
 	e := newEnv(t)
-	e.p.PerWorkspaceClaude = true
 	e.cli.exec = `case " $* " in
 *" drydock-probe "*) exit 0 ;;
 *" cat /usr/local/drydock/etc/feature.env "*) printf 'REQUIRE_BROKER=true\nCLAUDE_MODE=per-workspace\n' ;;
@@ -642,9 +568,9 @@ func TestPerWorkspaceVolumes(t *testing.T) {
 *) exit 9 ;;
 esac`
 	e.wire(t)
-	// The shared volume exists, as on a host switched from the shared mode,
-	// which leaves it for the operator to remove by hand.
-	seedVolume(e, `{"Name":"`+claudeVolume+`","Driver":"local","Labels":{"drydock.test.provision.claude-config":"true"}}`)
+	// The shared volume exists, as on a host that ran the retired shared
+	// mode, which leaves it for the operator to remove by hand.
+	seedVolumeNamed(e, sharedVolume, `{"Name":"`+sharedVolume+`","Driver":"local","Labels":{"drydock.test.provision.claude-config":"true"}}`)
 	ctx := context.Background()
 	vol := func(id string) string { return "drydock.test.provision-claude-" + id }
 	exists := func(name string) bool {
@@ -711,7 +637,7 @@ esac`
 	if exists(vol(first.ID)) {
 		t.Error("the deleted workspace's volume is still there")
 	}
-	if !exists(vol(second.ID)) || !exists(claudeVolume) {
+	if !exists(vol(second.ID)) || !exists(sharedVolume) {
 		t.Error("the delete removed a volume that was not the workspace's")
 	}
 
@@ -736,30 +662,15 @@ esac`
 	if !removedSocket {
 		t.Error("a delete halted on the volume left the workspace's broker socket in place")
 	}
-
-	// Control: the shared mode deletes with no claude_volume sub-step.
-	e.p.PerWorkspaceClaude = false
-	if err := e.p.Delete(ctx, second.ID, "krelinga/plain"); err != nil {
-		t.Fatal(err)
-	}
-	e.p.idle()
-	seq = sequence(ActDelete, SubSessionServer, SubContainers, SubBrokerSocket, SubFiles)
-	if got := e.actions(t, second.ID); strings.Join(got, " ") != strings.Join(seq, " ") {
-		t.Errorf("shared-mode actions\n got %v\nwant %v", got, seq)
-	}
-	if !exists(vol(second.ID)) || !exists(claudeVolume) {
-		t.Error("a shared-mode delete removed a volume")
-	}
 }
 
-// TestDeleteLogsOut: in the per-workspace mode a delete runs the logout
+// TestDeleteLogsOut: a delete runs the logout
 // (decision 13) before the volume goes — by exec in the container when it is
 // running, right after the session ends and before the containers go;
 // otherwise after the containers, by the helper — and a logout that fails or
 // times out never halts the delete: the sub-step ends done, its outcome in
 // the event, and the row is removed. Cut off by the delete's own context, it
-// halts as any sub-step does. The shared mode's delete runs none (the
-// control, TestPerWorkspaceVolumes's last part).
+// halts as any sub-step does.
 func TestDeleteLogsOut(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
@@ -773,9 +684,7 @@ func TestDeleteLogsOut(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)
-			e.p.PerWorkspaceClaude = true
 			e.cli.up = registeringUp(e.cli.dir)
-			e.cli.exec = strings.Replace(e.cli.exec, `CLAUDE_MODE=shared`, `CLAUDE_MODE=per-workspace`, 1)
 			e.wire(t)
 			type call struct {
 				id          string
@@ -834,8 +743,6 @@ func TestDeleteLogsOut(t *testing.T) {
 	// Cut off: the delete's own context ending halts the delete there, as
 	// any sub-step does, and a retry runs the logout again.
 	e := newEnv(t)
-	e.p.PerWorkspaceClaude = true
-	e.cli.exec = strings.Replace(e.cli.exec, `CLAUDE_MODE=shared`, `CLAUDE_MODE=per-workspace`, 1)
 	e.wire(t)
 	cut := true
 	e.p.ClaudeLogout = func(ctx context.Context, id string, inContainer bool) error {
@@ -872,9 +779,7 @@ func TestADeleteWedgedOnItsLogoutListingStillShutsDown(t *testing.T) {
 	for _, wedged := range []bool{true, false} {
 		t.Run(map[bool]string{true: "wedged", false: "control: answering"}[wedged], func(t *testing.T) {
 			e := newEnv(t)
-			e.p.PerWorkspaceClaude = true
 			e.cli.up = registeringUp(e.cli.dir)
-			e.cli.exec = strings.Replace(e.cli.exec, `CLAUDE_MODE=shared`, `CLAUDE_MODE=per-workspace`, 1)
 			e.wire(t)
 			var logouts atomic.Int32
 			e.p.ClaudeLogout = func(ctx context.Context, id string, inContainer bool) error {
@@ -993,15 +898,15 @@ func TestEachRealStepNamesItsFailure(t *testing.T) {
 		// The image's own Claude Code first on PATH, or a Feature that
 		// installed another: the classifiers are this version's.
 		{name: "verify claude version", repo: alpha, step: workspace.StepVerify,
-			detail: "Claude Code is not version " + classify.ClaudeCodeVersion,
+			detail: "Claude Code is not version " + claudeimage.ClaudeCodeVersion,
 			break_: func(e *env) { e.cli.exec = claudeAnswers(e, "echo '2.1.246 (Claude Code)'") }},
 		{name: "credential_volume foreign", repo: alpha, step: workspace.StepCredentialVolume,
 			detail: "exists but was not made by this Drydock",
-			break_: func(e *env) { seedVolume(e, `{"Name":"`+claudeVolume+`","Driver":"local","Labels":{}}`) }},
+			break_: func(e *env) { seedVolume(e, `{"Name":"NAME","Driver":"local","Labels":{}}`) }},
 		{name: "credential_volume nfs", repo: alpha, step: workspace.StepCredentialVolume,
 			detail: "is not a plain local Docker volume",
 			break_: func(e *env) {
-				seedVolume(e, `{"Name":"`+claudeVolume+`","Driver":"local","Labels":{"drydock.test.provision.claude-config":"true"},"Options":{"type":"nfs","device":":/claude"}}`)
+				seedVolume(e, `{"Name":"NAME","Driver":"local","Labels":{"drydock.test.provision.claude-config":"LABELV"},"Options":{"type":"nfs","device":":/claude"}}`)
 			}},
 		// A volume another uid has written to: the owner helper's refusal,
 		// with that uid named.
@@ -1012,7 +917,7 @@ func TestEachRealStepNamesItsFailure(t *testing.T) {
 				os.WriteFile(filepath.Join(e.cli.dir, "owner-exit"), []byte("4"), 0o600)
 			}},
 		{name: "credential_volume docker", repo: alpha, step: workspace.StepCredentialVolume,
-			detail: "could not create or check the shared Claude credential volume",
+			detail: "could not create or check the workspace's Claude Code volume",
 			break_: func(e *env) { os.WriteFile(filepath.Join(e.cli.dir, "docker-fail-volume"), nil, 0o600) }},
 	}
 	for _, c := range cases {

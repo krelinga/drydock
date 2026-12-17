@@ -121,9 +121,10 @@ func TestWorkspaceContainerReachesOnlyItsOwnRepository(t *testing.T) {
 	remoteEnv := map[string]string{"DRYDOCK_GITHUB_HOST": host}
 	upCtx, cancel := context.WithTimeout(ctx, upLimit+2*time.Minute)
 	defer cancel()
-	// The shared credential volume, as step 4 makes it: the Feature refuses
-	// a container without one.
-	if _, err := m.EnsureClaudeVolume(ctx, claudeVolume(p)); err != nil {
+	// The workspace's own config volume, as step 4 makes it: the Feature
+	// refuses a container without one.
+	vol, _, err := m.EnsureWorkspaceClaudeVolume(ctx, ws)
+	if err != nil {
 		t.Fatal(err)
 	}
 	// Its own TMPDIR, as provision gives every up, and the runArgs above
@@ -134,7 +135,7 @@ func TestWorkspaceContainerReachesOnlyItsOwnRepository(t *testing.T) {
 	res, stderr, err := m.Up(upCtx, container.UpSpec{
 		WorkspaceID: ws, RepositoryID: 101, FullName: "krelinga/alpha", Branch: "main", Folder: folder,
 		BrokerDir:    b.SocketDir(ws),
-		ClaudeVolume: claudeVolume(p),
+		ClaudeVolume: vol,
 		RemoteEnv:    remoteEnv,
 		TempDir:      tmp,
 		ConfigDir:    devc,

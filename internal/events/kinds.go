@@ -1,7 +1,7 @@
 package events
 
 // Kind is an event's kind: dotted, entity first (workspace.state,
-// session.status, auth.identity). On the wire it is its string, unchanged.
+// workspace.claude, port.added). On the wire it is its string, unchanged.
 //
 // This file is the registry: every kind the server emits is a constant here,
 // with its data shape and its scope, and nowhere else spells one.
@@ -57,13 +57,6 @@ const (
 	// settled without a verdict. No row changes. data: {reason:
 	// paused|not_running|not_recorded}. read.
 	KindWorkspaceClaudeChecked Kind = "workspace.claude_checked"
-
-	// internal/supervisor: the session server's process state. data:
-	// {state, from, reason, detail, restart_count}. read.
-	KindSupervisorState Kind = "supervisor.state"
-	// internal/supervisor: what the server's output announced. data:
-	// {environment_id, url, capacity_used, capacity_total, sessions}. read.
-	KindSessionStatus Kind = "session.status"
 
 	// internal/provision: the boot sweep removed helper containers. data:
 	// {count}. read.
@@ -141,16 +134,6 @@ const (
 	// data: {token: {…}}, as api_token.created. session.
 	KindAPITokenRevoked Kind = "api_token.revoked"
 
-	// internal/identity: the stored Claude identity changed, or a failing
-	// check recovered. data: {identity}. read.
-	KindAuthIdentity Kind = "auth.identity"
-	// internal/identity: a check could not read its inputs; the stored
-	// state stands. data: {check_error: {at, problem, message}}. read.
-	KindAuthIdentityCheckFailed Kind = "auth.identity_check_failed"
-	// internal/identity: a check someone asked for found nothing to
-	// announce. data: {identity}. read.
-	KindAuthIdentityChecked Kind = "auth.identity_checked"
-
 	// internal/terminal: a web terminal was opened, the audit record the
 	// per-workspace-claude design asks for. data: {terminal}: its id, kind,
 	// workspace, state and times, never a byte typed or shown, never its
@@ -178,9 +161,6 @@ var Scopes = map[Kind]Scope{
 	KindConfigApproved:         ScopeRead,
 	KindWorkspaceClaude:        ScopeRead,
 	KindWorkspaceClaudeChecked: ScopeRead,
-
-	KindSupervisorState: ScopeRead,
-	KindSessionStatus:   ScopeRead,
 
 	KindContainerHelpersSwept: ScopeRead,
 	KindContainerUnpaused:     ScopeRead,
@@ -212,10 +192,6 @@ var Scopes = map[Kind]Scope{
 
 	KindAPITokenCreated: ScopeSession,
 	KindAPITokenRevoked: ScopeSession,
-
-	KindAuthIdentity:            ScopeRead,
-	KindAuthIdentityCheckFailed: ScopeRead,
-	KindAuthIdentityChecked:     ScopeRead,
 
 	KindTerminalOpened: ScopeSession,
 	KindTerminalEnded:  ScopeSession,

@@ -1,14 +1,14 @@
 // Package claudeimage builds the one image Drydock runs Claude Code in
-// itself, outside any workspace: the short-lived container the identity watch
-// runs `claude auth status --json` in (design §7.3), and the scratch container
-// the login handshake will run `claude auth login` in (§7.2).
+// itself, outside any workspace: the `logout` helper a delete runs `claude
+// auth logout` in over the workspace's own volume when its container is not
+// running (per-workspace-claude design, decision 13).
 //
 // It is built locally rather than pulled because no published image carries
 // Claude Code at the version Drydock pins, and Drydock already builds images
 // on this host — every workspace is a `devcontainer up`. Both halves are
 // pinned: the base by digest (configuration, validated like the cleanup
-// helper's), Claude Code by exact version (classify.ClaudeCodeVersion, the
-// version every recorded fixture and spike measured). The build fails unless
+// helper's), Claude Code by exact version (ClaudeCodeVersion, the version
+// every recorded fixture and spike measured). The build fails unless
 // the installed binary reports exactly that version, so a moved npm dist-tag
 // or a registry surprise is a failed build and never a different Claude.
 //
@@ -26,9 +26,21 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/krelinga/drydock/internal/subproc"
 )
+
+// ClaudeCodeVersion is the pinned version every recorded transcript was
+// recorded against and the image is built at. A bump re-runs the Claude Code
+// harnesses and re-records the corpus (testing §11.1), and a consistency test
+// (internal/classify) asserts this constant agrees with CLAUDE.md, the
+// Feature, and the spike reports.
+const ClaudeCodeVersion = "2.1.289"
+
+// DefaultBuildTimeout bounds the image's first build, which needs the
+// network: a slow first build is given its minutes, and a hung one still ends.
+const DefaultBuildTimeout = 15 * time.Minute
 
 var (
 	basePattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9./_:-]*@sha256:[0-9a-f]{64}$`)

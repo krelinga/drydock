@@ -13,15 +13,14 @@ import (
 	"github.com/krelinga/drydock/internal/subproc"
 )
 
-// Who owns the shared credential volume (design §7.1, "Who owns it").
+// Who owns a workspace's Claude Code volume (design §7.1, "Who owns it").
 //
 // Drydock's own uid does, and Drydock sets it before anything else touches the
 // volume. Every workspace's remote user has that uid — the dev container CLI,
-// run by Drydock, updates the remote user's uid to its own — and the login
-// handshake writes the credential as it (internal/login), so the 0600 files
-// on the volume are readable by every workspace that can run a session at all.
+// run by Drydock, updates the remote user's uid to its own — so the 0600
+// files Claude Code writes there are readable by the session.
 //
-// It used to be the first workspace's. Docker copies the image's directory —
+// The retired shared mode's volume used to be the first workspace's. Docker copies the image's directory —
 // its owner and mode — into an empty volume each time one is mounted over it,
 // and the Feature's /home/vscode/.claude carries the remote user's
 // *build-time* uid, which the CLI's uid update does not change unless the
@@ -104,7 +103,7 @@ func (m Manager) OwnerArgs(name string) ([]string, error) {
 	// Root would own a credential no workspace's user could read, and the
 	// Feature refuses a root remote user.
 	if m.ClaudeUID <= 0 || m.ClaudeGID < 0 {
-		return nil, fmt.Errorf("container: uid %d gid %d cannot own the shared credential volume: Drydock must not run as root", m.ClaudeUID, m.ClaudeGID)
+		return nil, fmt.Errorf("container: uid %d gid %d cannot own a Claude Code volume: Drydock must not run as root", m.ClaudeUID, m.ClaudeGID)
 	}
 	if !ValidCleanupImage(m.CleanupImage) {
 		return nil, fmt.Errorf("%w: %q", ErrCleanupImage, m.CleanupImage)

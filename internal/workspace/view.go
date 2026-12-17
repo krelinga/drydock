@@ -40,19 +40,6 @@ type View struct {
 	// failed stop stopped at, beside the state_detail that says it in prose
 	// (frontend §4.5 #15): the client reads structure, never the sentence.
 	LastAction *ActionOutcome `json:"last_action"`
-	// EnvironmentID is the env_… the workspace's remote-control server
-	// advertised (§8): one per workspace, kept across restarts, and the
-	// card's only link. Null until a server has announced one.
-	EnvironmentID *string `json:"environment_id"`
-	// Supervisor is the latest supervisor.state event — the session
-	// server's process state, why, and how many times it has been
-	// restarted — or null when no server was ever started. Session is the
-	// latest session.status event: the environment link, the capacity
-	// fraction from `Capacity: N/M`, and how many sessions were seen. Both
-	// are what the stream said, read back, so a card loaded cold and a card
-	// kept live from events are the same card (frontend §2.1).
-	Supervisor *SupervisorView `json:"supervisor"`
-	Session    *SessionView    `json:"session"`
 	// Approval is the host-access request a stopped workspace is waiting on
 	// (approval.go), or null: the hash to approve, and what is added,
 	// changed and removed relative to the subset last approved for the
@@ -67,9 +54,8 @@ type View struct {
 	// in by the route from Docker as the view is served, never stored; null
 	// when this server fills none.
 	VSCode *VSCodeLink `json:"vscode"`
-	// Claude is the workspace's own Claude Code state in the per-workspace
-	// mode (ClaudeView), from its row; null in the shared mode, and until a
-	// first check.
+	// Claude is the workspace's own Claude Code state (ClaudeView), from
+	// its row; null until a first check.
 	Claude *ClaudeView `json:"claude"`
 }
 
@@ -80,46 +66,6 @@ type View struct {
 type VSCodeLink struct {
 	Configured bool    `json:"configured"`
 	URL        *string `json:"url"`
-}
-
-// SupervisorData is a supervisor.state event's data.
-type SupervisorData struct {
-	State string `json:"state"`
-	From  string `json:"from,omitempty"`
-	// Reason is the cause as a code the UI turns into one sentence —
-	// never the server's own message, which is prose (frontend §4.5 #9).
-	Reason string `json:"reason,omitempty"`
-	// Detail is Drydock's sentence for the reason.
-	Detail       string `json:"detail,omitempty"`
-	RestartCount int    `json:"restart_count"`
-}
-
-// SupervisorView is SupervisorData with the event's time.
-type SupervisorView struct {
-	SupervisorData
-	At time.Time `json:"at"`
-}
-
-// SessionData is a session.status event's data.
-type SessionData struct {
-	EnvironmentID string `json:"environment_id,omitempty"`
-	// URL is https://claude.ai/code?environment=<id>, built by Drydock from
-	// the id — never a scraped URL.
-	URL string `json:"url,omitempty"`
-	// CapacityUsed and CapacityTotal are the last `Capacity: N/M` line;
-	// null before the server printed one. The pre-created session counts
-	// toward Used.
-	CapacityUsed  *int `json:"capacity_used"`
-	CapacityTotal *int `json:"capacity_total"`
-	// Sessions is how many distinct session ids the supervisor has seen
-	// announced (rc_session rows): a cache, never the card's count.
-	Sessions int `json:"sessions"`
-}
-
-// SessionView is SessionData with the event's time.
-type SessionView struct {
-	SessionData
-	At time.Time `json:"at"`
 }
 
 // ActionOutcome is one workspace.action event, as the view reports it.
@@ -139,7 +85,7 @@ type StepOutcome struct {
 }
 
 const viewColumns = `w.id, w.repository_id, coalesce(r.full_name, ''), w.branch, w.host_path, w.state,
-	w.state_detail, w.container_id, coalesce(w.created_at, ''), w.environment_id, w.pending_approval,
+	w.state_detail, w.container_id, coalesce(w.created_at, ''), w.pending_approval,
 	` + claudeColumns
 
 // Views reads every workspace with a row, deleting ones included, newest
@@ -171,11 +117,11 @@ func (s *Store) views(ctx context.Context, q string, args ...any) ([]View, error
 	index := map[string]int{}
 	for rows.Next() {
 		var v View
-		var detail, container, env, pending sql.NullString
+		var detail, container, pending sql.NullString
 		var created string
 		var cr claudeRow
 		if err := rows.Scan(append([]any{&v.ID, &v.RepositoryID, &v.FullName, &v.Branch, &v.HostPath, &v.State,
-			&detail, &container, &created, &env, &pending}, cr.dests()...)...); err != nil {
+			&detail, &container, &created, &pending}, cr.dests()...)...); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -184,9 +130,6 @@ func (s *Store) views(ctx context.Context, q string, args ...any) ([]View, error
 		}
 		if container.Valid && container.String != "" {
 			v.ContainerID = &container.String
-		}
-		if env.Valid && env.String != "" {
-			v.EnvironmentID = &env.String
 		}
 		if pending.Valid && pending.String != "" {
 			var p PendingApproval
@@ -231,14 +174,14 @@ func (s *Store) views(ctx context.Context, q string, args ...any) ([]View, error
 // that has a row; with one, over that workspace alone.
 func latestEvents(one ...any) (string, []any) {
 	scope := `workspace_id IN (SELECT id FROM workspace)`
-	args := []any{string(events.KindWorkspaceStep), string(events.KindWorkspaceAction), string(events.KindSupervisorState), string(events.KindSessionStatus)}
+	args := []any{string(events.KindWorkspaceStep), string(events.KindWorkspaceAction)}
 	if len(one) == 1 {
 		scope = `workspace_id = ?`
 		args = append(args, one[0])
 	}
 	return `SELECT workspace_id, kind, data, at FROM event WHERE id IN (
 		SELECT max(id) FROM event
-		WHERE kind IN (?, ?, ?, ?) AND ` + scope + `
+		WHERE kind IN (?, ?) AND ` + scope + `
 		GROUP BY workspace_id, kind,
 		  CASE WHEN kind = '` + string(events.KindWorkspaceStep) + `' AND json_valid(data) THEN json_extract(data, '$.step') END
 	) ORDER BY id`, args
@@ -246,7 +189,7 @@ func latestEvents(one ...any) (string, []any) {
 
 // fillSteps reads, for the workspaces being listed and no others, the newest
 // event of each kind the view reports: per step for workspace.step, and one
-// each for workspace.action, supervisor.state and session.status.
+// for workspace.action.
 //
 // Bounded twice over (#39's review). Only live workspaces' events are read —
 // a deleted workspace's history is kept on purpose (§4) and must not make
@@ -283,24 +226,6 @@ func (s *Store) fillSteps(ctx context.Context, out []View, index map[string]int,
 		t, err := time.Parse(time.RFC3339Nano, at)
 		if err != nil {
 			skip(err)
-			continue
-		}
-		switch kind {
-		case string(events.KindSupervisorState):
-			var d SupervisorData
-			if err := json.Unmarshal([]byte(data.String), &d); err != nil || d.State == "" {
-				skip(errors.Join(errors.New("no state"), err))
-				continue
-			}
-			out[i].Supervisor = &SupervisorView{SupervisorData: d, At: t}
-			continue
-		case string(events.KindSessionStatus):
-			var d SessionData
-			if err := json.Unmarshal([]byte(data.String), &d); err != nil {
-				skip(err)
-				continue
-			}
-			out[i].Session = &SessionView{SessionData: d, At: t}
 			continue
 		}
 		var d struct {

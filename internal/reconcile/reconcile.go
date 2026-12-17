@@ -38,7 +38,7 @@
 // would blame it.
 //
 // A running row stays running (a step-8 failure never fails a workspace) and
-// ResumeSupervisors, after Run, restarts its server with newer events; a row
+// ResumeClaude, after Run, restarts its server with newer events; a row
 // mid-provision is marked failed by the plan, its step failed just before the
 // move. A deleting row is finished by provision.ResumeDelete — the route's own
 // delete — and broker sockets are reopened after it, for running workspaces
@@ -214,7 +214,7 @@ type Reconciler struct {
 	// OnAdopt restarts a running workspace's supervisor. Nil until the
 	// supervisor exists (Phase 5); adoption still records the container.
 	// It runs inside Exclusive, so it must not take the provisioner's lock.
-	// Drydock leaves it nil: provision.ResumeSupervisors does this after
+	// Drydock leaves it nil: provision.ResumeClaude does this after
 	// reconciliation.
 	OnAdopt func(ctx context.Context, w workspace.Workspace) error
 	// Delete finishes a delete. Nil until deletion exists (Phase 6); the
@@ -279,7 +279,7 @@ func (r *Reconciler) Run(ctx context.Context) ([]Action, error) {
 	// Steps first, then the plan: a step the last process died inside is
 	// closed before the plan moves its workspace, so a timeline reads as a
 	// live failure does (the step's failed, then the move), and before
-	// anything after reconciliation — ResumeSupervisors above all — writes
+	// anything after reconciliation — ResumeClaude above all — writes
 	// for the workspace, so this run's close is older than the next run's
 	// events.
 	for _, w := range rows {

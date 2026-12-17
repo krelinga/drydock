@@ -40,8 +40,6 @@ came from.
 | `replay:login` (default) | `claude auth login` replayed from the corpus by `fakeclaude`. Type `demo-code` for the success line; any other line gets the recorded `Invalid code` and stays at the prompt | the checkout's `test/fixtures` |
 | `replay:serve` | `claude remote-control`: the environment header, Connecting → Connected, a session, and the status block repainted in place | same |
 | `replay:serve-delayed` | the same, with a second session 5 s later | same |
-| `replay:hang-trust`, `replay:hang-remote-dialog` | the two prompts that hang (the second is synthetic) | same |
-| `replay:refuse-wait`, `-not-trusted`, `-no-org`, `replay:crash` | the startup refusals and a crash | same |
 | `demo` | a **synthetic TUI that is not Claude Code**: a rounded box, truecolor, wide characters and emoji, an OSC 8 link, a spinner, a numbered menu driven by ↑/↓/Enter, and a wrapped answer with a code block. It lays itself out to the PTY's width as Ink does, redrawing in place with cursor-up and erase-down | nothing |
 | `claude` | **live Claude Code** in `-dir`, as whatever login this environment already has. In a Drydock workspace that is the shared volume, the **real account**. The page asks before starting it and shows a red banner while it runs. Quit with `/exit`. Nothing here runs `claude auth login` or `logout`, and you shouldn't run `/login` or `/logout` inside it either | `claude` on `PATH` |
 | `bash` | **a shell, offered only with `-allow-bash`.** It is a shell for whoever passes the preview gate | `-allow-bash` |
@@ -130,7 +128,6 @@ can reach.
      - `replay:login`, "Replay: claude auth login (type demo-code)": send a wrong line, then
        `demo-code`, and tap the long URL;
      - `replay:serve`, "Replay: remote-control status block": the status block;
-     - `replay:hang-trust`, "Replay: Trust <dir>? [y/N] (hangs)": a `y/N` prompt;
      - `demo`, "Synthetic TUI (not Claude Code): boxes, colour, wide chars, a spinner, a menu":
        send a line, wait for the menu, move with ↑/↓, choose with ⏎, and press ^C twice to
        quit;

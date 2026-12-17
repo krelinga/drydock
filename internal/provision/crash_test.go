@@ -16,11 +16,11 @@ import (
 // create is cut off *inside* a step — the process gone with the step started,
 // as a kill, an OOM or an unrecovered panic leaves it, with nothing to write
 // its end — and then a new process boots on the same database and disk, in
-// the order Serve runs it: reconciliation, the sockets, the session servers.
+// the order Serve runs it: reconciliation, the sockets, the Claude Code checks.
 //
 //   - Inside step 8, the workspace is already running (§6). It stays running,
 //     adopted; step 8 is failed with reconciliation's sentence; and boot's
-//     ResumeSupervisors then starts the session server, its events newer than
+//     ResumeClaude then starts its Claude Code check, its events newer than
 //     the close. A rebuild's new step 8 then ends done, newer still.
 //   - Inside the container start, the workspace is building. Reconciliation
 //     marks it failed (§6), and the step is failed with it; a start from
@@ -43,7 +43,7 @@ func TestACreateCutOffInsideAStepIsClosedAtBoot(t *testing.T) {
 			// The first process is held inside the step until the test ends,
 			// and says so once it is there: the up's hold is a shell loop
 			// past the hang check, marked by the file up-entered; step 8's is
-			// StartSupervisor, marked by closing entered. The test cuts the
+			// StartClaude, marked by closing entered. The test cuts the
 			// process off only after that mark, so the step cannot end
 			// first — the started event alone is written before the fake
 			// up has even read the hang file.
@@ -62,7 +62,7 @@ fi
 			if c.step == workspace.StepUp {
 				os.WriteFile(hang, nil, 0o600)
 			} else {
-				e.p.StartSupervisor = func(ctx context.Context, w workspace.Workspace) error {
+				e.p.StartClaude = func(ctx context.Context, w workspace.Workspace) error {
 					close(entered)
 					select {
 					case <-hold:
@@ -118,17 +118,17 @@ fi
 			// The restart.
 			os.Remove(hang)
 			b2 := &stubBroker{}
-			var supervisorEvent int64
+			var claudeEvent int64
 			p2 := &Provisioner{Workspaces: e.p.Workspaces, Events: e.log, Broker: b2,
 				Cloner: e.p.Cloner, Containers: e.p.Containers, Feature: e.p.Feature,
-				FeatureOptions: e.p.FeatureOptions, ClaudeVolume: e.p.ClaudeVolume,
+				FeatureOptions:    e.p.FeatureOptions,
 				ClaudeCodeVersion: e.p.ClaudeCodeVersion, Timeout: time.Minute, Logf: t.Logf,
-				StartSupervisor: func(ctx context.Context, w workspace.Workspace) error {
-					// The supervisor's first event, as Supervisor.Start writes it.
-					ev, err := e.log.Emit(ctx, w.ID, events.Info, events.KindSupervisorState, "Starting.",
-						map[string]any{"state": "starting"})
-					if supervisorEvent == 0 {
-						supervisorEvent = ev.ID
+				StartClaude: func(ctx context.Context, w workspace.Workspace) error {
+					// The first event of the workspace.s Claude Code check.
+					ev, err := e.log.Emit(ctx, w.ID, events.Info, events.KindWorkspaceClaude, "Checking.",
+						map[string]any{"state": "checking"})
+					if claudeEvent == 0 {
+						claudeEvent = ev.ID
 					}
 					return err
 				}}
@@ -139,7 +139,7 @@ fi
 			if err := p2.ReopenSockets(ctx, p2.PausedAtBoot(ctx)); err != nil {
 				t.Fatal(err)
 			}
-			if err := p2.ResumeSupervisors(ctx, p2.PausedAtBoot(ctx)); err != nil {
+			if err := p2.ResumeClaude(ctx, p2.PausedAtBoot(ctx)); err != nil {
 				t.Fatal(err)
 			}
 
@@ -147,7 +147,7 @@ fi
 			if v.State != c.state {
 				t.Errorf("after the restart: %s (%s); want %s", v.State, deref(v.StateDetail), c.state)
 			}
-			want := map[workspace.Step]string{workspace.StepSessionServer: "The session server step failed: ",
+			want := map[workspace.Step]string{workspace.StepSessionServer: "The Claude Code start step failed: ",
 				workspace.StepUp: "The container start step failed: "}[c.step] + reconcile.InterruptedStep
 			if got := v.Steps[c.step]; got.Status != "failed" || got.Detail != want {
 				t.Errorf("step %s after the restart: %+v; want failed, %q", c.step, got, want)
@@ -155,18 +155,18 @@ fi
 			closed := e.lastStepEvent(t, w.ID, c.step)
 
 			if c.state == workspace.Running {
-				if supervisorEvent == 0 {
-					t.Fatal("boot did not start the adopted workspace's session server")
+				if claudeEvent == 0 {
+					t.Fatal("boot did not start the adopted workspace's Claude Code check")
 				}
-				if closed >= supervisorEvent {
-					t.Errorf("step 8 was closed at event %d, after the restarted supervisor's %d", closed, supervisorEvent)
+				if closed >= claudeEvent {
+					t.Errorf("step 8 was closed at event %d, after the restarted check's %d", closed, claudeEvent)
 				}
 				if err := p2.Rebuild(ctx, w.ID); err != nil {
 					t.Fatal(err)
 				}
 			} else {
-				if supervisorEvent != 0 {
-					t.Error("boot started a session server for a failed workspace")
+				if claudeEvent != 0 {
+					t.Error("boot started a Claude Code check for a failed workspace")
 				}
 				if err := p2.Start(ctx, w.ID); err != nil {
 					t.Fatal(err)

@@ -372,7 +372,7 @@ func TestPutProseKeepsTheValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Created || r.Rotated || len(r.Stale.NewCommands)+len(r.Stale.NeedsSupervisorRestart) != 0 || r.Secret.RotatedAt != nil {
+	if r.Created || r.Rotated || len(r.Stale.NewCommands) != 0 || r.Secret.RotatedAt != nil {
 		t.Errorf("prose only: %+v", r)
 	}
 	if r.Secret.Reach != "a narrower reach" || r.Secret.Description != "rotated in the scratch console" {
@@ -745,7 +745,7 @@ func TestRotationAndStaleness(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	r := e.put(t, "TEST_KEY", "k1")
-	if !r.Created || r.Rotated || len(r.Stale.NewCommands)+len(r.Stale.NeedsSupervisorRestart) != 0 || r.Secret.RotatedAt != nil {
+	if !r.Created || r.Rotated || len(r.Stale.NewCommands) != 0 || r.Secret.RotatedAt != nil {
 		t.Errorf("create: %+v", r)
 	}
 	e.s.SetGrants(ctx, "TEST_KEY", []int64{101}, false)
@@ -761,24 +761,19 @@ func TestRotationAndStaleness(t *testing.T) {
 	// The running workspace on the granted repository; not the stopped one
 	// on the same repository, not the one on another repository.
 	if !r3.Rotated || len(r3.Stale.NewCommands) != 1 || r3.Stale.NewCommands[0].WorkspaceID != "01JAAAAAAAAAAAAAAAAAAAAAAA" ||
-		r3.Stale.NewCommands[0].FullName != "krelinga/alpha" || len(r3.Stale.NeedsSupervisorRestart) != 0 {
+		r3.Stale.NewCommands[0].FullName != "krelinga/alpha" {
 		t.Errorf("rotate: %+v", r3)
 	}
 	if r3.Secret.RotatedAt == nil || !r3.Secret.RotatedAt.Equal(t0.Add(time.Hour)) {
 		t.Errorf("rotated_at = %v", r3.Secret.RotatedAt)
 	}
 
-	// The kind is decided by StaleKind, not guessed.
-	e.s.StaleKind = func(_ context.Context, ws string) StaleKind { return StaleNeedsSupervisorRestart }
-	r4 := e.put(t, "TEST_KEY", "k3")
-	if len(r4.Stale.NeedsSupervisorRestart) != 1 || len(r4.Stale.NewCommands) != 0 {
-		t.Errorf("with a supervisor that needs a restart: %+v", r4.Stale)
-	}
+	e.put(t, "TEST_KEY", "k3")
 
-	// The event carries the split for the reducer, and no value.
+	// The event carries the workspaces for the reducer, and no value.
 	var data string
 	e.db.QueryRow(`SELECT data FROM event WHERE kind = 'secret.rotated' ORDER BY id DESC LIMIT 1`).Scan(&data)
-	if !strings.Contains(data, `"needs_supervisor_restart":[{"workspace_id":"01JAAAAAAAAAAAAAAAAAAAAAAA"`) || strings.Contains(data, "k3") {
+	if !strings.Contains(data, `"new_commands":[{"workspace_id":"01JAAAAAAAAAAAAAAAAAAAAAAA"`) || strings.Contains(data, "k3") {
 		t.Errorf("secret.rotated data = %s", data)
 	}
 }

@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	goldenTableRE = regexp.MustCompile(`(?m)^CREATE TABLE ([a-z_]+) \(`)
+	goldenTableRE = regexp.MustCompile(`(?m)^CREATE TABLE "?([a-z_]+)"? \(`)
 	numberWords   = map[string]int{"Fourteen": 14, "Fifteen": 15, "Sixteen": 16, "Seventeen": 17, "Eighteen": 18, "Nineteen": 19, "Twenty": 20}
 	tableCountRE  = regexp.MustCompile(`(?m)^([A-Z][a-z]+) tables`)
 )

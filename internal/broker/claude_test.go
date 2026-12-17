@@ -89,24 +89,18 @@ func TestClaudeVerbsTakeTheirWorkspaceFromTheSocket(t *testing.T) {
 	}
 }
 
-// TestClaudeVerbsAreRefusedInTheSharedMode: with no Claude source — the
-// shared mode — both verbs are shared_mode and reach nothing; the control is
-// the same lines answered once a source is set. A workspace being deleted is
-// revoked, as for secrets.
-func TestClaudeVerbsAreRefusedInTheSharedMode(t *testing.T) {
+// TestClaudeVerbsAreRevokedWhileDeleting: a workspace being deleted is
+// revoked, as for secrets, and reaches nothing; the control is the same lines
+// answered before the delete began.
+func TestClaudeVerbsAreRevokedWhileDeleting(t *testing.T) {
 	e := newEnv(t)
-	for _, verb := range []string{"GET-CLAUDE", "SIGNIN-ENDED"} {
-		if got := e.ask(t, wsA, verb); got != "ERR reason=shared_mode" {
-			t.Errorf("%s in the shared mode: %q", verb, got)
-		}
-	}
 	c := &claudeStandIn{states: map[string]ClaudeState{wsA: {SignIn: "signed_in", Session: "running"}}}
 	e.b.Claude = c
 	if got := e.ask(t, wsA, "GET-CLAUDE"); got != "OK signin=signed_in session=running checked_at=none" {
-		t.Errorf("control: GET-CLAUDE in the per-workspace mode: %q", got)
+		t.Errorf("control: GET-CLAUDE: %q", got)
 	}
 	if got := e.ask(t, wsA, "SIGNIN-ENDED"); got != "OK" {
-		t.Errorf("control: SIGNIN-ENDED in the per-workspace mode: %q", got)
+		t.Errorf("control: SIGNIN-ENDED: %q", got)
 	}
 	if _, err := e.db.ExecContext(context.Background(), `UPDATE workspace SET state = 'deleting' WHERE id = ?`, wsA); err != nil {
 		t.Fatal(err)

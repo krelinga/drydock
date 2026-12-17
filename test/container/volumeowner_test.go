@@ -21,9 +21,9 @@ import (
 
 // TestTheFirstWorkspaceDoesNotDecideTheVolumesOwner is #38's review finding,
 // end to end: the real server, the real devcontainer CLI, Drydock's Feature
-// from this checkout, and a fresh shared credential volume.
+// from this checkout, and each workspace's own fresh config volume.
 //
-// The first workspace created is one whose remote user is not vscode — dev,
+// A workspace whose remote user is not vscode — dev,
 // made at uid 1500 in its image, so not Drydock's uid wherever this runs —
 // and whose uid the CLI updates to Drydock's, as it does by default. The
 // Feature makes /home/vscode/.claude in that image as dev's *build-time* uid,
@@ -32,19 +32,17 @@ import (
 // volume became uid 1500's and this workspace failed the Feature's preflight
 // ("belongs to uid 1500, but the remote user dev is uid 1000", measured on
 // the code before it) — every time, since the failed workspace leaves the
-// volume empty for the next mount to copy into again — and a login started
-// meanwhile was refused for the same owner.
+// volume empty for the next mount to copy into again.
 //
-// Now step 4 gives the empty volume to Drydock's uid and leaves a marker in
-// it before any workspace mounts it, so:
+// Now step 4 gives each empty volume to Drydock's uid and leaves a marker in
+// it before the workspace mounts it, so:
 //
-//   - the dev workspace runs, as dev, at Drydock's uid, and the volume is
+//   - the dev workspace runs, as dev, at Drydock's uid, and its volume is
 //     Drydock's uid with the marker in it;
-//   - a vscode workspace created after it runs too;
+//   - a vscode workspace created after it runs too, its volume the same;
 //   - a dev workspace with the uid update turned off — whose remote user
 //     really is not Drydock's uid — is refused by the Feature's preflight,
-//     alone, and the volume's owner is unchanged: one repository that cannot
-//     share the login does not take the others with it.
+//     alone, and its volume's owner is still Drydock's uid.
 func TestTheFirstWorkspaceDoesNotDecideTheVolumesOwner(t *testing.T) {
 	needDevcontainer(t)
 	if os.Getuid() == 1500 {
@@ -53,8 +51,6 @@ func TestTheFirstWorkspaceDoesNotDecideTheVolumesOwner(t *testing.T) {
 	pullImage(t, provision.DefaultImage)
 	pullImage(t, config.DefaultCleanupImage)
 	p := prefix(t)
-	vol := claudeVolume(p)
-	t.Cleanup(func() { exec.Command("docker", "volume", "rm", "-f", vol).Run() })
 
 	f := githubtest.New(t, 4242, time.Now)
 	// A bare Debian, not the devcontainers base: there uid 1000 is vscode's,
@@ -99,9 +95,6 @@ func TestTheFirstWorkspaceDoesNotDecideTheVolumesOwner(t *testing.T) {
 	rand.Read(masterKey)
 	os.WriteFile(secretsKey, masterKey, 0o400)
 	cfg := config.Default()
-	// The shared mode, retired at serve's boundary (cmd/drydock) but still
-	// run by the server package until the flag goes (stage 3's PR 3).
-	cfg.ClaudeMode = config.ClaudeShared
 	// Not a test of the disk: the runner's own fill must never refuse its creates (design §12).
 	cfg.DiskLimitPercent = 100
 	cfg.SecretsKey = secretsKey
@@ -113,7 +106,6 @@ func TestTheFirstWorkspaceDoesNotDecideTheVolumesOwner(t *testing.T) {
 	cfg.GitHubAppID, cfg.GitHubAppKey, cfg.GitHubAPI = 4242, key, f.URL
 	cfg.BotName, cfg.BotEmail = "krelinga-drydock-dev[bot]", botEmail
 	cfg.Feature = reg.Drydock
-	cfg.ClaudeVolume = vol
 
 	srv, err := newServer(context.Background(), cfg)
 	if err != nil {
@@ -125,7 +117,6 @@ func TestTheFirstWorkspaceDoesNotDecideTheVolumesOwner(t *testing.T) {
 	// operator would, before anything runs (design §6).
 	approveHostNetwork(t, srv.DB.DB, 201, 202, 203)
 	srv.Provisioner.RemoteEnv = map[string]string{"DRYDOCK_GITHUB_HOST": strings.TrimPrefix(f.URL, "http://")}
-	noLogin(t, srv.DB.DB, cfg.ClaudeVolume)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ctx) }()
@@ -176,9 +167,14 @@ func TestTheFirstWorkspaceDoesNotDecideTheVolumesOwner(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 	}
-	// owner is the volume's owner and what is in it, as Docker sees them.
-	owner := func() string {
+	// owner is the workspace's volume's owner and what is in it, as Docker
+	// sees them.
+	owner := func(id string) string {
 		t.Helper()
+		vol, err := manager(p).WorkspaceClaudeVolume(id)
+		if err != nil {
+			t.Fatal(err)
+		}
 		return docker(t, "run", "--rm", "--network", "none", "--mount", "type=volume,source="+vol+",target=/v,readonly",
 			"--entrypoint", "sh", config.DefaultCleanupImage, "-c", "stat -c '%u %a' /v; ls -A /v | grep -x .drydock-volume; true")
 	}
@@ -193,24 +189,27 @@ func TestTheFirstWorkspaceDoesNotDecideTheVolumesOwner(t *testing.T) {
 	if dev.State != "running" {
 		t.Errorf("the first workspace, remote user dev: %s (%s); steps %+v", dev.State, deref(dev.StateDetail), dev.Steps)
 	}
-	if got := owner(); got != want {
-		t.Errorf("after the dev workspace the volume is %q; want %q", got, want)
+	if got := owner(devID); got != want {
+		t.Errorf("the dev workspace's volume is %q; want %q", got, want)
 	}
 	if out, err := execIn(devID, "dev", `id -un; id -u; stat -c %u "$CLAUDE_CONFIG_DIR"`); err != nil ||
 		out != "dev\n"+strconv.Itoa(os.Getuid())+"\n"+strconv.Itoa(os.Getuid())+"\n" {
 		t.Errorf("in the dev workspace: %v\n%s", err, out)
 	}
 
-	_, alpha := create("202")
+	alphaID, alpha := create("202")
 	if alpha.State != "running" {
 		t.Errorf("a vscode workspace after the dev one: %s (%s)", alpha.State, deref(alpha.StateDetail))
 	}
+	if got := owner(alphaID); got != want {
+		t.Errorf("the vscode workspace's volume is %q; want %q", got, want)
+	}
 
-	_, fixed := create("203")
+	fixedID, fixed := create("203")
 	if fixed.State != "failed" || fixed.Steps["up"].Status != "failed" {
 		t.Errorf("a dev workspace with the uid update off: %s; up %+v", fixed.State, fixed.Steps["up"])
 	}
-	if got := owner(); got != want {
-		t.Errorf("after the refused workspace the volume is %q; want %q", got, want)
+	if got := owner(fixedID); got != want {
+		t.Errorf("the refused workspace's volume is %q; want %q", got, want)
 	}
 }

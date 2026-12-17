@@ -210,7 +210,7 @@ func TestAStopOrDeleteBesideTheStartAfterSignInWinsCleanly(t *testing.T) {
 		var once sync.Once
 		free := func() { once.Do(func() { close(release) }) }
 		defer free()
-		e.p.StopSupervisor = func(ctx context.Context, w workspace.Workspace) error {
+		e.p.StopClaude = func(ctx context.Context, w workspace.Workspace) error {
 			close(entered)
 			<-release
 			return nil

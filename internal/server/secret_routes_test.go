@@ -66,13 +66,12 @@ func TestSecretPutAbsentEmptyAndNullValue(t *testing.T) {
 		Created, Rotated bool
 		Secret           struct{ Reach, Description string }
 		Stale            struct {
-			NewCommands            []json.RawMessage `json:"new_commands"`
-			NeedsSupervisorRestart []json.RawMessage `json:"needs_supervisor_restart"`
+			NewCommands []json.RawMessage `json:"new_commands"`
 		}
 	}
 	json.Unmarshal([]byte(b), &res)
 	if st != 200 || res.Created || res.Rotated || res.Secret.Reach != "only the scratch bucket" || res.Secret.Description != "see the console" ||
-		res.Stale.NewCommands == nil || len(res.Stale.NewCommands)+len(res.Stale.NeedsSupervisorRestart) != 0 {
+		res.Stale.NewCommands == nil || len(res.Stale.NewCommands) != 0 {
 		t.Errorf("absent value = %d %s", st, b)
 	}
 	if !holds("v-one") {

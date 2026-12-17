@@ -36,8 +36,8 @@ type Broker struct {
 	// Secrets answers GET-SECRETS. Nil when no master key is configured,
 	// and then there are no secrets: every workspace gets count=0.
 	Secrets SecretSource
-	// Claude answers GET-CLAUDE and SIGNIN-ENDED: the per-workspace Claude
-	// mode's. Nil in the shared mode, where both are refused (shared_mode).
+	// Claude answers GET-CLAUDE and SIGNIN-ENDED. The server always sets
+	// it; nil (a test's broker) answers both unavailable.
 	Claude ClaudeSource
 	// Logf, if set, is the journal: a grant or an access that could not be
 	// recorded is written there (never the token or a value), since the
@@ -364,11 +364,11 @@ type ClaudeState struct {
 	CheckedAt       time.Time
 }
 
-// claude answers GET-CLAUDE or SIGNIN-ENDED: refused in the shared mode, and
-// for a workspace being deleted or gone, as GET-SECRETS is.
+// claude answers GET-CLAUDE or SIGNIN-ENDED: refused for a workspace being
+// deleted or gone, as GET-SECRETS is.
 func (b *Broker) claude(ctx context.Context, wsID, verb string) string {
 	if b.Claude == nil {
-		return errLine(ReasonSharedMode)
+		return errLine(ReasonUnavailable)
 	}
 	bd, err := b.binding(ctx, wsID)
 	switch {

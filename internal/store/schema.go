@@ -5,12 +5,11 @@ package store
 // history, and changing it makes two databases at the same version disagree.
 var migrations = []string{
 	// 1 — design §4. Stricter than its text in one respect: §4 states each
-	// enumeration (workspace.state, supervisor.state, claude_identity.state,
-	// auth_attempt.outcome, token_grant.requested_by) only in a comment, and
-	// here they are CHECK constraints. That turns "a 409 is a wait, not a
-	// failure" from a convention into something the database refuses to
-	// violate: supervisor.state has no 'failed', so code that reaches for it
-	// fails loudly at the write. secret.reach is likewise refused when blank,
+	// enumeration (workspace.state, auth_attempt.outcome,
+	// token_grant.requested_by, and the retired supervisor.state and
+	// claude_identity.state, dropped by migration 13) only in a comment, and
+	// here they are CHECK constraints, so a value outside one fails loudly at
+	// the write rather than by convention. secret.reach is likewise refused when blank,
 	// because §10.4 calls the field a control, not documentation.
 	//
 	// Four deliberate absences are part of this
@@ -359,5 +358,31 @@ ALTER TABLE workspace ADD COLUMN claude_session TEXT
 ALTER TABLE workspace ADD COLUMN claude_session_detail TEXT;
 ALTER TABLE workspace ADD COLUMN claude_version TEXT;
 ALTER TABLE workspace ADD COLUMN claude_version_fallback INTEGER CHECK (claude_version_fallback IN (0,1));
+`,
+
+	// 13 — the shared Claude Code mode is retired (per-workspace-claude
+	// design, *Stage 3, as planned*, *The schema: drop the tables*). Its
+	// tables go: rc_session before supervisor, which it references (the DSN
+	// sets foreign_keys), then claude_identity. instance is rebuilt, since
+	// SQLite cannot alter a CHECK, keeping claude_mode with one legal value:
+	// RecordedClaudeMode then answers alike at every schema, and no code path
+	// can write 'shared' again. A database that recorded 'shared' never gets
+	// here: migrate refuses it before this SQL runs. workspace.environment_id
+	// was the supervisor's alone.
+	`
+DROP TABLE rc_session;
+DROP TABLE supervisor;
+DROP TABLE claude_identity;
+CREATE TABLE instance_new (
+  id           INTEGER PRIMARY KEY CHECK (id = 1),
+  label_prefix TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  claude_mode  TEXT NOT NULL DEFAULT 'per-workspace' CHECK (claude_mode = 'per-workspace')
+);
+INSERT INTO instance_new (id, label_prefix, created_at, claude_mode)
+  SELECT id, label_prefix, created_at, claude_mode FROM instance;
+DROP TABLE instance;
+ALTER TABLE instance_new RENAME TO instance;
+ALTER TABLE workspace DROP COLUMN environment_id;
 `,
 }

@@ -13,11 +13,10 @@ import (
 
 // TestOnlySSESubscribes: the event log is the record and the SSE feed, and
 // nothing inside Drydock follows it. The one internal subscriber there was —
-// the session supervisor's Watch, resuming servers on auth.identity — is what
-// panicked in #54 (it subscribed after shutdown had closed the log), and it
-// started servers beside the provisioner's jobs; a sign-in now reaches the
-// supervisors through a direct call (identity.Watch.OnChange →
-// provision.ResumeAwaitingLogin), as a job. So every call of Subscribe in a
+// the retired session supervisor's Watch, resuming servers on a sign-in — is
+// what panicked in #54 (it subscribed after shutdown had closed the log), and
+// it started servers beside the provisioner's jobs; a component that must act
+// on another's change is called by it, as a job. So every call of Subscribe in a
 // non-test file outside this package must be GET /api/events's, by file and
 // enclosing function. A new one fails by name; the SSE one not being found
 // fails too (the positive control: the walk read the module).

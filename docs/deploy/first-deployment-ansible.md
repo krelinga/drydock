@@ -1420,6 +1420,7 @@ unsupported.**
   does not, only the play run. Afterwards both checks say `per-workspace`.
 - **2. The backup** is the play's own: it backs the database up when the release changes
   ([step 5](#5-install)).
+- **3. The flags** are step 4's one change: the play passes no other flag v0.27.0 removed.
 - **4. Upgrade:** remove `drydock_claude_mode` and the task's `--claude-mode` argument again, as
   this document's play has neither, and set `drydock_version: v0.27.0`, in one change; then run
   the play. Left in, the installer refuses with `error: --claude-mode was removed in v0.27.0, …` and
@@ -1427,6 +1428,8 @@ unsupported.**
   `error: drydock v0.27.0 did not start, and is left installed: there is no rollback to an older release from this upgrade …`:
   read `journalctl -u drydock -b`, fix forward, and run the play again. Do not set
   `drydock_version` back: v0.26.1 cannot run the database ([10.2](#102-roll-back)).
+- **5. The v0.27.0 `drydock-vscode.vsix`** on each laptop, by hand, as the runbook says: the play
+  does not touch laptops.
 - **6. Remove the shared volume** by hand, as the runbook says:
   `sudo docker volume rm drydock-claude-config`.
 

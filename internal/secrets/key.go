@@ -39,8 +39,7 @@
 // announced within its request, and boot checks too. Grants deleted outside
 // this package must be followed by Invalidate.
 //
-// Put answers the stale running workspaces split by StaleKind (a hook; nil
-// means new_commands). PutProse keeps the stored value and is never a
+// Put answers the running workspaces a rotation reached. PutProse keeps the stored value and is never a
 // rotation; it is the PUT with **no** value key, which is a different request
 // from "value":"" (refused) and null (bad_request), decoded explicitly by
 // optionalValue in internal/api. Create is Put that refuses a stored name with

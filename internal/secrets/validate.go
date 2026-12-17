@@ -60,7 +60,7 @@ var namePattern = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 // reservedExact and reservedPrefix are §10.1's reserved names, as built.
 //
 // A secret's name becomes an environment variable in every command shell the
-// workspace runs and — through the supervisor's exec (§10.3) — in Claude
+// workspace runs and — through the session wrapper (§10.3) — in Claude
 // Code itself. A name on this list would break the system quietly: it builds,
 // starts, and then fails somewhere that does not look like a secret. The
 // groups, and why each one is here:

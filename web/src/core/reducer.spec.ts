@@ -409,7 +409,7 @@ describe('a step 8 closed at boot (design §6, reconciliation)', () => {
   // Drydock died inside step 8: the row is running with step 8 started, and
   // the next boot fails the step with its sentence. The workspace stays
   // running throughout.
-  const CLOSED = 'The session server step failed: Drydock stopped while this step was running.'
+  const CLOSED = 'The Claude Code start step failed: Drydock stopped while this step was running.'
   const BOOT: StreamEvent[] = [
     stepEvent(20, WS, 'session_server', 'failed', CLOSED),
   ]

@@ -491,7 +491,7 @@ describe('replacing a value', () => {
   it('applies nothing from the 200 body: the secret changes when its event arrives', async () => {
     const { wrapper, b } = await open('/secrets/STRIPE_TEST_KEY')
     server.use(http.put('/api/secrets/:name', () => HttpResponse.json({
-      created: false, rotated: true, stale: { new_commands: [], needs_supervisor_restart: [] },
+      created: false, rotated: true, stale: { new_commands: [] },
       secret: { ...secretMeta(b, b.secrets.STRIPE_TEST_KEY!), reach: 'FROM-THE-BODY' },
     })))
     await wrapper.find('[data-test="edit"]').trigger('click')

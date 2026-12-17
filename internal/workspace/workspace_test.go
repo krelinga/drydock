@@ -535,17 +535,15 @@ func TestRemoveOnlyFromDeleting(t *testing.T) {
 	}
 }
 
-// TestRemoveTakesTheSupervisorRowAndKeepsTheHistory: Remove takes the row's
-// supervisor with it (its foreign key would refuse the delete otherwise) and
-// leaves the event log, token_grant and secret_access — the history "which
-// workspaces ever held this secret?" is asked of after the fact (§10.4).
-func TestRemoveTakesTheSupervisorRowAndKeepsTheHistory(t *testing.T) {
+// TestRemoveKeepsTheHistory: Remove takes the row and leaves the event log,
+// token_grant and secret_access — the history "which workspaces ever held
+// this secret?" is asked of after the fact (§10.4).
+func TestRemoveKeepsTheHistory(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	w := f.create(t, 1)
 	db := f.store.DB
 	for _, q := range []string{
-		`INSERT INTO supervisor (id, workspace_id, state, capacity) VALUES ('s1', '` + w.ID + `', 'exited', 4)`,
 		`INSERT INTO token_grant (id, workspace_id, repository_id, permissions) VALUES ('g1', '` + w.ID + `', 1, '{}')`,
 		`INSERT INTO secret_access (secret_id, workspace_id, at) VALUES ('sec', '` + w.ID + `', 'now')`,
 	} {
@@ -557,15 +555,15 @@ func TestRemoveTakesTheSupervisorRowAndKeepsTheHistory(t *testing.T) {
 		t.Fatal("removed outside deleting")
 	}
 	var n int
-	db.QueryRowContext(ctx, `SELECT count(*) FROM supervisor`).Scan(&n)
+	db.QueryRowContext(ctx, `SELECT count(*) FROM workspace`).Scan(&n)
 	if n != 1 {
-		t.Errorf("a refused Remove took the supervisor row")
+		t.Errorf("a refused Remove took the row")
 	}
 	f.store.Move(ctx, w.ID, Deleting, "")
 	if err := f.store.Remove(ctx, w.ID); err != nil {
 		t.Fatal(err)
 	}
-	for table, want := range map[string]int{"supervisor": 0, "workspace": 0, "token_grant": 1, "secret_access": 1} {
+	for table, want := range map[string]int{"workspace": 0, "token_grant": 1, "secret_access": 1} {
 		db.QueryRowContext(ctx, `SELECT count(*) FROM `+table).Scan(&n)
 		if n != want {
 			t.Errorf("%s has %d rows after Remove, want %d", table, n, want)
@@ -1029,7 +1027,8 @@ func TestANoteIsDoneWithADetail(t *testing.T) {
 }
 
 // TestViewsReadOnlyLiveHistoryAndSkipAMalformedEvent is #39's review: the
-// list read every step, action, supervisor and session event ever written,
+// list read every step, action, supervisor and session event ever written
+// (the last two kinds the retired shared mode's),
 // deleted workspaces' included, and one unreadable event made the whole list
 // a 500. Now a deleted workspace's events are not read at all (its malformed
 // event is never even seen, so nothing is logged for it), a live one's
@@ -1052,7 +1051,7 @@ func TestViewsReadOnlyLiveHistoryAndSkipAMalformedEvent(t *testing.T) {
 	// Malformed rows, as only a bug or a hand edit could write them: the
 	// log's own Append refuses data that is not an object.
 	for _, ws := range []string{gone.ID, live.ID} {
-		for _, kind := range []string{string(events.KindWorkspaceStep), string(events.KindWorkspaceAction), string(events.KindSupervisorState)} {
+		for _, kind := range []string{string(events.KindWorkspaceStep), string(events.KindWorkspaceAction)} {
 			if _, err := f.store.DB.ExecContext(ctx,
 				`INSERT INTO event (workspace_id, level, kind, message, data, at) VALUES (?, 'info', ?, 'x', ?, ?)`,
 				ws, kind, `{"step": 7`, "2026-10-04T12:00:00Z"); err != nil {
@@ -1074,13 +1073,13 @@ func TestViewsReadOnlyLiveHistoryAndSkipAMalformedEvent(t *testing.T) {
 	if got := vs[0].Steps[StepClone]; got.Status != "done" {
 		t.Errorf("the well-formed step is %+v; want done", got)
 	}
-	if vs[0].LastAction != nil || vs[0].Supervisor != nil {
-		t.Errorf("a malformed event was reported as %+v / %+v; want nothing known", vs[0].LastAction, vs[0].Supervisor)
+	if vs[0].LastAction != nil {
+		t.Errorf("a malformed event was reported as %+v; want nothing known", vs[0].LastAction)
 	}
 	// The malformed step has no readable name, so it is its own group: it
 	// is skipped, and the clone step's group still reports its newest event.
-	if len(logged) != 3 {
-		t.Errorf("logged %d skips; want the live workspace's 3:\n%s", len(logged), strings.Join(logged, "\n"))
+	if len(logged) != 2 {
+		t.Errorf("logged %d skips; want the live workspace's 2:\n%s", len(logged), strings.Join(logged, "\n"))
 	}
 	for _, l := range logged {
 		if strings.Contains(l, gone.ID) {

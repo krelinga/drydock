@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/krelinga/drydock/internal/classify"
 	"github.com/krelinga/drydock/internal/claudeimage"
 	"github.com/krelinga/drydock/internal/config"
 )
@@ -276,7 +275,7 @@ func TestArgsRefused(t *testing.T) {
 // run.sh builds L1's logout helper from claudeimage's own Dockerfile, and the
 // program it runs prints exactly that text.
 func TestClaudeimageIsDrydocks(t *testing.T) {
-	want, err := claudeimage.Dockerfile(config.DefaultClaudeBaseImage, classify.ClaudeCodeVersion)
+	want, err := claudeimage.Dockerfile(config.DefaultClaudeBaseImage, claudeimage.ClaudeCodeVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +299,7 @@ func TestClaudeimageIsDrydocks(t *testing.T) {
 	// The tag carries the recipe's hash, as Drydock's does, in this
 	// harness's own repository: a bump of the version or the base is a new
 	// tag, so an old build is never reused.
-	tag, err := (&claudeimage.Builder{Base: config.DefaultClaudeBaseImage, Version: classify.ClaudeCodeVersion}).Tag()
+	tag, err := (&claudeimage.Builder{Base: config.DefaultClaudeBaseImage, Version: claudeimage.ClaudeCodeVersion}).Tag()
 	if err != nil {
 		t.Fatal(err)
 	}

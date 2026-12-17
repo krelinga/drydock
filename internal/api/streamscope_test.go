@@ -100,7 +100,7 @@ func TestTokenStreamCarriesOnlyItsKinds(t *testing.T) {
 func TestTokenWithoutReadSeesNoKind(t *testing.T) {
 	c := tokenWith(auth.ScopeLifecycle)
 	r := tokenWith(auth.ScopeRead)
-	for _, k := range []events.Kind{events.KindWorkspaceState, events.KindSessionStatus} {
+	for _, k := range []events.Kind{events.KindWorkspaceState, events.KindWorkspaceClaude} {
 		if MaySee(c, k) {
 			t.Errorf("a token without read may see %s", k)
 		}

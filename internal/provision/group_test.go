@@ -22,11 +22,11 @@ func TestNoJobStartsOnceTheGroupStops(t *testing.T) {
 	ctx := context.Background()
 	e := lifecycleEnv(t)
 	restarted := 0
-	e.p.SupervisorRestart = func(context.Context, string) error { restarted++; return nil }
+	restart := func(context.Context, string) error { restarted++; return nil }
 	v := e.running(t, alpha)
 
 	// Control: admitted and run while the group is live.
-	if err := e.p.RestartSupervisor(ctx, v.ID); err != nil {
+	if err := e.p.SessionJob(ctx, v.ID, "session_restart", restart); err != nil {
 		t.Fatalf("control: restart = %v", err)
 	}
 	e.p.idle()
@@ -45,7 +45,7 @@ func TestNoJobStartsOnceTheGroupStops(t *testing.T) {
 		{"rebuild", func() error { return e.p.Rebuild(ctx, v.ID) }},
 		{"stop", func() error { return e.p.Stop(ctx, v.ID) }},
 		{"delete", func() error { return e.p.Delete(ctx, v.ID, "krelinga/alpha") }},
-		{"restart", func() error { return e.p.RestartSupervisor(ctx, v.ID) }},
+		{"restart", func() error { return e.p.SessionJob(ctx, v.ID, "session_restart", restart) }},
 	} {
 		if err := c.ask(); !errors.Is(err, ErrShuttingDown) {
 			t.Errorf("%s after the stop = %v, want ErrShuttingDown", c.name, err)
@@ -86,7 +86,7 @@ func TestARunInFlightAtShutdownEndsBeforeTheWait(t *testing.T) {
 	entered := make(chan struct{})
 	var once sync.Once
 	dbAtReturn := make(chan error, 1)
-	e.p.StartSupervisor = func(ctx context.Context, w workspace.Workspace) error {
+	e.p.StartClaude = func(ctx context.Context, w workspace.Workspace) error {
 		once.Do(func() { close(entered) })
 		<-ctx.Done()
 		time.Sleep(300 * time.Millisecond)

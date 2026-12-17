@@ -86,7 +86,7 @@ func settled(t testing.TB, state string, evs []runEvent) bool {
 }
 
 // TestSettledRule pins the rule's cases, the two no hold at the
-// StartSupervisor seam can show among them: step 8 not yet begun, and the
+// StartClaude seam can show among them: step 8 not yet begun, and the
 // previous run's step 8 end read beside this run's move into running.
 func TestSettledRule(t *testing.T) {
 	ev := func(id int64, kind, data string) runEvent { return runEvent{id, kind, json.RawMessage(data)} }
@@ -153,7 +153,7 @@ func TestSettledRule(t *testing.T) {
 	}
 }
 
-// step8Hold holds every step 8 at the StartSupervisor seam until the test
+// step8Hold holds every step 8 at the StartClaude seam until the test
 // releases it, so a test acts inside the window between running and step 8's
 // end on every run rather than only on the runs a loaded machine produces.
 type step8Hold struct {
@@ -169,20 +169,20 @@ type step8Hold struct {
 // through — waiting for one to arrive, so a token is never banked for a run
 // that has not come yet, and a run that left (its context ended) takes no
 // release with it. A step 8 nobody releases within the limit is let through
-// with a test error rather than held for ever: a StartSupervisor call no test
-// is waiting for (boot's ResumeSupervisors, which holds the provisioner's
+// with a test error rather than held for ever: a StartClaude call no test
+// is waiting for (boot's ResumeClaude, which holds the provisioner's
 // lock) must fail the test loudly, not hang the binary.
 func holdStep8(t *testing.T, srv *Server) *step8Hold {
 	t.Helper()
 	h := &step8Hold{t: t, limit: 10 * time.Second, arrived: make(chan struct{}, 1), all: make(chan struct{})}
 	var once sync.Once
 	t.Cleanup(func() { once.Do(func() { close(h.all) }) })
-	startSupervisor := srv.Provisioner.StartSupervisor
-	srv.Provisioner.StartSupervisor = func(ctx context.Context, w workspace.Workspace) error {
+	startClaude := srv.Provisioner.StartClaude
+	srv.Provisioner.StartClaude = func(ctx context.Context, w workspace.Workspace) error {
 		if err := h.hold(ctx, w.ID); err != nil {
 			return err
 		}
-		return startSupervisor(ctx, w)
+		return startClaude(ctx, w)
 	}
 	return h
 }
@@ -210,7 +210,7 @@ func (h *step8Hold) hold(ctx context.Context, id string) error {
 		return nil // released as it was cancelled: the release was this run's
 	case <-timer.C:
 		if h.leave(open) {
-			h.t.Errorf("workspace %s: step 8 held %s and never released: a StartSupervisor call no test waits for", id, h.limit)
+			h.t.Errorf("workspace %s: step 8 held %s and never released: a StartClaude call no test waits for", id, h.limit)
 		}
 		return nil
 	}

@@ -334,52 +334,10 @@ func (r *runState) resolveLockfile(w workspace.Workspace, configFile string) err
 	return nil
 }
 
-// credentialVolume is §6 step 4: the shared Claude credential volume (§7.1),
-// made if it is absent — local driver, labelled with this Drydock's prefix —
-// and checked either way. Every workspace mounts the same one at its
-// CLAUDE_CONFIG_DIR, so one login serves them all. It runs on every create,
-// start and rebuild and creates nothing once the volume is there; it never removes
-// a volume, gives an empty one to Drydock's uid and marks it so no image's
-// directory decides its owner, and refuses one this Drydock did not make,
-// that is not a plain local volume, or that another uid has written to
-// (container.EnsureClaudeVolume) — Claude Code's
-// refresh lock inside it needs mkdir to be atomic, which NFS and CIFS do not
-// give (Spike 00).
-func (r *runState) credentialVolume(ctx context.Context, w workspace.Workspace) error {
-	if r.p.PerWorkspaceClaude {
-		return r.workspaceVolume(ctx, w)
-	}
-	name := r.p.ClaudeVolume
-	if name == "" {
-		return workspace.Public("No shared Claude credential volume is configured.",
-			errors.New("provision: ClaudeVolume is empty"))
-	}
-	created, err := r.p.Containers.EnsureClaudeVolume(ctx, name)
-	switch {
-	case errors.Is(err, container.ErrForeignVolume):
-		return workspace.Public(fmt.Sprintf("A Docker volume named %s exists but was not made by this Drydock, so it is not used as the shared Claude credential volume.", name), err)
-	case errors.Is(err, container.ErrVolumeOwner):
-		owner := "another uid"
-		var oe *container.VolumeOwnerError
-		if errors.As(err, &oe) {
-			owner = oe.OwnerName()
-		}
-		return workspace.Public(fmt.Sprintf("The shared Claude credential volume %s holds files that belong to %s, not to Drydock's uid, so no workspace could read a login written there. Drydock does not re-own a login on its own; see the deployment runbook.", name, owner), err)
-	case errors.Is(err, container.ErrVolumeNotLocal):
-		return workspace.Public(fmt.Sprintf("The shared Claude credential volume %s is not a plain local Docker volume. It must be: Claude Code's refresh lock is not safe on a network filesystem.", name), err)
-	case err != nil:
-		return workspace.Public("Drydock could not create or check the shared Claude credential volume.", err)
-	case created:
-		return workspace.Note(fmt.Sprintf("Created the shared Claude credential volume %s.", name))
-	}
-	return workspace.Note(fmt.Sprintf("The shared Claude credential volume %s is there.", name))
-}
-
-// workspaceVolume is step 4 in the per-workspace mode (per-workspace-claude
-// design, *Operations*): the workspace's own config volume,
-// <prefix>-claude-<id>, made if absent with the shared volume's rules — the
-// local driver, Drydock's uid as owner, a network filesystem refused, since
-// Claude Code's mkdir locks still run inside it — and labelled with the
+// workspaceVolume is §6 step 4 (per-workspace-claude design, *Operations*):
+// the workspace's own config volume, <prefix>-claude-<id>, made if absent —
+// the local driver, Drydock's uid as owner, a network filesystem refused,
+// since Claude Code's mkdir locks run inside it — and labelled with the
 // workspace's id (container.EnsureWorkspaceClaudeVolume). A rebuild keeps it;
 // a delete removes it.
 func (r *runState) workspaceVolume(ctx context.Context, w workspace.Workspace) error {
@@ -405,11 +363,8 @@ func (r *runState) workspaceVolume(ctx context.Context, w workspace.Workspace) e
 }
 
 // claudeVolume is the volume up mounts at the Feature's CLAUDE_CONFIG_DIR:
-// the shared one, or in the per-workspace mode the workspace's own.
+// the workspace's own.
 func (r *runState) claudeVolume(w workspace.Workspace) (string, error) {
-	if !r.p.PerWorkspaceClaude {
-		return r.p.ClaudeVolume, nil
-	}
 	return r.p.Containers.WorkspaceClaudeVolume(w.ID)
 }
 
@@ -573,7 +528,7 @@ func (r *runState) remoteEnv(w workspace.Workspace, fullName string) map[string]
 //     classifiers were recorded against. A repository's image can carry a
 //     Claude Code of its own; the Feature puts its pinned one first on PATH,
 //     and this is where a container in which that did not hold is refused,
-//     rather than a session server scraped with the wrong version's patterns.
+//     rather than a session run on a version nobody measured.
 func (r *runState) verify(ctx context.Context, w workspace.Workspace) error {
 	fullName, err := r.fullName(ctx, w)
 	if err != nil {
@@ -641,11 +596,10 @@ const FeatureEnvPath = "/usr/local/drydock/etc/feature.env"
 // features does not override them, so the container's own record is what
 // counts: REQUIRE_BROKER must not be false (a container whose probe passes
 // with no broker would run without GitHub access or secrets, saying so only
-// in its build log), and CLAUDE_MODE must be the mode Drydock runs in (a
-// shared-mode Feature in a per-workspace workspace pins Claude Code and seeds
-// the config; the other way round, no session server could start). A key the
-// file lacks is the default of a Feature from before it: REQUIRE_BROKER true,
-// CLAUDE_MODE shared.
+// in its build log), and CLAUDE_MODE must be per-workspace (a shared-mode
+// Feature pins Claude Code and seeds the config). A key the file lacks is the
+// default of a Feature from before it: REQUIRE_BROKER true, CLAUDE_MODE
+// shared.
 func (p *Provisioner) checkFeatureEnv(out string) error {
 	vals := map[string]string{"REQUIRE_BROKER": "true", "CLAUDE_MODE": "shared"}
 	for _, line := range strings.Split(out, "\n") {
@@ -660,10 +614,7 @@ func (p *Provisioner) checkFeatureEnv(out string) error {
 			"so it would run without GitHub access or secrets. The repository's dev container configuration sets that option; remove it, then rebuild.",
 			fmt.Errorf("feature.env REQUIRE_BROKER=%q", vals["REQUIRE_BROKER"]))
 	}
-	want := "shared"
-	if p.PerWorkspaceClaude {
-		want = "per-workspace"
-	}
+	const want = "per-workspace"
 	if got := vals["CLAUDE_MODE"]; got != want {
 		return workspace.Public(fmt.Sprintf("The Drydock Feature in this container was installed with claudeMode %q, but Drydock runs in the %q mode. "+
 			"The repository's dev container configuration sets that option; remove it, then rebuild.", got, want),
@@ -680,29 +631,19 @@ func (r *runState) cloneURL(fullName string) string {
 	return strings.TrimSuffix(base, "/") + "/" + fullName + ".git"
 }
 
-// sessionServer is §6 step 8: the workspace is handed to the session
-// supervisor (§8), which starts `claude remote-control` in the container and
-// reports its own states — starting, serving, waiting, awaiting a login — as
-// supervisor.state events. The step does not wait for serving: a server that
-// never serves is the supervisor's to describe, and the container is fine,
-// so even a failure here leaves the workspace running (§6).
+// sessionServer is §6 step 8 (its wire name is from the shared mode's
+// session server): the workspace's Claude Code side begins (StartClaude) —
+// its sign-in check, beside the step. No session starts on its own, and a
+// start or rebuild resumes none (per-workspace-claude design, decision 10);
+// even a failure here leaves the workspace running (§6).
 func (r *runState) sessionServer(ctx context.Context, w workspace.Workspace) error {
-	if r.p.StartSupervisor == nil {
-		return workspace.Note("No session supervisor is configured, so no session server was started.")
+	if r.p.StartClaude == nil {
+		return workspace.Note("Nothing to start: no Claude Code check is configured.")
 	}
-	if r.p.PerWorkspaceClaude {
-		// The per-workspace mode starts no server, and a start or rebuild
-		// resumes no session (decision 10): StartSupervisor asks for the
-		// workspace's sign-in check, which runs beside the step.
-		if err := r.p.StartSupervisor(ctx, w); err != nil {
-			return workspace.Public("Drydock could not ask for the workspace's Claude Code sign-in check.", err)
-		}
-		return workspace.Note("No Claude Code session starts on its own: press New session, or Restart session to resume the last one. Drydock is checking the workspace's sign-in.")
+	if err := r.p.StartClaude(ctx, w); err != nil {
+		return workspace.Public("Drydock could not ask for the workspace's Claude Code sign-in check.", err)
 	}
-	if err := r.p.StartSupervisor(ctx, w); err != nil {
-		return workspace.Public("Drydock could not hand the workspace to the session supervisor.", err)
-	}
-	return workspace.Note("Handed to the session supervisor, which starts the Claude Code session server.")
+	return workspace.Note("No Claude Code session starts on its own: press New session, or Restart session to resume the last one. Drydock is checking the workspace's sign-in.")
 }
 
 // SessionSpec is how the supervisor execs into a workspace's container: the

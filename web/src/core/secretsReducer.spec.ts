@@ -27,7 +27,7 @@ describe('secret events', () => {
     const steps: StreamEvent[] = [
       ev(1, 'secret.created', { secret: meta('API_KEY') }),
       ev(2, 'secret.grants', { secret: meta('API_KEY', { grants: [{ repository_id: 1, full_name: 'krelinga/drydock' }] }) }),
-      ev(3, 'secret.rotated', { secret: meta('API_KEY', { rotated_at: at(3), grants: [{ repository_id: 1, full_name: 'krelinga/drydock' }] }), stale: { new_commands: [], needs_supervisor_restart: [] } }),
+      ev(3, 'secret.rotated', { secret: meta('API_KEY', { rotated_at: at(3), grants: [{ repository_id: 1, full_name: 'krelinga/drydock' }] }), stale: { new_commands: [] } }),
     ]
     let e = play(steps)
     expect(e.secrets.API_KEY).toMatchObject({
@@ -73,7 +73,7 @@ describe('secret events', () => {
   })
 
   it('does not keep a rotation\'s stale list: it is the PUT\'s result, not the secret\'s state', () => {
-    const stale = { new_commands: [{ workspace_id: 'W1', repository_id: 1, full_name: 'krelinga/drydock' }], needs_supervisor_restart: [] }
+    const stale = { new_commands: [{ workspace_id: 'W1', repository_id: 1, full_name: 'krelinga/drydock' }] }
     const e = play([ev(1, 'secret.rotated', { secret: meta('K', { rotated_at: at(1) }), stale })])
     expect(JSON.stringify(e)).not.toContain('W1')
     expect(e.secrets.K!.rotatedAt).toBe(at(1))

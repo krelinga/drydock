@@ -300,8 +300,9 @@ func (tm *Term) WaitFor(d time.Duration, sub []byte) ([]byte, error) {
 }
 
 // Wait waits up to d for the process to exit and for the terminal to drain.
-// It reports false if the process is still running — which, for a gate that
-// hangs, is the verdict (the timeout is the assertion; there is no message).
+// It reports false if the process is still running — which, for a login left
+// at its prompt, is the verdict (the timeout is the assertion; there is no
+// message).
 func (tm *Term) Wait(d time.Duration) (exited bool, code int, out []byte) {
 	select {
 	case <-tm.exited:

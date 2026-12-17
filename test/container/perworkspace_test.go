@@ -18,20 +18,20 @@ import (
 )
 
 // TestThePerWorkspaceModeEndToEnd is the per-workspace mode
-// (per-workspace-claude design) through the real server, the real
-// devcontainer CLI and this checkout's Feature in that mode, with no login
-// anywhere — never a real one:
+// (per-workspace-claude design), the only one, through the real server, the
+// real devcontainer CLI and this checkout's Feature, with no login anywhere —
+// never a real one:
 //
 //   - the workspace reaches running: step 7 read the Feature's own record of
 //     its mode, and refuses a mismatch;
 //   - its config volume is its own — named and labelled for it — and mounted
-//     at the container's CLAUDE_CONFIG_DIR, and no shared volume exists;
+//     at the container's CLAUDE_CONFIG_DIR;
 //   - its sign-in check ran the pinned claude's `auth status` in its own
 //     container and recorded signed_out, through the view;
 //   - New session is refused not_signed_in, beside End, which is allowed
 //     (the control: the route and the gate are live, the refusal is the
 //     sign-in's);
-//   - the fleet-wide sign-in answers claude_per_workspace;
+//   - the fleet-wide sign-in the shared mode had is no route;
 //   - a delete logs out (by exec: the container is running), then removes the
 //     workspace's volume and nothing else, and the row.
 func TestThePerWorkspaceModeEndToEnd(t *testing.T) {
@@ -65,8 +65,6 @@ func TestThePerWorkspaceModeEndToEnd(t *testing.T) {
 	cfg.GitHubAppID, cfg.GitHubAppKey, cfg.GitHubAPI = 4242, key, f.URL
 	cfg.BotName, cfg.BotEmail = "krelinga-drydock-dev[bot]", botEmail
 	cfg.Feature = reg.Drydock
-	cfg.ClaudeVolume = claudeVolume(p)
-	cfg.ClaudeMode = config.ClaudePerWorkspace
 
 	srv, err := newServer(context.Background(), cfg)
 	if err != nil {
@@ -129,7 +127,7 @@ func TestThePerWorkspaceModeEndToEnd(t *testing.T) {
 		t.Fatalf("%s (%s); steps %+v", v.State, deref(v.StateDetail), v.Steps)
 	}
 
-	// The workspace's own volume, mounted at CLAUDE_CONFIG_DIR; no shared one.
+	// The workspace's own volume, mounted at CLAUDE_CONFIG_DIR.
 	vols := strings.Fields(docker(t, "volume", "ls", "-q", "--filter", "label="+p+".claude-config="+id))
 	if len(vols) != 1 {
 		t.Fatalf("the workspace's volumes %q; want one", vols)
@@ -138,9 +136,6 @@ func TestThePerWorkspaceModeEndToEnd(t *testing.T) {
 	configDir := docker(t, "exec", cid, "sh", "-c", `printf %s "$CLAUDE_CONFIG_DIR"`)
 	if got := docker(t, "inspect", "-f", `{{range .Mounts}}{{if eq .Name "`+vols[0]+`"}}{{.Destination}}{{end}}{{end}}`, cid); got == "" || got != configDir {
 		t.Errorf("the volume is mounted at %q; CLAUDE_CONFIG_DIR is %q", got, configDir)
-	}
-	if shared := docker(t, "volume", "ls", "-q", "--filter", "name=^"+cfg.ClaudeVolume+"$"); shared != "" {
-		t.Errorf("a shared volume exists in the per-workspace mode: %q", shared)
 	}
 
 	// The start's sign-in check: the pinned claude, no login, signed_out.
@@ -165,7 +160,7 @@ func TestThePerWorkspaceModeEndToEnd(t *testing.T) {
 	if status, body, _ := c.do("DELETE", "/api/workspaces/"+id+"/session", ""); status != http.StatusAccepted {
 		t.Errorf("control: End: %d %s", status, body)
 	}
-	if status, body, _ := c.do("GET", "/api/auth/claude", ""); status != http.StatusConflict || !strings.Contains(body, "claude_per_workspace") {
+	if status, body, _ := c.do("GET", "/api/auth/claude", ""); status != http.StatusNotFound {
 		t.Errorf("the fleet sign-in: %d %s", status, body)
 	}
 

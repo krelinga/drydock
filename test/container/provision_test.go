@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/krelinga/drydock/internal/classify"
+	"github.com/krelinga/drydock/internal/claudeimage"
 	"github.com/krelinga/drydock/internal/config"
 	"github.com/krelinga/drydock/internal/container"
 	"github.com/krelinga/drydock/internal/github/githubtest"
@@ -108,9 +108,6 @@ func TestCreateWorkspaceThroughTheServer(t *testing.T) {
 	rand.Read(masterKey)
 	os.WriteFile(secretsKey, masterKey, 0o400)
 	cfg := config.Default()
-	// The shared mode, retired at serve's boundary (cmd/drydock) but still
-	// run by the server package until the flag goes (stage 3's PR 3).
-	cfg.ClaudeMode = config.ClaudeShared
 	// Not a test of the disk: the runner's own fill must never refuse its creates (design §12).
 	cfg.DiskLimitPercent = 100
 	cfg.SecretsKey = secretsKey
@@ -122,7 +119,6 @@ func TestCreateWorkspaceThroughTheServer(t *testing.T) {
 	cfg.GitHubAppID, cfg.GitHubAppKey, cfg.GitHubAPI = 4242, key, f.URL
 	cfg.BotName, cfg.BotEmail = "krelinga-drydock-dev[bot]", botEmail
 	cfg.Feature = reg.Drydock
-	cfg.ClaudeVolume = claudeVolume(p)
 
 	srv, err := newServer(context.Background(), cfg)
 	if err != nil {
@@ -134,7 +130,6 @@ func TestCreateWorkspaceThroughTheServer(t *testing.T) {
 	// operator would, before anything runs (design §6).
 	approveHostNetwork(t, srv.DB.DB, 101, 102, 103, 104, 105)
 	srv.Provisioner.RemoteEnv = map[string]string{"DRYDOCK_GITHUB_HOST": strings.TrimPrefix(f.URL, "http://")}
-	noLogin(t, srv.DB.DB, cfg.ClaudeVolume)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ctx) }()
@@ -188,7 +183,6 @@ func TestCreateWorkspaceThroughTheServer(t *testing.T) {
 		ContainerID *string `json:"container_id"`
 		Steps       map[string]struct{ Status, Detail string }
 		Events      []runEvent
-		Supervisor  *struct{ State, Reason string }
 		Approval    *struct {
 			Hash  string
 			Added []struct{ Field, Source string }
@@ -261,13 +255,11 @@ func TestCreateWorkspaceThroughTheServer(t *testing.T) {
 			t.Errorf("repository %s: %s (%s); steps %+v", repo, v.State, deref(v.StateDetail), v.Steps)
 			continue
 		}
-		// Step 8 handed the workspace to the supervisor, which — no one
-		// being signed in on the test volume — started no server and waits.
+		// Step 8 handed the workspace to its own Claude Code side, which —
+		// no one being signed in on its fresh volume — starts no session
+		// (TestThePerWorkspaceModeEndToEnd follows the sign-in check).
 		if st := v.Steps["session_server"]; st.Status != "done" {
 			t.Errorf("repository %s: session_server %+v", repo, st)
-		}
-		if v.Supervisor == nil || v.Supervisor.State != "awaiting_login" || v.Supervisor.Reason != "signed_out" {
-			t.Errorf("repository %s: supervisor %+v; want awaiting_login/signed_out", repo, v.Supervisor)
 		}
 		// Docker is the truth: the container the row names is the one
 		// carrying this workspace's label, and it is running.
@@ -359,42 +351,46 @@ func TestCreateWorkspaceThroughTheServer(t *testing.T) {
 
 	// Claude Code (design §7.1, §11). In every workspace: the pinned version
 	// is the claude found, a login shell included; CLAUDE_CONFIG_DIR is the
-	// one mount at the Feature's path; and postCreate wrote the two keys
-	// whose absence hangs a headless remote-control, for the workspace
-	// folder — step 7's, /workspaces/<repository name> in the name's own
-	// case, which every one of these has, and where exec (and so the
-	// session server) runs.
+	// one mount at the Feature's path; and exec (and so the session) runs in
+	// the workspace folder — step 7's, /workspaces/<repository name> in the
+	// name's own case, which every one of these has. The Feature seeds no
+	// .claude.json: Sign in answers the trust prompt (decision 8).
 	for repo := range views {
 		folder := "/workspaces/" + folders[repo]
-		wantClaude := classify.ClaudeCodeVersion + " (Claude Code)\n" + classify.ClaudeCodeVersion + " (Claude Code)\n" +
-			"1\n/home/vscode/.claude\n1\n[true,true]\n" + folder + "\n"
+		wantClaude := claudeimage.ClaudeCodeVersion + " (Claude Code)\n" + claudeimage.ClaudeCodeVersion + " (Claude Code)\n" +
+			"1\n/home/vscode/.claude\n1\n" + folder + "\n"
 		out, err := execIn(repo, `claude --version; bash -lc 'claude --version'; echo "$DISABLE_AUTOUPDATER"; echo "$CLAUDE_CONFIG_DIR"
 awk '$5 == "/home/vscode/.claude"' /proc/self/mountinfo | wc -l
-jq -c --arg ws "`+folder+`" '[.remoteDialogSeen, .projects[$ws].hasTrustDialogAccepted]' "$CLAUDE_CONFIG_DIR/.claude.json"
 pwd`)
 		if err != nil || out != wantClaude {
 			t.Errorf("repository %s: Claude Code in the container: exec %v:\n%s\nwant:\n%s", repo, err, out, wantClaude)
 		}
 	}
-	// And it is one volume, the configured one, in all of them — Docker's
-	// answer, not the container's — and local and labelled as step 4 made
-	// it. The sharing itself, seen from inside: what one workspace writes
-	// there, another reads.
+	// And it is the workspace's own volume in each — Docker's answer, not the
+	// container's — local and labelled with its id as step 4 made it. What
+	// one workspace writes there, another does not read.
 	for repo, id := range ids {
+		vol, err := manager(p).WorkspaceClaudeVolume(id)
+		if err != nil {
+			t.Fatal(err)
+		}
 		cid := docker(t, "ps", "-q", "--no-trunc", "--filter", "label="+p+".workspace="+id)
-		if got := docker(t, "inspect", "-f", `{{range .Mounts}}{{if eq .Destination "/home/vscode/.claude"}}{{.Type}} {{.Name}}{{end}}{{end}}`, cid); got != "volume "+claudeVolume(p) {
-			t.Errorf("repository %s: /home/vscode/.claude is %q", repo, got)
+		if got := docker(t, "inspect", "-f", `{{range .Mounts}}{{if eq .Destination "/home/vscode/.claude"}}{{.Type}} {{.Name}}{{end}}{{end}}`, cid); got != "volume "+vol {
+			t.Errorf("repository %s: /home/vscode/.claude is %q; want volume %s", repo, got, vol)
+		}
+		if got := docker(t, "volume", "inspect", "-f", `{{.Driver}} {{index .Labels "`+p+`.claude-config"}} {{len .Options}}`, vol); got != "local "+id+" 0" {
+			t.Errorf("repository %s: its volume: %q", repo, got)
 		}
 	}
-	if got := docker(t, "volume", "inspect", "-f", `{{.Driver}} {{index .Labels "`+p+`.claude-config"}} {{len .Options}}`, claudeVolume(p)); got != "local true 0" {
-		t.Errorf("the shared volume: %q", got)
-	}
-	shared := fmt.Sprintf("shared-%x", time.Now().UnixNano())
-	if _, err := execIn("101", `echo `+shared+` > "$CLAUDE_CONFIG_DIR/drydock-test-shared"`); err != nil {
+	own := fmt.Sprintf("own-%x", time.Now().UnixNano())
+	if _, err := execIn("101", `echo `+own+` > "$CLAUDE_CONFIG_DIR/drydock-test-own"`); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := execIn("102", `cat "$CLAUDE_CONFIG_DIR/drydock-test-shared"`); err != nil || strings.TrimSpace(out) != shared {
-		t.Errorf("what one workspace wrote to the shared volume, another read as %q (%v)", out, err)
+	if out, err := execIn("101", `cat "$CLAUDE_CONFIG_DIR/drydock-test-own"`); err != nil || strings.TrimSpace(out) != own {
+		t.Errorf("a workspace read back what it wrote to its volume as %q (%v)", out, err)
+	}
+	if out, err := execIn("102", `cat "$CLAUDE_CONFIG_DIR/drydock-test-own" 2>/dev/null || echo absent`); err != nil || strings.TrimSpace(out) != "absent" {
+		t.Errorf("what one workspace wrote to its volume, another read as %q (%v)", out, err)
 	}
 
 	// Secrets reach a provisioned container the way Claude Code would run a

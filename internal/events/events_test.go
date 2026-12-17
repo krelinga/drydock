@@ -34,7 +34,7 @@ func TestAppendAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock.Advance(time.Second)
-	b, err := l.Emit(ctx, "", Warn, "auth.identity", "Login expires in 2 days.", nil)
+	b, err := l.Emit(ctx, "", Warn, "repo.refresh_failed", "GitHub did not answer.", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

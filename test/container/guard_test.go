@@ -73,9 +73,6 @@ func TestTheGuardRefusesAMovedTag(t *testing.T) {
 	key := filepath.Join(dir, "app.pem")
 	os.WriteFile(key, githubtest.KeyPEM(t), 0o400)
 	cfg := config.Default()
-	// The shared mode, retired at serve's boundary (cmd/drydock) but still
-	// run by the server package until the flag goes (stage 3's PR 3).
-	cfg.ClaudeMode = config.ClaudeShared
 	cfg.UIOrigin, cfg.UIHost = "https://drydock.test", "drydock.test"
 	cfg.DatabasePath = filepath.Join(dir, "drydock.db")
 	cfg.APISocket, cfg.PreviewSocket = filepath.Join(dir, "http.sock"), filepath.Join(dir, "preview.sock")
@@ -83,7 +80,7 @@ func TestTheGuardRefusesAMovedTag(t *testing.T) {
 	cfg.SocketGroup, cfg.LabelPrefix = g.Name, p
 	cfg.GitHubAppID, cfg.GitHubAppKey, cfg.GitHubAPI = 4242, key, f.URL
 	cfg.BotName, cfg.BotEmail = "krelinga-drydock-dev[bot]", botEmail
-	cfg.Feature, cfg.ClaudeVolume = reg.Drydock, claudeVolume(p)
+	cfg.Feature = reg.Drydock
 
 	srv, err := newServer(context.Background(), cfg)
 	if err != nil {
@@ -93,7 +90,6 @@ func TestTheGuardRefusesAMovedTag(t *testing.T) {
 	// The tier's own runArgs, approved as the operator would (approval_test.go).
 	approveHostNetwork(t, srv.DB.DB, 101)
 	srv.Provisioner.RemoteEnv = map[string]string{"DRYDOCK_GITHUB_HOST": strings.TrimPrefix(f.URL, "http://")}
-	noLogin(t, srv.DB.DB, cfg.ClaudeVolume)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ctx) }()

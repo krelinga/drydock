@@ -212,8 +212,7 @@ func TestSchemaHasNothingToSteal(t *testing.T) {
 }
 
 // TestEnumerationsAreEnforced is the CHECK-constraint tightening in migration
-// 1, and in particular the one with teeth: supervisor.state has no 'failed',
-// so a 409 wait cannot be stored as one.
+// 1 and those after it: a value outside an enumeration fails at the write.
 func TestEnumerationsAreEnforced(t *testing.T) {
 	db, _ := openTemp(t)
 	mustExec := func(q string, args ...any) {
@@ -224,24 +223,11 @@ func TestEnumerationsAreEnforced(t *testing.T) {
 	}
 	mustExec(`INSERT INTO repository (id, installation_id, full_name, default_branch) VALUES (1, 1, 'o/r', 'main')`)
 	mustExec(`INSERT INTO workspace (id, repository_id, host_path, branch, state) VALUES ('w', 1, '/x', 'main', 'running')`)
-
-	insertSupervisor := func(state string) error {
-		_, err := db.Exec(`INSERT INTO supervisor (id, workspace_id, state, capacity) VALUES (?, 'w', ?, 4)`,
-			"s-"+state, state)
-		return err
+	if _, err := db.Exec(`UPDATE workspace SET state = 'paused' WHERE id = 'w'`); err == nil {
+		t.Error("workspace.state accepted a value outside its enumeration")
 	}
-	if err := insertSupervisor("waiting_registration"); err != nil {
-		t.Errorf("waiting_registration refused, but it is the state a 409 must be stored as: %v", err)
-	}
-	if err := insertSupervisor("failed"); err == nil {
-		t.Error("supervisor.state accepted 'failed': a 409 wait could now be recorded as a failure")
-	}
-
-	if _, err := db.Exec(`INSERT INTO claude_identity (id, volume_name, state) VALUES (1, 'v', 'blanked')`); err != nil {
-		t.Errorf("claude_identity refused 'blanked': %v", err)
-	}
-	if _, err := db.Exec(`UPDATE claude_identity SET state = 'signed_out' WHERE id = 1`); err == nil {
-		t.Error("claude_identity.state accepted a value outside its five")
+	if _, err := db.Exec(`UPDATE workspace SET state = 'stopped' WHERE id = 'w'`); err != nil {
+		t.Errorf("control: workspace.state refused 'stopped': %v", err)
 	}
 
 	if _, err := db.Exec(`INSERT INTO secret (id, name, ciphertext, nonce, reach) VALUES ('a','A',x'00',x'00','   ')`); err == nil {
@@ -358,11 +344,9 @@ func TestTransactionsTakeTheWriteLockAtBegin(t *testing.T) {
 	}
 }
 
-// TestClaudeModeIsClaimedOnce: the first boot records its mode; a later boot
-// with the other is refused, naming both and the command that changes it; and
-// that command is refused while any workspace exists, in any state. Each
-// refusal has its control in the same function: the recorded mode boots, and
-// the change goes through once the last workspace is gone.
+// TestClaudeModeIsClaimedOnce: the first boot records the one mode there is,
+// per-workspace, and nothing can write the retired shared one (migration 13's
+// CHECK). The control is the recorded mode, read back.
 func TestClaudeModeIsClaimedOnce(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "drydock.db")
@@ -374,55 +358,133 @@ func TestClaudeModeIsClaimedOnce(t *testing.T) {
 	if m, err := db.ClaudeMode(ctx); err != nil || m != "" {
 		t.Fatalf("before any claim: %q, %v; want nothing recorded", m, err)
 	}
-	if changed, err := db.SetClaudeMode(ctx, "per-workspace"); err != nil || changed {
-		t.Fatalf("a change before the first boot: changed %v, %v; want a no-op", changed, err)
-	}
 	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
-	if err := db.ClaimInstance(ctx, "drydock", "per-workspace", now); err != nil {
+	if err := db.ClaimInstance(ctx, "drydock", now); err != nil {
 		t.Fatalf("first claim: %v", err)
 	}
 	if m, _ := db.ClaudeMode(ctx); m != "per-workspace" {
 		t.Fatalf("recorded %q, want per-workspace", m)
 	}
-	if err := db.ClaimInstance(ctx, "drydock", "per-workspace", now); err != nil {
-		t.Errorf("control: the recorded mode again: %v", err)
+	if err := db.ClaimInstance(ctx, "drydock", now); err != nil {
+		t.Errorf("control: a second boot: %v", err)
 	}
-	err = db.ClaimInstance(ctx, "drydock", "shared", now)
-	var mm *ModeMismatchError
-	if !errors.As(err, &mm) || !errors.Is(err, ErrModeMismatch) || mm.Recorded != "per-workspace" || mm.Asked != "shared" {
-		t.Fatalf("a boot in the other mode: %v; want a ModeMismatchError", err)
+	for _, mode := range []string{"shared", "neither"} {
+		if _, err := db.ExecContext(ctx, `UPDATE instance SET claude_mode = ? WHERE id = 1`, mode); err == nil {
+			t.Errorf("the schema accepted claude_mode %q", mode)
+		}
 	}
-	if !strings.Contains(err.Error(), "drydock claude-mode") {
-		t.Errorf("the refusal does not name the command that changes the mode: %v", err)
+	if m, _ := db.RecordedClaudeMode(ctx); m != "per-workspace" {
+		t.Errorf("after the refused writes: %q", m)
+	}
+}
+
+// schemaAt builds a database at schema version v by hand, as an older
+// Drydock left it, and runs stmts on it.
+func schemaAt(t *testing.T, path string, v int, stmts ...string) {
+	t.Helper()
+	raw, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	for i := 0; i < v; i++ {
+		if _, err := raw.Exec(migrations[i]); err != nil {
+			t.Fatalf("migration %d: %v", i+1, err)
+		}
+	}
+	if _, err := raw.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, v)); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range stmts {
+		if _, err := raw.Exec(s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+}
+
+// TestMigrateRefusesARecordedSharedMode is migration 13's belt: a database
+// that recorded the retired shared mode is refused by Open and OpenAdmin
+// alike (`drydock passwd` migrates too), with the sentence naming the way out
+// on the last shared release, and is left at its version, untouched. The
+// control is the same database recording per-workspace, which migrates: its
+// rows are kept, and the shared mode's tables and column are gone.
+func TestMigrateRefusesARecordedSharedMode(t *testing.T) {
+	ctx := context.Background()
+	seed := func(mode string) string {
+		path := filepath.Join(t.TempDir(), "drydock.db")
+		schemaAt(t, path, 12,
+			`INSERT INTO instance (id, label_prefix, created_at, claude_mode) VALUES (1, 'drydock', 'x', '`+mode+`')`,
+			`INSERT INTO repository (id, installation_id, full_name, default_branch) VALUES (1, 1, 'o/r', 'main')`,
+			`INSERT INTO workspace (id, repository_id, host_path, branch, state, environment_id) VALUES ('w', 1, '/x', 'main', 'stopped', 'env_x')`,
+			`INSERT INTO supervisor (id, workspace_id, state, capacity) VALUES ('s', 'w', 'exited', 4)`,
+		)
+		return path
+	}
+	version := func(path string) int {
+		raw, err := sql.Open("sqlite", "file:"+path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		var v int
+		if err := raw.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
 	}
 
-	// A workspace in any state holds the mode; deleting counts.
-	if _, err := db.ExecContext(ctx, `INSERT INTO repository (id, installation_id, full_name, default_branch) VALUES (1, 1, 'o/r', 'main')`); err != nil {
-		t.Fatal(err)
+	shared := seed("shared")
+	for name, open := range map[string]func(context.Context, string) (*DB, error){"Open": Open, "OpenAdmin": OpenAdmin} {
+		db, err := open(ctx, shared)
+		if err == nil {
+			db.Close()
+			t.Fatalf("%s migrated a shared database", name)
+		}
+		var se *SharedModeError
+		if !errors.As(err, &se) || !errors.Is(err, ErrSharedMode) || se.Path != shared {
+			t.Fatalf("%s: %v; want a SharedModeError for %s", name, err, shared)
+		}
+		for _, want := range []string{LastSharedRelease, "drydock claude-mode --db " + shared + " per-workspace", "--claude-mode per-workspace"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: the refusal does not say %q: %v", name, want, err)
+			}
+		}
+		if v := version(shared); v != 12 {
+			t.Errorf("%s: the refused database is at version %d, want 12", name, v)
+		}
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO workspace (id, repository_id, host_path, branch, state)
-		VALUES ('01J0000000000000000000000A', 1, '/x', 'main', 'deleting')`); err != nil {
-		t.Fatal(err)
+
+	// Control: per-workspace migrates, keeping its rows.
+	pw := seed("per-workspace")
+	db, err := Open(ctx, pw)
+	if err != nil {
+		t.Fatalf("control: a per-workspace database was refused: %v", err)
 	}
-	_, err = db.SetClaudeMode(ctx, "shared")
-	var we *WorkspacesExistError
-	if !errors.As(err, &we) || we.Count != 1 || !errors.Is(err, ErrWorkspacesExist) {
-		t.Fatalf("a change with a workspace: %v; want WorkspacesExistError{1}", err)
+	defer db.Close()
+	if v := version(pw); v != len(migrations) {
+		t.Errorf("control: at version %d, want %d", v, len(migrations))
 	}
-	if m, _ := db.ClaudeMode(ctx); m != "per-workspace" {
-		t.Fatalf("the refused change wrote %q", m)
+	var state, prefix string
+	if err := db.QueryRow(`SELECT state FROM workspace WHERE id = 'w'`).Scan(&state); err != nil || state != "stopped" {
+		t.Errorf("control: the workspace row: %q, %v", state, err)
 	}
-	if _, err := db.ExecContext(ctx, `DELETE FROM workspace`); err != nil {
-		t.Fatal(err)
+	if err := db.QueryRow(`SELECT label_prefix FROM instance WHERE id = 1`).Scan(&prefix); err != nil || prefix != "drydock" {
+		t.Errorf("control: the instance row: %q, %v", prefix, err)
 	}
-	if changed, err := db.SetClaudeMode(ctx, "shared"); err != nil || !changed {
-		t.Fatalf("control: a change with none: changed %v, %v", changed, err)
+	if m, _ := db.RecordedClaudeMode(ctx); m != "per-workspace" {
+		t.Errorf("control: recorded %q", m)
 	}
-	if err := db.ClaimInstance(ctx, "drydock", "shared", now); err != nil {
-		t.Errorf("a boot in the new mode: %v", err)
+	for _, table := range []string{"supervisor", "rc_session", "claude_identity"} {
+		var n int
+		db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name = ?`, table).Scan(&n)
+		if n != 0 {
+			t.Errorf("table %s survived migration 13", table)
+		}
 	}
-	if _, err := db.SetClaudeMode(ctx, "neither"); err == nil {
-		t.Error("the schema accepted a mode that is neither")
+	var n int
+	db.QueryRow(`SELECT count(*) FROM pragma_table_info('workspace') WHERE name = 'environment_id'`).Scan(&n)
+	if n != 0 {
+		t.Error("workspace.environment_id survived migration 13")
 	}
 }
 
@@ -434,10 +496,10 @@ func TestLabelPrefixIsClaimedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)
-	if err := db.ClaimInstance(ctx, "drydock", "shared", now); err != nil {
+	if err := db.ClaimInstance(ctx, "drydock", now); err != nil {
 		t.Fatalf("first claim: %v", err)
 	}
-	if err := db.ClaimInstance(ctx, "drydock", "shared", now); err != nil {
+	if err := db.ClaimInstance(ctx, "drydock", now); err != nil {
 		t.Errorf("the same prefix again: %v", err)
 	}
 	db.Close()
@@ -448,57 +510,8 @@ func TestLabelPrefixIsClaimedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.ClaimInstance(ctx, "drydock.other", "shared", now); err == nil {
+	if err := db.ClaimInstance(ctx, "drydock.other", now); err == nil {
 		t.Error("a different prefix was accepted for a database that already has one")
-	}
-}
-
-// TestMigrationSevenRetiresTheOldExpiring: before migration 7, 'expiring'
-// meant "the access token ends within three days", which a real login's
-// eight-hour token made true of every login (design §7.3). A row stored under
-// that meaning must not reach the banner as the new "the login ends within
-// three days", so the migration turns it into 'ok' and the boot check
-// rewrites it. The control is a row in another state, which it leaves alone.
-func TestMigrationSevenRetiresTheOldExpiring(t *testing.T) {
-	ctx := context.Background()
-	for _, c := range []struct{ stored, want string }{
-		{"expiring", "ok"},
-		{"expired", "expired"}, // control: only the old meaning is rewritten
-		{"blanked", "blanked"},
-	} {
-		t.Run(c.stored, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "drydock.db")
-			raw, err := sql.Open("sqlite", "file:"+path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for v := 0; v < 6; v++ {
-				if _, err := raw.Exec(migrations[v]); err != nil {
-					t.Fatalf("migration %d: %v", v+1, err)
-				}
-			}
-			if _, err := raw.Exec(`PRAGMA user_version = 6`); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := raw.Exec(`INSERT INTO claude_identity (id, volume_name, state, expires_at) VALUES (1, 'v', ?, '2026-10-08T20:00:00Z')`, c.stored); err != nil {
-				t.Fatal(err)
-			}
-			raw.Close()
-
-			db, err := Open(ctx, path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			var state, expires string
-			var login sql.NullString
-			if err := db.QueryRow(`SELECT state, expires_at, login_expires_at FROM claude_identity WHERE id = 1`).Scan(&state, &expires, &login); err != nil {
-				t.Fatal(err)
-			}
-			if state != c.want || expires != "2026-10-08T20:00:00Z" || login.Valid {
-				t.Errorf("after migration: state %q, expires_at %q, login_expires_at %v; want %q, kept, NULL", state, expires, login, c.want)
-			}
-		})
 	}
 }
 
@@ -608,7 +621,7 @@ func TestRecordedClaudeModeReadsAnOlderSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ClaimInstance(ctx, "drydock", "per-workspace", time.Now()); err != nil {
+	if err := db.ClaimInstance(ctx, "drydock", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	ro, err := OpenReadOnly(ctx, p) // beside the lock the open server holds
