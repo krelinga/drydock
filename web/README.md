@@ -166,7 +166,11 @@ event id. Unknown is *"—"*, never 0; stale says so; memory only for `running`.
   (compact on the running card, whole on the workspace's page, the `tmux attach -t drydock` line
   included); `cardStatus(w, fleet, perWorkspace)` then never offers the shared mode's session
   server. New, End and Restart session settle on their `workspace.job` (`session_new`,
-  `session_end`, `session_restart`); *Check now* on its `workspace.claude` or
+  `session_end`, `session_restart`). A *Sign in* that ends signed in starts the session with no
+  press (decision 19): no in-flight mark exists for it, so nothing spins, and the card's
+  *Starting the session…* is the server's `session_starting` (in the view and on the announcing
+  `workspace.claude`, gone with the start's settling write); its `workspace.job` carries `source:
+  "after_sign_in"` and settles no mark of this device's. *Check now* on its `workspace.claude` or
   `workspace.claude_checked`, never a periodic one. Sign in and View session open the workspace's
   own terminal (`POST /api/terminals` with `workspace_id`), whose page leads back to the workspace.
   An open refused because another device holds that terminal (`in_progress`, the list saying it is

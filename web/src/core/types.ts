@@ -211,6 +211,12 @@ export interface ClaudeView {
   version: string | null
   version_fallback: boolean
   secrets_changed: boolean
+  /**
+   * True while Drydock starts the session by itself after a Sign in
+   * (decision 19): from the start's announcing workspace.claude until the
+   * write that settles it, in views and events alike. Omitted when false.
+   */
+  session_starting?: boolean
 }
 
 /** GET /api/meta (internal/api Meta): this server, and the instance's Claude Code mode. */

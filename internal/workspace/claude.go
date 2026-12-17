@@ -58,6 +58,13 @@ type ClaudeView struct {
 	// session's own last fetch, which anything in the container can trigger
 	// (per-workspace-claude design, *Secrets*). Derived as the view is read.
 	SecretsChanged bool `json:"secrets_changed"`
+	// SessionStarting: Drydock is starting the session by itself after a
+	// Sign in (decision 19), so a card shows it starting with no press of
+	// its own to mark it. From the start's first write until the write that
+	// settles it (ClaudeWrite.StartingAfterSignIn); held in memory, never in
+	// the row, so a restart, which cuts the start off, forgets it. Omitted
+	// when false.
+	SessionStarting bool `json:"session_starting,omitempty"`
 }
 
 // claudeColumns are the row's Claude columns, in claudeRow's order.
@@ -178,6 +185,64 @@ type ClaudeWrite struct {
 	// Periodic marks the event events.SourcePeriodic: work nobody asked
 	// for, which the activity feed leaves out.
 	Periodic bool
+	// StartingAfterSignIn announces the session start a Sign in set off
+	// (decision 19): the view's SessionStarting, and the event marked
+	// events.SourceAfterSignIn. It writes no column of its own. The mark
+	// lasts until a write that changes the session (its state, detail or
+	// id: the start's own settling write, or anything after it) or
+	// EndSessionStarting.
+	StartingAfterSignIn bool
+	// startingEnded clears the mark with nothing else (EndSessionStarting).
+	startingEnded bool
+}
+
+// sessionStarting reports the workspace's SessionStarting mark.
+func (s *Store) sessionStarting(id string) bool {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	return s.starting[id]
+}
+
+func (s *Store) setSessionStarting(id string, on bool) {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	if !on {
+		delete(s.starting, id)
+		return
+	}
+	if s.starting == nil {
+		s.starting = map[string]bool{}
+	}
+	s.starting[id] = true
+}
+
+// RunMark names the workspace's current run: the id of its newest
+// workspace.state event, 0 when it has none. Every move writes one — a stop,
+// a start, a rebuild's building and running — so a mark read while running
+// and read again unchanged means no move came between: the same run. The
+// session start after a Sign in carries the mark read when the sign-in
+// ended, and is refused when it moved (decision 19: never a session started
+// by itself after a stop and start or a rebuild, decision 10).
+func (s *Store) RunMark(ctx context.Context, id string) (int64, error) {
+	var mark sql.NullInt64
+	err := s.DB.QueryRowContext(ctx, `SELECT max(id) FROM event WHERE workspace_id = ? AND kind = ?`,
+		id, string(events.KindWorkspaceState)).Scan(&mark)
+	return mark.Int64, err
+}
+
+// EndSessionStarting clears a SessionStarting mark the start's own writes
+// left — a settling write that failed — announcing it, so no card shows the
+// session starting after its job has ended. With no mark it writes nothing.
+func (s *Store) EndSessionStarting(ctx context.Context, id string) error {
+	if !s.sessionStarting(id) {
+		return nil
+	}
+	_, err := s.UpdateClaude(ctx, id, ClaudeUpdate{}, ClaudeWrite{Always: true, startingEnded: true})
+	if errors.Is(err, ErrNotFound) {
+		s.setSessionStarting(id, false)
+		return nil
+	}
+	return err
 }
 
 // UpdateClaude changes a workspace's Claude state and announces it: the row
@@ -192,7 +257,18 @@ func (s *Store) UpdateClaude(ctx context.Context, id string, u ClaudeUpdate, how
 		return false, fmt.Errorf("workspace: %q is not a session state", *u.Session)
 	}
 	wrote := false
-	_, err := s.Events.Commit(ctx, func(tx *sql.Tx) ([]events.Event, error) {
+	var starting bool
+	_, err := s.Events.CommitThen(ctx, func(tx *sql.Tx) ([]events.Event, error) {
+		// The mark this write leaves (under the log's lock, as is every
+		// write of it): set by the start's announcement, cleared by anything
+		// that changes the session, kept by the rest (a sign-in check).
+		starting = s.sessionStarting(id)
+		switch {
+		case how.StartingAfterSignIn:
+			starting = true
+		case how.startingEnded, u.Session != nil, u.SessionDetail != nil, u.SessionID != nil:
+			starting = false
+		}
 		var cr claudeRow
 		var sessionID sql.NullString
 		err := tx.QueryRowContext(ctx, `SELECT `+claudeColumns+`, w.claude_session_id FROM workspace w WHERE w.id = ?`, id).
@@ -251,12 +327,21 @@ func (s *Store) UpdateClaude(ctx context.Context, id string, u ClaudeUpdate, how
 		if how.Periodic {
 			data["source"] = events.SourcePeriodic
 		}
+		v.SessionStarting = starting
+		if how.StartingAfterSignIn {
+			level, msg = events.Info, "Claude Code is signed in: starting the session."
+			data["source"] = events.SourceAfterSignIn
+		}
 		e, err := events.NewEvent(id, level, events.KindWorkspaceClaude, msg, data)
 		if err != nil {
 			return nil, err
 		}
 		wrote = true
 		return []events.Event{e}, nil
+	}, func([]events.Event) {
+		if wrote {
+			s.setSessionStarting(id, starting)
+		}
 	})
 	return wrote, err
 }

@@ -72,6 +72,12 @@ export function claudeCard(w: Workspace, e: Entities): ClaudeCard {
     case 'unknown':
       return { ...base, line: 'Could not read the session’s state', tone: 'bad', buttons: ['view_session', 'restart_session', 'end_session'] }
   }
+  // Drydock starting it by itself after a Sign in (decision 19): nobody
+  // pressed anything, so no in-flight mark shows it; the server's word does,
+  // until the start settles. New session would only be refused meanwhile.
+  if (c!.sessionStarting) {
+    return { ...base, line: 'Starting the session…', tone: 'busy', buttons: [] }
+  }
   // No session (or none observed yet): a New one, or a Restart that resumes
   // the last conversation once there was one.
   const buttons: ClaudeButton[] = c!.sessionStartedAt !== null ? ['new_session', 'restart_session'] : ['new_session']

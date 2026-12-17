@@ -321,10 +321,14 @@ case " $* " in
 esac
 exit 0
 `, { mode: 0o755 })
-    // The stand-in devcontainer: the per-workspace mode's Sign in alone
+    // The stand-in devcontainer: the per-workspace mode's Sign in
     // (claudemode.spec.ts), a terminal that stays open until Drydock kills
-    // it, and the tmux kill-session an End runs after it — both logged.
-    // Anything else is refused, as the real CLI would be with no container.
+    // it or /exit is typed, and the tmux kill-session an End runs after it —
+    // both logged. The workspace's `claude auth status` says signed in once
+    // a spec has written ws-loggedin (wsLoggedIn), and signed out before.
+    // The session's start waits while a spec holds it (holdSessionStart) and
+    // then fails, as with no container. Anything else is refused, as the
+    // real CLI would be with no container.
     writeFileSync(path.join(this.fakeBin, 'devcontainer'), `#!/bin/sh
 # The browser tier's stand-in devcontainer (harness.ts). Never a real container.
 S='${state}'
@@ -332,12 +336,42 @@ printf '%s\\n' "$*" >>"$S/devcontainer.log"
 case " $* " in
 *" tmux new-session -A -d -s signin claude ; set-option -t =signin: status off ; attach-session -t =signin ")
 	printf 'Stand-in sign-in, waiting.\\r\\n'
-	exec cat >/dev/null ;;
+	while IFS= read -r l; do case "$l" in */exit*) exit 0 ;; esac; done
+	exit 0 ;;
 *" -- tmux kill-session -t signin ") exit 0 ;;
+*" -- claude auth status --json ")
+	[ -e "$S/ws-loggedin" ] && exec cat '${fx}/authstatus/valid.json'
+	cat '${fx}/authstatus/absent.json'; exit 1 ;;
+*" -- tmux new-session -d -s drydock -- drydock-session "*)
+	i=0
+	while [ -e "$S/session-hold" ] && [ "$i" -lt 600 ]; do sleep 0.05; i=$((i + 1)); done
+	echo 'the browser tier has no dev container' >&2
+	exit 1 ;;
 esac
 echo 'the browser tier has no dev container' >&2
 exit 1
 `, { mode: 0o755 })
+  }
+
+  /**
+   * Makes the stand-in devcontainer's `claude auth status` in a workspace
+   * say signed in (true) or signed out (false): the per-workspace mode's
+   * sign-in check.
+   */
+  wsLoggedIn(on: boolean): void {
+    const f = path.join(this.root, 'fakedocker', 'ws-loggedin')
+    if (on) writeFileSync(f, '')
+    else rmSync(f, { force: true })
+  }
+
+  /**
+   * Holds the stand-in's session start (`tmux new-session … drydock-session`)
+   * until released (false), at most 30 s; it then fails, as with no container.
+   */
+  holdSessionStart(on: boolean): void {
+    const f = path.join(this.root, 'fakedocker', 'session-hold')
+    if (on) writeFileSync(f, '')
+    else rmSync(f, { force: true })
   }
 
   /** Every devcontainer invocation the stand-in saw, one argv per line. */

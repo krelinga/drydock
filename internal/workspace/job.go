@@ -10,7 +10,8 @@ import (
 // events.KindWorkspaceJob ends a workspace job: one per job internal/provision
 // runs (a create's or start's run, a stop, a rebuild, a delete, a session
 // server restart, an approval's continuation), written whichever way it
-// ended. data: {kind, outcome} — JobData. It changes no entity: it is what
+// ended. data: {kind, outcome} — JobData — and a source for a job nobody
+// pressed for (events.SourceAfterSignIn). It changes no entity: it is what
 // tells a client that the request it pressed is over (frontend §4.2), so no
 // error path has to remember to say so with an event that merely implies it.
 
@@ -26,6 +27,10 @@ const (
 type JobData struct {
 	Kind    string `json:"kind"`
 	Outcome string `json:"outcome"`
+	// Source is what set off a job nobody pressed for: the session start
+	// after a workspace's Sign in (events.SourceAfterSignIn). Empty for a
+	// press, and then left out.
+	Source string `json:"source,omitempty"`
 }
 
 // JobEnd is the one workspace.job event a job owes. The provisioner makes
@@ -36,7 +41,7 @@ type JobData struct {
 // in a commit of its own once the job has returned (Store.EndJob), after
 // every event the job wrote. Either way it is written once.
 type JobEnd struct {
-	id, kind string
+	id, kind, source string
 	// job is the job's own context, never one with its cancellation
 	// removed: a failure while it is cancelled is a cancellation.
 	job context.Context
@@ -49,6 +54,12 @@ type JobEnd struct {
 // job (the context its cancellation reaches).
 func NewJobEnd(job context.Context, id, kind string) *JobEnd {
 	return &JobEnd{id: id, kind: kind, job: job}
+}
+
+// NewJobEndFrom is NewJobEnd for a job nobody pressed for, its source
+// carried in the event's data (JobData.Source) and its message.
+func NewJobEndFrom(job context.Context, id, kind, source string) *JobEnd {
+	return &JobEnd{id: id, kind: kind, source: source, job: job}
 }
 
 // Kind is the job's kind.
@@ -82,10 +93,21 @@ func (j *JobEnd) event(failed bool) (events.Event, error) {
 	if o != JobOK {
 		level = events.Warn
 	}
-	return events.NewEvent(j.id, level, events.KindWorkspaceJob, jobMessage(j.kind, o), JobData{Kind: j.kind, Outcome: o})
+	return events.NewEvent(j.id, level, events.KindWorkspaceJob, jobMessage(j.kind, j.source, o), JobData{Kind: j.kind, Outcome: o, Source: j.source})
 }
 
-func jobMessage(kind, outcome string) string {
+func jobMessage(kind, source, outcome string) string {
+	if source == events.SourceAfterSignIn {
+		// The session start a Sign in set off (decision 19): what the
+		// activity feed reads, so it never looks like a press.
+		switch outcome {
+		case JobOK:
+			return "Started the Claude Code session after Sign in."
+		case JobCancelled:
+			return "Starting the Claude Code session after Sign in was cut off."
+		}
+		return "The Claude Code session did not start after Sign in."
+	}
 	what := map[string]string{
 		"create": "The create", "start": "The start", "rebuild": "The rebuild", "approve": "The approved run",
 		"stop": "The stop", "delete": "The delete", "supervisor": "The session server restart",

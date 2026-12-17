@@ -455,6 +455,15 @@ const SourceDiscovery = "discovery"
 // *Check now* — carries none and is listed.
 const SourcePeriodic = "periodic"
 
+// SourceAfterSignIn is the `data.source` of what the per-workspace mode
+// does by itself when a workspace's *Sign in* ends signed in (per-workspace-
+// claude design, decision 19): the session start it announces, on the
+// workspace.claude event the start writes first, and on its job's
+// workspace.job end — so the activity feed says the session started after
+// Sign in, never that someone pressed New session. Unlike SourcePeriodic it
+// is listed: it is a change to the workspace the operator should see.
+const SourceAfterSignIn = "after_sign_in"
+
 // feedExcludes are the sources Feed leaves out.
 var feedExcludes = []string{SourceDiscovery, SourcePeriodic}
 

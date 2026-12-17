@@ -21,6 +21,21 @@ var ErrNotRunning = errors.New("provision: the workspace is not running")
 // while another job holds the workspace and ErrNotRunning unless it is
 // running.
 func (p *Provisioner) SessionJob(ctx context.Context, id, kind string, body func(ctx context.Context, id string) error) error {
+	return p.SessionJobFrom(ctx, id, kind, "", nil, body)
+}
+
+// SessionJobFrom is SessionJob for a session job nobody pressed for — the
+// per-workspace mode's session start after a Sign in (decision 19,
+// events.SourceAfterSignIn) — through the same door: the same admission
+// under p.mu, the same refusals, the same workspace.job end, carrying
+// source. allowed, when not nil, is the press's own gate (wsclaude's
+// Sessions.Allowed), read under p.mu once the workspace is known to be
+// running and free, so nothing admitted after it can change what it read
+// before the job holds the workspace; its error refuses the job, with
+// nothing written. A press reads its gate before the request (the route's
+// 409s) and passes nil.
+func (p *Provisioner) SessionJobFrom(ctx context.Context, id, kind, source string, allowed func(ctx context.Context, id string) error,
+	body func(ctx context.Context, id string) error) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	a, err := p.admit(kind + " " + id)
@@ -38,7 +53,12 @@ func (p *Provisioner) SessionJob(ctx context.Context, id, kind string, body func
 	if w.State != workspace.Running {
 		return ErrNotRunning
 	}
-	a.launch(id, kind, func(ctx context.Context) error {
+	if allowed != nil {
+		if err := allowed(ctx, id); err != nil {
+			return err
+		}
+	}
+	a.launchFrom(id, kind, source, func(ctx context.Context) error {
 		if err := body(ctx, id); err != nil {
 			p.logf("drydock: workspace %s: %s: %v", id, kind, err)
 			return err

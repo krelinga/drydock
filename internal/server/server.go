@@ -314,6 +314,26 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 		s.Sessions = &wsclaude.Sessions{Workspaces: s.Workspaces, Clock: env.Clock, Random: env.Random,
 			Spec: s.Provisioner.SessionSpec, Containers: &s.Provisioner.Containers, Paused: paused,
 			Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
+		// A Sign in that ends signed in starts the session, as New session
+		// would (decision 19): only the check after a sign-in calls this,
+		// and the start is the press's own job, through the provisioner's
+		// door. A start the door or the gate refuses is not made, and not
+		// owed: the workspace was stopped, already has a session, or is
+		// held by a job whose own end decides what it should have.
+		s.SignIns.AfterSignIn = func(ctx context.Context, id string, mark int64) {
+			err := s.Sessions.AfterSignIn(ctx, s.Provisioner, id, mark)
+			switch {
+			case err == nil, ctx.Err() != nil,
+				errors.Is(err, wsclaude.ErrNotSignedIn), errors.Is(err, wsclaude.ErrSessionRunning),
+				errors.Is(err, wsclaude.ErrRunChanged),
+				errors.Is(err, provision.ErrNotRunning), errors.Is(err, workspace.ErrNotFound),
+				errors.Is(err, provision.ErrShuttingDown), errors.Is(err, provision.ErrNotStarted):
+			case errors.Is(err, workspace.ErrInProgress):
+				fmt.Fprintf(os.Stderr, "drydock: workspace %s: signed in, but another job held the workspace, so the session was not started after Sign in\n", id)
+			default:
+				fmt.Fprintf(os.Stderr, "drydock: workspace %s: starting the session after Sign in: %v\n", id, err)
+			}
+		}
 		// A stop, rebuild or delete ends the session as End does — SIGTERM
 		// to the wrapper, so claude archives its app session — and closes
 		// the workspace's terminals; it never fails the action, whose
@@ -534,9 +554,25 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 				return
 			}
 			if perWorkspace {
-				// A workspace's sign-in ended: check that workspace.
+				// A workspace's sign-in ended: check that workspace —
+				// the check after a sign-in, whose signed_in starts the
+				// session (decision 19), unless the sign-in ended because
+				// the workspace is going (wsclaude.StartsAfterSignIn).
 				if v.WorkspaceID != nil {
-					if err := s.SignIns.Check(*v.WorkspaceID); err != nil {
+					id := *v.WorkspaceID
+					check := s.SignIns.Check
+					if v.Reason != nil && wsclaude.StartsAfterSignIn(*v.Reason) {
+						// The run the sign-in ended in, read now: a check
+						// that answers after a stop and start, or a
+						// rebuild, then starts nothing (decision 10). A
+						// mark that cannot be read asks a plain check.
+						if mark, err := s.Workspaces.RunMark(ctx, id); err == nil {
+							check = func(id string) error { return s.SignIns.CheckAfterSignIn(id, mark) }
+						} else {
+							fmt.Fprintf(os.Stderr, "drydock: workspace %s: reading its run after a sign-in: %v\n", id, err)
+						}
+					}
+					if err := check(id); err != nil {
 						fmt.Fprintf(os.Stderr, "drydock: the check after a sign-in: %v\n", err)
 					}
 				}

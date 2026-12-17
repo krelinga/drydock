@@ -372,7 +372,7 @@ function isCursor(i: number): boolean {
             <span class="spinner" aria-hidden="true" /> Checking the sign-in…
           </p>
           <p v-else-if="signedIn" class="msg ok" role="status" data-test="signin-ok">
-            <span class="glyph" aria-hidden="true">✓</span><span>{{ workspaceId !== null ? 'Signed in. This workspace uses this login; start a session from its page.' : 'Signed in. Every workspace uses this login.' }}</span>
+            <span class="glyph" aria-hidden="true">✓</span><span>{{ workspaceId !== null ? 'Signed in. Drydock starts this workspace’s session by itself, unless one is already running; its page shows it.' : 'Signed in. Every workspace uses this login.' }}</span>
           </p>
           <p v-else class="msg warn" role="status" data-test="signin-not-claude">
             <span class="glyph" aria-hidden="true">!</span>

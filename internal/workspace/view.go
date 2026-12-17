@@ -201,6 +201,9 @@ func (s *Store) views(ctx context.Context, q string, args ...any) ([]View, error
 			rows.Close()
 			return nil, fmt.Errorf("workspace %s: %w", v.ID, err)
 		}
+		if v.Claude != nil {
+			v.Claude.SessionStarting = s.sessionStarting(v.ID)
+		}
 		if created != "" {
 			if v.CreatedAt, err = time.Parse(time.RFC3339Nano, created); err != nil {
 				rows.Close()

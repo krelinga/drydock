@@ -9,7 +9,9 @@
 // after the session started marks *Restart to apply secret changes* from the
 // stream alone (the reducer's derivation, no reload), and *New session*
 // settles on its job's end with the card saying why the start failed — the
-// stand-in devcontainer refuses all but Sign in. At 360 px nothing scrolls
+// stand-in devcontainer refuses all but Sign in, the sign-in check and a
+// held session start, which fails. A Sign in that ends signed in starts the
+// session with no press, and the card shows it starting. At 360 px nothing scrolls
 // sideways. Switched back to shared afterwards, for the specs after it.
 
 import { DatabaseSync } from 'node:sqlite'
@@ -172,6 +174,50 @@ test('a sign-in open on another device is ended and opened here from the refusal
     await expect(phone.locator('[data-test="terminal-ended"]')).toBeVisible()
   } finally {
     await phoneContext.close()
+  }
+})
+
+// The owner's decision 19: a Sign in that ends signed in starts the session
+// by itself, through New session's own job — no press. The stand-in's check
+// says signed in once the "login" is done; its session start is held, so
+// the card can be seen starting (a page loaded meanwhile included: the view
+// carries it), then fails as with no container, with New session's own
+// sentence, and the activity says it was after Sign in.
+test('a Sign in that ends signed in starts the session by itself, and the card shows it starting', async ({ signedIn: page, stack }) => {
+  seed(stack, {
+    claude_signin: 'signed_out', claude_signin_at: hourAgo(), claude_session: 'none', claude_session_started_at: null,
+    claude_session_id: null, claude_session_detail: null, claude_version: null,
+  })
+  const startArgv = (l: string) => l.includes('-- tmux new-session -d -s drydock -- drydock-session ')
+  const startsBefore = stack.devcontainerLog().filter(startArgv).length
+  stack.holdSessionStart(true)
+  try {
+    await page.goto(`${UI}/ws/${WS}`)
+    const s = page.locator('[data-test="claude-section"]')
+    await s.locator('[data-test="claude-signin"]').click()
+    await expect(page).toHaveURL(/\/terminal\/[0-9a-f]{24}$/, { timeout: 30_000 })
+    await expect(page.locator('[data-test="terminal-screen"]')).toContainText('Stand-in sign-in, waiting.', { timeout: 30_000 })
+    // The login is done in the terminal: the check after it will say so.
+    stack.wsLoggedIn(true)
+    await page.locator('[data-test="key-exit"]').click()
+    await expect(page.locator('[data-test="signin-ok"]')).toContainText('Drydock starts this workspace’s session by itself', { timeout: 30_000 })
+    await page.locator('[data-test="terminal-back"]').click()
+    await expect(s.locator('[data-test="claude-line"]')).toHaveText('Starting the session…', { timeout: 30_000 })
+    await expect(s.getByRole('button', { name: 'New session' })).toHaveCount(0)
+    // A page loaded now shows it too: the view carries the start.
+    await page.reload()
+    await expect(s.locator('[data-test="claude-line"]')).toHaveText('Starting the session…')
+    expect(stack.devcontainerLog().filter(startArgv)).toHaveLength(startsBefore + 1)
+
+    stack.holdSessionStart(false)
+    await expect(s.locator('[data-test="claude-note"]')).toHaveText("Drydock could not start the session in the workspace's container.", { timeout: 30_000 })
+    await expect(s.locator('[data-test="claude-line"]')).toHaveText('No session')
+    await expect(s.getByRole('button', { name: 'New session' })).toBeVisible()
+    await expect(page.locator('[data-test="event-message"]').filter({ hasText: 'The Claude Code session did not start after Sign in.' })).toHaveCount(1)
+    expect(stack.devcontainerLog().filter(startArgv)).toHaveLength(startsBefore + 1)
+  } finally {
+    stack.holdSessionStart(false)
+    stack.wsLoggedIn(false)
   }
 })
 

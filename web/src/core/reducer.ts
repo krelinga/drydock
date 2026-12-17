@@ -296,6 +296,13 @@ export interface Claude {
   versionFallback: boolean
   /** As the server derived it when it wrote this; see `secretsChanged`. */
   secretsChanged: boolean
+  /**
+   * Drydock is starting the session by itself after a Sign in (decision
+   * 19): the server's word, in a view or the event that announced it, until
+   * the write that settles the start replaces it. No press marks this start,
+   * so nothing local could.
+   */
+  sessionStarting: boolean
 }
 
 const SIGNINS = ['signed_in', 'signed_out', 'no_organization', 'unknown'] as const
@@ -310,7 +317,7 @@ export function toClaude(v: unknown): Claude | null {
   return {
     signin, signinCheckedAt: str(c.signin_checked_at), session, sessionStartedAt: str(c.session_started_at),
     sessionDetail: str(c.session_detail), version: str(c.version), versionFallback: c.version_fallback === true,
-    secretsChanged: c.secrets_changed === true,
+    secretsChanged: c.secrets_changed === true, sessionStarting: c.session_starting === true,
   }
 }
 
