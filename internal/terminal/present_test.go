@@ -181,6 +181,65 @@ func TestScreenBareURLHardBroken(t *testing.T) {
 	}
 }
 
+// TestScreenBareURLHardBrokenNotProse: only a whole row of one styled run of
+// URL characters runs on into the next. A program's own word wrap drops the
+// space at the break, so a styled row of prose ending in a URL at the edge
+// and the row after it, and two styled full-width URLs on consecutive rows,
+// each stay what they are — in each style, beside the positive control: the
+// sign-in URL's rows in that same style are one link to the whole URL.
+func TestScreenBareURLHardBrokenNotProse(t *testing.T) {
+	const cols = 50
+	rows := cut(hardBrokenURL, cols)
+	prose := "Deployed, see https://example.com/builds/123456789"
+	prosed := "https://example.com/builds/123456789"
+	other := "https://example.org/another/url/that/fills/the/row"
+	if len(prose) != cols || len(other) != cols {
+		t.Fatalf("the fixtures must fill a row: %d, %d", len(prose), len(other))
+	}
+	for _, st := range []struct{ name, sgr string }{
+		{"dim", "\x1b[2m"},
+		{"colour 246", "\x1b[38;5;246m"},
+		{"bold", "\x1b[1m"},
+	} {
+		// Positive control: the same style joins the URL Claude Code broke.
+		s := NewScreen(cols, 8, nil)
+		feed(s, drawnBy33a(st.sgr, rows, "Paste"))
+		snap := s.Snapshot(-1)
+		got := hrefsOf(snap, snap.Lines)
+		for _, r := range rows {
+			if got[r] != hardBrokenURL {
+				t.Errorf("%s, control: row %q links to %q, want the whole URL", st.name, r, got[r])
+			}
+		}
+
+		for _, c := range []struct {
+			name  string
+			rows  []string
+			links map[string]string
+		}{
+			{"prose ending in a URL, then prose", []string{prose, "then rerun the tests"},
+				map[string]string{prosed: prosed}},
+			{"two full-width URLs", []string{other, rows[0]},
+				map[string]string{other: other, rows[0]: rows[0]}},
+		} {
+			s := NewScreen(cols, 8, nil)
+			feed(s, drawnBy33a(st.sgr, c.rows, ""))
+			snap := s.Snapshot(-1)
+			got := hrefsOf(snap, snap.Lines)
+			for text, h := range c.links {
+				if got[text] != h {
+					t.Errorf("%s, %s: %q links to %q, want %q", st.name, c.name, text, got[text], h)
+				}
+			}
+			for text, h := range got {
+				if _, ok := c.links[text]; !ok {
+					t.Errorf("%s, %s: %q links to %q", st.name, c.name, text, h)
+				}
+			}
+		}
+	}
+}
+
 // TestScreenBareURLFromScrollback: a URL whose first rows have scrolled off
 // is still the whole URL on the screen's rows, in a snapshot that does not
 // send the scrollback as in one that does.

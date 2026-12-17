@@ -34,29 +34,53 @@ func wrapped(l []cell) bool { return len(l) > 0 && l[len(l)-1].wrap }
 // soft wrap, or a hard break inside a styled URL (hardBroken).
 func joins(a, b []cell) bool { return wrapped(a) || hardBroken(a, b) }
 
-// hardBroken reports whether a, filled to its last column, is broken there
-// by a program rather than by autowrap, inside text b goes on with: a's last
-// cell and b's first are both URL characters in one style that is not the
-// default, neither an OSC 8 link nor hidden.
+// hardBroken reports whether a is one row of a URL a program broke at the
+// row's edge itself, and b the rest of it: every cell of a, to its last
+// column, is a URL character in one style that is not the default (neither
+// an OSC 8 link nor hidden), b's first cell is a URL character in that same
+// style, and b does not itself start a URL (http:// or https://).
 //
-// Claude Code (Ink) breaks a long line itself, so its sign-in URL reaches
-// the terminal as rows of exactly the terminal's width, each ended by a
-// newline of its own, in its subdued colour (38;5;246 on 2.1.289), each row
-// in an OSC 8 link to the whole URL. tmux older than 3.4 (Debian bookworm's
-// 3.3a, measured) drops the OSC 8 and draws each row by cursor position, so
-// no soft wrap is left to find the whole URL by. Requiring a style other
-// than the default is what keeps an unstyled URL that ends at a row's edge
-// from running on into the next row's text.
+// It is a heuristic resting on Claude Code's output, a stopgap for tmux
+// older than 3.4; the cleaner fix is OSC 8 reaching the screen. Claude Code
+// (Ink) breaks a long line itself, so its sign-in URL reaches the terminal
+// as rows of exactly the terminal's width, each starting at the first
+// column and ended by a newline of its own, in its subdued colour (38;5;246
+// on 2.1.289), each row in an OSC 8 link to the whole URL. tmux older than
+// 3.4 (Debian bookworm's 3.3a, measured) drops the OSC 8 and draws each row
+// by cursor position, so no soft wrap is left to find the whole URL by.
+// Requiring the whole row to be one styled run of URL characters keeps a
+// program's own word wrap (which drops the space at the break) from joining
+// prose onto a URL, the default style keeps an unstyled URL that ends at a
+// row's edge from running on into the next row's text, and refusing a b
+// that starts a URL keeps two full-width URLs on consecutive rows apart.
 func hardBroken(a, b []cell) bool {
 	if len(a) == 0 || len(b) == 0 {
 		return false
 	}
-	x, y := a[len(a)-1], b[0]
-	plain := func(c cell) bool {
-		return c.w == 1 && c.link == 0 && c.a.flags&attrHidden == 0 && urlChar.MatchString(c.ch)
+	st := a[0].a
+	if st.fg == colDefault && st.bg == colDefault && st.flags == 0 {
+		return false
 	}
-	styled := x.a.fg != colDefault || x.a.bg != colDefault || x.a.flags != 0
-	return styled && x.a == y.a && plain(x) && plain(y)
+	plain := func(c cell) bool {
+		return c.w == 1 && c.link == 0 && c.a == st && c.a.flags&attrHidden == 0 && urlChar.MatchString(c.ch)
+	}
+	for _, c := range a {
+		if !plain(c) {
+			return false
+		}
+	}
+	if !plain(b[0]) {
+		return false
+	}
+	var head strings.Builder
+	for _, c := range b {
+		if head.Len() >= len("https://") {
+			break
+		}
+		head.WriteString(c.ch)
+	}
+	h := head.String()
+	return !strings.HasPrefix(h, "http://") && !strings.HasPrefix(h, "https://")
 }
 
 // bareLinks finds the bare URLs in rows — text that is not already an OSC 8
