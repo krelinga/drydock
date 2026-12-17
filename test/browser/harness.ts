@@ -17,19 +17,22 @@
 //   root/caddy-*/           each Caddy's data, config, admin socket and log
 //   root/drydock.db         the store; root/secrets.key the master key
 //   root/fakebin/docker     a stand-in docker on `drydock serve`'s PATH (below)
-//   root/fakeclaude/        fakeclaude and its script, for Sign in
+//   root/fakebin/devcontainer  and a stand-in devcontainer beside it
 //
-// A second piece is not production either: **`docker` is a stand-in**. This
-// tier's subject is the browser, not Docker, and the one Docker-backed thing
-// it drives — Sign in, the web terminal (signin.spec.ts) — needs a terminal
-// process behind `docker run -it`. The stand-in answers the shared volume's
-// and the Claude image's questions, runs fakeclaude (testing §6.4) on
-// Drydock's own PTY in place of the login container, and serves the recorded
-// credential and `auth status` fixtures once a login has succeeded. It also
-// means the tier can never reach the host's Docker, its real credential
-// volume above all; `--claude-volume` is the tier's own name besides. A
-// stand-in `devcontainer` beside it answers the per-workspace mode's Sign in
-// alone (claudemode.spec.ts), and refuses every other exec.
+// A second piece is not production either: **`docker` and `devcontainer` are
+// stand-ins**. This tier's subject is the browser, not Docker. Drydock runs
+// Claude Code per workspace (`--claude-mode per-workspace`, the only mode the
+// UI knows), and the one container-backed thing the tier drives is a
+// workspace's *Sign in* in the web terminal (claudemode.spec.ts), which runs
+// by `devcontainer exec` in the workspace's container. The stand-in
+// devcontainer answers that alone — a terminal that turns echo off, as
+// Claude Code's login prompt does, records the SHA-256 of each line typed,
+// and stays open until Drydock kills it or /exit is typed — plus the `tmux
+// kill-session` an End runs, the sign-in check and the session's start, and
+// refuses every other exec. The stand-in docker answers the few questions
+// boot still asks Docker (the volume, the Claude image, a credential that is
+// never there) and a preview's container, so the tier can never reach the
+// host's Docker or anything on it.
 //
 // One piece is not production: a **tap** between Caddy and each Drydock socket.
 // It forwards bytes unchanged and records what arrived — above all whether the
@@ -40,7 +43,7 @@
 // assertion still measures Caddy.
 
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { networkInterfaces, tmpdir } from 'node:os'
@@ -216,41 +219,14 @@ export class Stack implements CaddySite {
     writeFileSync(path.join(state, 'preview-ws'), ws)
     writeFileSync(path.join(state, 'preview-ip'), ip)
   }
-  /**
-   * Takes the login off the stand-in volume, as a blanked or never-made one:
-   * the next check reads no credential. A spec that needs no login first,
-   * whatever ran before it, calls this.
-   */
-  forgetLogin(): void {
-    rmSync(path.join(this.root, 'fakedocker', 'loggedin'), { force: true })
-  }
-
-  /** The one login code fakeclaude accepts: a high-entropy canary, `<code>#<state>`. */
-  readonly loginCode = `cnryCODE${randomBytes(10).toString('hex')}#cnrySTATE${randomBytes(10).toString('hex')}`
-  /** The tier's own shared-volume name; the stand-in docker never creates a real one. */
-  readonly claudeVolume = `drydock-browser-claude-${randomBytes(4).toString('hex')}`
   fakeBin = ''
 
   /**
-   * Builds fakeclaude, scripts it to accept `loginCode` alone, and writes
-   * the stand-in docker (see the header). The script is the whole of what
-   * `drydock serve` can ask Docker here; anything else is logged and
-   * answered with nothing.
+   * Writes the stand-in docker and devcontainer (see the header). The scripts
+   * are the whole of what `drydock serve` can ask either here; anything else
+   * is logged and answered with nothing, or refused.
    */
   private fakeDocker(): void {
-    const fc = path.join(this.root, 'fakeclaude')
-    mkdirSync(fc, { recursive: true })
-    const claude = path.join(fc, 'claude')
-    execFileSync('go', ['build', '-o', claude, './internal/claudetest/fakeclaude'], { cwd: REPO, stdio: 'inherit' })
-    const sha = createHash('sha256').update(this.loginCode).digest('hex')
-    writeFileSync(`${claude}.json`, JSON.stringify({
-      corpus: path.join(REPO, 'test', 'fixtures'),
-      state_dir: path.join(this.root, 'fakeclaude-state'),
-      login: { mode: 'answer', accept_sha256: sha },
-      // Plain `claude`, the web terminal's Sign in: a synthetic first run
-      // around the recorded login (internal/claudetest).
-      interactive: true,
-    }))
     const state = path.join(this.root, 'fakedocker')
     mkdirSync(state, { recursive: true })
     this.fakeBin = path.join(this.root, 'fakebin')
@@ -297,34 +273,17 @@ run) ;;
 *) exit 0 ;;
 esac
 case " $* " in
-*" --tty "*" auth login --claudeai ")
-	# The login: fakeclaude on Drydock's own PTY, where the container's
-	# claude would be. A success leaves a login for the watch to find.
-	'${claude}' auth login --claudeai
-	rc=$?
-	[ "$rc" = 0 ] && : >"$S/loggedin"
-	exit "$rc" ;;
-*" --tty "*)
-	# Sign in, the web terminal's: plain claude, the same way. It exits 0 on
-	# /exit whichever login was chosen, so the login is marked only once
-	# fakeclaude has accepted a code — the Console choice writes none (S6).
-	ev='${this.root}/fakeclaude-state/events.jsonl'
-	before=$(grep -c '"verdict":"accepted"' "$ev" 2>/dev/null || true)
-	'${claude}'
-	rc=$?
-	after=$(grep -c '"verdict":"accepted"' "$ev" 2>/dev/null || true)
-	[ "\${after:-0}" -gt "\${before:-0}" ] && : >"$S/loggedin"
-	exit "$rc" ;;
 *" DRYDOCK_UID="*) exit 0 ;;
-*".credentials.json"*) [ -e "$S/loggedin" ] && exec cat '${fx}/credentials/ok.json'; exit 3 ;;
-*" auth status "*) [ -e "$S/loggedin" ] && exec cat '${fx}/authstatus/valid.json'; cat '${fx}/authstatus/absent.json'; exit 1 ;;
+# The shared volume's credential, which nothing here ever makes: absent.
+*".credentials.json"*) exit 3 ;;
+*" auth status "*) cat '${fx}/authstatus/absent.json'; exit 1 ;;
 esac
 exit 0
 `, { mode: 0o755 })
-    // The stand-in devcontainer: the per-workspace mode's Sign in
-    // (claudemode.spec.ts), a terminal that stays open until Drydock kills
-    // it or /exit is typed, and the tmux kill-session an End runs after it —
-    // both logged. The workspace's `claude auth status` says signed in once
+    // The stand-in devcontainer: a workspace's Sign in (claudemode.spec.ts),
+    // a terminal that stays open until Drydock kills it or /exit is typed,
+    // with echo off and each line's SHA-256 appended to typed.log (never the
+    // line), and the tmux kill-session an End runs after it — both logged. The workspace's `claude auth status` says signed in once
     // a spec has written ws-loggedin (wsLoggedIn), and signed out before.
     // The session's start waits while a spec holds it (holdSessionStart) and
     // then fails, as with no container. Anything else is refused, as the
@@ -336,7 +295,11 @@ printf '%s\\n' "$*" >>"$S/devcontainer.log"
 case " $* " in
 *" tmux new-session -A -d -s signin claude ; set-option -t =signin: status off ; attach-session -t =signin ")
 	printf 'Stand-in sign-in, waiting.\\r\\n'
-	while IFS= read -r l; do case "$l" in */exit*) exit 0 ;; esac; done
+	stty -echo 2>/dev/null
+	while IFS= read -r l; do
+		case "$l" in */exit*) exit 0 ;; esac
+		printf '%s' "$l" | tr -d '\\r' | sha256sum | cut -d' ' -f1 >>"$S/typed.log"
+	done
 	exit 0 ;;
 *" -- tmux kill-session -t signin ") exit 0 ;;
 *" -- claude auth status --json ")
@@ -383,24 +346,20 @@ exit 1
     }
   }
 
-  /**
-   * The Claude Code mode `drydock serve` is started in. Shared unless a spec
-   * switches it (claudemode.spec.ts: stop, `drydock claude-mode`, start), as
-   * an operator would.
-   */
-  claudeMode: 'shared' | 'per-workspace' = 'shared'
-
-  /** `drydock claude-mode` against this stack's database: Drydock must be stopped. */
-  setClaudeMode(mode: 'shared' | 'per-workspace'): void {
-    execFileSync(this.bin, ['claude-mode', '--db', this.db, mode], { stdio: ['ignore', 'ignore', 'inherit'] })
-    this.claudeMode = mode
+  /** The SHA-256 of each line typed into the stand-in's Sign in, in order. */
+  typedHashes(): string[] {
+    try {
+      return readFileSync(path.join(this.root, 'fakedocker', 'typed.log'), 'utf8').split('\n').filter((l) => l !== '')
+    } catch {
+      return []
+    }
   }
 
   /**
-   * Stops Drydock, runs `f` (a mode switch, the rows it needs gone), and
-   * starts Drydock again whether or not `f` threw, in the mode the database
-   * then holds: a refused switch must not leave every later spec failing
-   * against a Drydock that is not there. `f`'s error is rethrown.
+   * Stops Drydock, runs `f` (update.spec.ts swaps the binary), and starts
+   * Drydock again whether or not `f` threw: a failure must not leave every
+   * later spec failing against a Drydock that is not there. `f`'s error is
+   * rethrown.
    */
   async withDrydockStopped(f: () => void): Promise<void> {
     await this.stopDrydock()
@@ -442,8 +401,8 @@ exit 1
       // a container another Drydock — or a developer — owns (testing §5.4).
       '--label-prefix', this.labelPrefix,
       '--secrets-key', this.secretsKey,
-      '--claude-volume', this.claudeVolume,
-      '--claude-mode', this.claudeMode,
+      // The only mode the UI knows (per-workspace-claude design, stage 3).
+      '--claude-mode', 'per-workspace',
     ], { stdio: ['ignore', out, out], env: { ...process.env, PATH: `${this.fakeBin}:${process.env.PATH ?? ''}` } })
     const sock = path.join(this.run, 'http.sock')
     await waitFor('drydock serve', () => unixAnswers(sock, UI_HOST), log)

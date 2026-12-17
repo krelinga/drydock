@@ -2,7 +2,7 @@
 // (vscode-extension §10.0a's "a token minted in Settings reads GET
 // /api/meta"): the token the page shows once authenticates as a bearer, alone
 // — the request carries no cookie — and once revoked from the same page it is
-// a 401. Then the sweep, as signin.spec.ts does for the login code: the token
+// a 401. Then the sweep, as claudemode.spec.ts does for what is typed into Sign in: the token
 // is in nothing the stack wrote — Caddy's log, Drydock's log (its stderr, the
 // journal in production), the database — nor in any URL a request carried.
 

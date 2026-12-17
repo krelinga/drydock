@@ -1,7 +1,6 @@
-// The per-workspace mode's card (per-workspace-claude design, *What the
-// operator does*), in Chromium through Caddy against the real `drydock serve`
-// switched to the mode the way an operator switches it: stopped, `drydock
-// claude-mode per-workspace`, started with `--claude-mode per-workspace`.
+// A workspace's Claude Code card (per-workspace-claude design, *What the
+// operator does*), in Chromium through Caddy against the real `drydock serve`,
+// which the harness starts per workspace — the only mode there is.
 //
 // A running workspace is seeded into the database (the stand-in docker has
 // no container for it, and nothing here needs one); each state is the row's,
@@ -11,12 +10,16 @@
 // settles on its job's end with the card saying why the start failed — the
 // stand-in devcontainer refuses all but Sign in, the sign-in check and a
 // held session start, which fails. A Sign in that ends signed in starts the
-// session with no press, and the card shows it starting. At 360 px nothing scrolls
-// sideways. Switched back to shared afterwards, for the specs after it.
+// session with no press, and the card shows it starting. *Sign in*'s web
+// terminal survives a reload under the UI's own CSP, and what is typed in it
+// reaches the PTY and nothing else (testing §10.2 item 12). At 360 px nothing
+// scrolls sideways.
 
+import { createHash, randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import path from 'node:path'
-import { UI, type Stack } from './harness'
+import { filesUnder, UI, type Stack } from './harness'
 import { expect, putSecret, signIn, test } from './fixtures'
 
 // A valid ULID (Crockford's alphabet, no I, L, O or U): the terminal routes refuse any other.
@@ -48,23 +51,12 @@ const hourAgo = () => new Date(Date.now() - 3600_000).toISOString()
 
 test.describe.configure({ mode: 'serial' })
 
-// Each switch restarts Drydock whether or not it was refused
-// (withDrydockStopped), so a refusal fails this file, never every spec after it.
-test.beforeAll(async ({ stack }) => {
-  await stack.withDrydockStopped(() => stack.setClaudeMode('per-workspace'))
-})
-
+// The seeded rows go once the file is done, with Drydock stopped so nothing
+// it holds in memory outlives them, and started again for the specs after.
 test.afterAll(async ({ stack }) => {
   await stack.withDrydockStopped(() => {
-    // The switch back refuses while any workspace row exists, so the seeded
-    // one goes first; the switch is attempted even if that delete threw, and
-    // runs before the rest of the cleanup, which cannot then skip it.
-    try {
-      db(stack, (d) => d.exec(`DELETE FROM workspace WHERE id = '${WS}'`))
-    } finally {
-      stack.setClaudeMode('shared')
-    }
     db(stack, (d) => {
+      d.exec(`DELETE FROM workspace WHERE id = '${WS}'`)
       d.exec(`DELETE FROM repository WHERE id = 434343`)
       d.exec(`DELETE FROM secret WHERE name = 'BROWSER_TIER_RESTART'`)
     })
@@ -221,15 +213,90 @@ test('a Sign in that ends signed in starts the session by itself, and the card s
   }
 })
 
-// The reviewer's case, for real: a switch `drydock claude-mode` refuses (a
-// workspace row exists) leaves Drydock started again, in the mode the
-// database still holds, so the specs after it still have a Drydock.
-test('a refused mode switch still leaves Drydock running', async ({ signedIn: page, stack }) => {
-  seed(stack, { claude_signin: 'signed_in', claude_session: 'none' })
-  await expect(stack.withDrydockStopped(() => stack.setClaudeMode('shared'))).rejects.toThrow()
-  expect(stack.claudeMode).toBe('per-workspace')
-  // Drydock answers, still in the per-workspace mode: the card is its section
-  // (boot's resume re-checks the sign-in, so the line is not pinned here).
+// Item 12 is why the terminal outlives the page: the operator leaves for
+// their browser to authorize, and the page may be discarded meanwhile. A
+// reload is a real navigation, so only this tier reaches the re-attach. The
+// page runs under the UI's own CSP, which the server renderer must need
+// nothing relaxed for (Spike 11 A3): every violation is counted. Then what is
+// typed — a login code, in the real thing: it goes up in a request body, is
+// written to the PTY (the stand-in records its hash, with echo off as Claude
+// Code's login prompt has it), and is in nothing the stack writes, any URL a
+// request carried, or the page.
+test('Sign in\'s terminal survives a reload under the CSP, and what is typed reaches the PTY and nothing else', async ({ signedIn: page, stack }) => {
+  seed(stack, {
+    claude_signin: 'signed_out', claude_signin_at: hourAgo(), claude_session: 'none', claude_session_started_at: null,
+    claude_session_id: null, claude_session_detail: null, claude_version: null,
+  })
+  // Every CSP violation the page raises, across navigations.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __csp?: string[] }
+    w.__csp = []
+    document.addEventListener('securitypolicyviolation', (e) => { w.__csp!.push(`${e.violatedDirective} ${e.sourceFile}`) })
+  })
+  const violations = async () => page.evaluate(() => (window as unknown as { __csp?: string[] }).__csp ?? [])
+  const code = `cnryTYPED${randomBytes(16).toString('hex')}`
+  const sha = createHash('sha256').update(code).digest('hex')
+
   await page.goto(`${UI}/ws/${WS}`)
-  await expect(page.locator('[data-test="claude-section"]').locator('[data-test="claude-line"]')).toBeVisible()
+  await page.locator('[data-test="claude-section"] [data-test="claude-signin"]').click()
+  await expect(page).toHaveURL(/\/terminal\/[0-9a-f]{24}$/, { timeout: 30_000 })
+  const screen = page.locator('[data-test="terminal-screen"]')
+  await expect(screen).toContainText('Stand-in sign-in, waiting.', { timeout: 30_000 })
+
+  // The app switch: the page is gone and comes back to the same terminal.
+  const id = page.url().split('/').pop()
+  await page.reload()
+  await expect(screen).toContainText('Stand-in sign-in, waiting.', { timeout: 30_000 })
+  expect(page.url().split('/').pop()).toBe(id)
+
+  stack.apiTap.clear()
+  const line = page.locator('[data-test="terminal-line"]')
+  await line.fill(code)
+  await page.locator('[data-test="terminal-send"]').click()
+  await expect(line).toHaveValue('')
+  // Control: it reached the PTY, as typed — the stand-in logs its hash.
+  await expect.poll(() => stack.typedHashes()).toContain(sha)
+
+  // Its request: a POST with the UI's Origin and the text in its body —
+  // never in its path, whose query says only that it is a line.
+  const inputs = stack.apiTap.seen.filter((s) => s.method === 'POST' && /^\/api\/terminals\/[0-9a-f]{24}\/input\?type=line$/.test(s.path))
+  expect(inputs.length).toBe(1)
+  expect(inputs[0]!.origin).toBe(UI)
+  expect(inputs[0]!.status).toBe(204)
+
+  // No CSP violation on the terminal page since its last load (the reload):
+  // the server renderer needs nothing relaxed (Spike 11 A3).
+  expect(await violations()).toEqual([])
+
+  // The sweep: every file the stack wrote — Caddy's log, Drydock's log, the
+  // database and its WAL, the stand-ins' logs — every URL any request
+  // carried, and the page as it stands.
+  const written = filesUnder(stack.root)
+  expect(written.some((f) => f.endsWith('drydock.db'))).toBe(true) // control: the sweep sees the store
+  expect(written.some((f) => readFileSync(f).includes(sha))).toBe(true) // control: and reads what is in a file
+  // Control: the storage read sees what is there (vue-router keeps history.state).
+  expect(await page.evaluate(() => JSON.stringify(history.state))).toContain('current')
+  for (const f of written) {
+    expect(readFileSync(f).includes(code), `${f} holds what was typed`).toBe(false)
+  }
+  for (const s of stack.apiTap.seen) expect(s.path).not.toContain(code)
+  expect(page.url()).not.toContain(code)
+  expect(await page.content()).not.toContain(code)
+  const values = await page.locator('input, textarea').evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value))
+  expect(values.join('\n')).not.toContain(code)
+  // Nothing the page keeps across loads holds it either.
+  const kept = await page.evaluate(() => JSON.stringify([
+    Object.entries(localStorage), Object.entries(sessionStorage), history.state,
+  ]))
+  expect(kept).not.toContain(code)
+
+  // Control: the listener hears a violation when one happens — an inline
+  // style attribute, which the CSP refuses and :style's CSSOM writes never are.
+  await page.evaluate(() => { const d = document.createElement('div'); d.setAttribute('style', 'color: red'); document.body.append(d) })
+  await expect.poll(violations).not.toEqual([])
+
+  // Ended, so the specs after this have none open; the check after it finds
+  // the workspace still signed out, and starts nothing.
+  await page.locator('[data-test="key-exit"]').click()
+  await expect(page.locator('[data-test="terminal-ended"]')).toBeVisible({ timeout: 30_000 })
 })
