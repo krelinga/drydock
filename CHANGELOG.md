@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.27.0](https://github.com/krelinga/drydock/compare/v0.26.1...v0.27.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* Feature 2.0.0 removes the claudeMode option, and Drydock now installs `:2`.
+* `drydock serve` no longer accepts `--claude-mode`, `--claude-volume`, `--identity-expiring-window` or `--identity-check-timeout`; `GET /api/meta` no longer returns `claude_mode`; migration 13 drops the shared mode's tables (`supervisor`, `rc_session`, `claude_identity`) and `workspace.environment_id`.
+* a database that recorded the shared Claude Code mode is refused, and v0.27.0 has no rollback path; see docs/deploy/first-deployment.md#upgrading-to-v0270
+
+### Features
+
+* refuse a database that recorded the shared Claude Code mode ([#274](https://github.com/krelinga/drydock/issues/274)) ([5b4b4bc](https://github.com/krelinga/drydock/commit/5b4b4bc2363718b7b4d0f4866b76e3d473090cd5))
+* workspaces use the drydock Feature 2.0.0, which drops the shared mode ([#284](https://github.com/krelinga/drydock/issues/284)) ([34b590a](https://github.com/krelinga/drydock/commit/34b590a5b836e585118a450326a682a64aaaea2b))
+
+
+### Bug Fixes
+
+* drydock-session prints its parked message before it records the state ([#287](https://github.com/krelinga/drydock/issues/287)) ([448f1db](https://github.com/krelinga/drydock/commit/448f1db65e4365826a5e0fc4974359c517ad01f8))
+* Sign in's URL is one link on every row through a tmux that drops OSC 8 ([#275](https://github.com/krelinga/drydock/issues/275)) ([78968df](https://github.com/krelinga/drydock/commit/78968dfd41b6917899135a95143913e5ee696951))
+
+
+### Code Refactoring
+
+* remove the shared mode's server half and its tables ([#285](https://github.com/krelinga/drydock/issues/285)) ([55f0573](https://github.com/krelinga/drydock/commit/55f0573ed213aa2409e8ffb2998f67f553fa0a7c))
+
 ## [0.26.1](https://github.com/krelinga/drydock/compare/v0.26.0...v0.26.1) (2026-12-17)
 
 
