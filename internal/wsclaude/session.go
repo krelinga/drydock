@@ -65,6 +65,10 @@ var (
 	// the container's `drydock signin --probe` not answering 0). Its job
 	// ends withheld (workspace.ErrJobWithheld), not ok and not failed.
 	ErrSignInRunning = fmt.Errorf("wsclaude: a sign-in is running in the workspace: %w", workspace.ErrJobWithheld)
+	// ErrSignInUnknown: the same withheld start when the probe timed out or
+	// failed, so Drydock cannot tell whether a sign-in is running: withheld
+	// as well (a probe refuses rather than guesses), saying so truthfully.
+	ErrSignInUnknown = fmt.Errorf("wsclaude: could not tell whether a sign-in is running in the workspace: %w", workspace.ErrJobWithheldUnsure)
 )
 
 // Session kinds, as the provisioner's job kinds name them.
@@ -233,7 +237,8 @@ func (s *Sessions) AfterSignIn(ctx context.Context, jobs Jobs, id string, mark i
 //
 // Before all of that, the gate (signin-without-tmux design, *Decision 19's
 // New waits*): no live sign-in relay for the workspace, and the container's
-// `drydock signin --probe` answering 0 — else ErrSignInRunning, with
+// `drydock signin --probe` answering 0 — else ErrSignInRunning (or
+// ErrSignInUnknown, when the probe could not answer), with
 // nothing announced. A Feature older than --probe (64, 127) has no lock to
 // probe, and the relay check alone decides. It runs here, in the job, not in
 // AfterSignIn's allowed, which runs under the provisioner's lock, where an
@@ -256,9 +261,9 @@ func (s *Sessions) newAfterSignIn(ctx context.Context, id string) error {
 }
 
 // signInRunning is newAfterSignIn's gate: nil when no sign-in is running
-// that Drydock can see, ErrSignInRunning otherwise — a live relay, or a
-// probe answering anything but 0 (1, which is also drydock's refusal), a
-// timeout or an error: a probe refuses rather than guesses. A cut-off job
+// that Drydock can see, ErrSignInRunning for a live relay or a probe
+// answering anything but 0 (1, which is also drydock's refusal),
+// ErrSignInUnknown for a probe that timed out or failed: a probe refuses rather than guesses. A cut-off job
 // returns its context's error.
 func (s *Sessions) signInRunning(ctx context.Context, id string) error {
 	if s.SignInLive != nil && s.SignInLive(id) {
@@ -277,8 +282,10 @@ func (s *Sessions) signInRunning(ctx context.Context, id string) error {
 	switch {
 	case sys.TimedOut(pctx):
 		s.logf("drydock: workspace %s: drydock signin --probe: timed out after %s", id, d)
+		return ErrSignInUnknown
 	case err != nil:
 		s.logf("drydock: workspace %s: drydock signin --probe: %v", id, err)
+		return ErrSignInUnknown
 	case code == 0, oldFeature(code):
 		return nil
 	}

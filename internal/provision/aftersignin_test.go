@@ -399,6 +399,21 @@ func TestAWithheldStartIsNoFailure(t *testing.T) {
 		t.Errorf("a withheld start was logged: %q", l)
 	}
 
+	// Withheld because the probe could not answer: the same outcome, and a
+	// message that says Drydock could not tell (never "a sign-in is running").
+	unsure := fmt.Errorf("could not tell: %w", workspace.ErrJobWithheldUnsure)
+	mark = e.latest(t)
+	if err := e.p.SessionJobFrom(ctx, v.ID, kindNew, events.SourceAfterSignIn, nil,
+		func(context.Context, string) error { return unsure }); err != nil {
+		t.Fatal(err)
+	}
+	e.p.idle()
+	e.endsOnce(t, v.ID, mark, kindNew, workspace.JobWithheld)
+	if ev := end(t, mark); ev.Level != events.Info ||
+		ev.Message != "The Claude Code session was not started: Drydock could not tell whether a sign-in is running." {
+		t.Errorf("an unsure withheld start's end: %s %q", ev.Level, ev.Message)
+	}
+
 	// The control: a failure is warn, and logged.
 	mark = e.latest(t)
 	if err := e.p.SessionJobFrom(ctx, v.ID, kindNew, events.SourceAfterSignIn, nil,

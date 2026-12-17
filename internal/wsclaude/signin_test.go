@@ -25,7 +25,8 @@ import (
 // --end ID ends ID; --end-web-except N ends each web- holder not carrying
 // N; --probe answers 1 while anything holds, else 0. dir/force-exit, if
 // present, is every signin's exit code at once (64 or 127: an older
-// Feature). Anything else exits 0.
+// Feature); dir/hang makes every signin hang, as a wedged daemon's exec
+// does. Anything else exits 0.
 func fakeDevcontainer(t *testing.T) (subproc.Exec, string, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -38,6 +39,7 @@ func fakeDevcontainer(t *testing.T) (subproc.Exec, string, string) {
 		"while [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done\nshift\n" +
 		"[ \"$1 $2\" = 'drydock signin' ] || exit 0\nshift 2\n" +
 		"[ -e '" + dir + "/force-exit' ] && exit \"$(cat '" + dir + "/force-exit')\"\n" +
+		"[ -e '" + dir + "/hang' ] && exec sleep 60\n" +
 		"H='" + h + "'\n" +
 		"case \"$1\" in\n" +
 		"--web) [ -e '" + dir + "/web-exit' ] && exit \"$(cat '" + dir + "/web-exit')\"\n" +
@@ -201,7 +203,7 @@ func TestBootEndsOnlyEarlierWebSignIns(t *testing.T) {
 	for _, h := range []string{"web-0f0f0f0f0f0f-t9", "tty-4242", "web-" + testNonce + "-t3"} {
 		os.WriteFile(filepath.Join(dir, "holders", h), nil, 0o600)
 	}
-	if err := l.EndOrphans(ctx, id); err != nil {
+	if err := l.EndOrphans(ctx, []string{id}); err != nil {
 		t.Fatal(err)
 	}
 	if h := holders(dir); !slices.Equal(h, []string{"tty-4242", "web-" + testNonce + "-t3"}) {
@@ -217,9 +219,59 @@ func TestBootEndsOnlyEarlierWebSignIns(t *testing.T) {
 		ok   bool
 	}{{"64", true}, {"127", true}, {"1", false}} {
 		os.WriteFile(filepath.Join(dir, "force-exit"), []byte(c.code), 0o600)
-		if err := l.EndOrphans(ctx, id); (err == nil) != c.ok {
+		if err := l.EndOrphans(ctx, []string{id}); (err == nil) != c.ok {
 			t.Errorf("exit %s: %v", c.code, err)
 		}
+	}
+}
+
+// TestBootSweepIsOneBoundedPass: boot's EndOrphans over many workspaces
+// under a wedged daemon runs OrphanParallel at once, never more, under one
+// OrphanTimeout for the whole pass: one Advance releases every end, the ones
+// not yet begun are not begun, and each is named in the error. The control,
+// the same workspaces with nothing wedged: every one ended, no error.
+func TestBootSweepIsOneBoundedPass(t *testing.T) {
+	f := newFixture(t)
+	var ids []string // the pass reads no row: its caller chose them
+	for i := range OrphanParallel + 3 {
+		ids = append(ids, fmt.Sprintf("01JG0NEAAAAAAAAAAAAAAAAAA%d", i))
+	}
+	run, log, dir := fakeDevcontainer(t)
+	l := newSignInLauncher(f, run)
+	ctx := context.Background()
+
+	if err := l.EndOrphans(ctx, ids); err != nil {
+		t.Fatalf("control: %v", err)
+	}
+	if n := len(calls(log)); n != len(ids) {
+		t.Fatalf("control: %d ends for %d workspaces: %v", n, len(ids), calls(log))
+	}
+	os.Remove(log)
+
+	os.WriteFile(filepath.Join(dir, "hang"), nil, 0o600)
+	done := make(chan error, 1)
+	go func() { done <- l.EndOrphans(ctx, ids) }()
+	waitCalls(t, log, OrphanParallel)
+	time.Sleep(200 * time.Millisecond) // a fifth, were one begun, would be logged by now
+	if n := len(calls(log)); n != OrphanParallel {
+		t.Errorf("%d ends at once under a wedged daemon; want %d", n, OrphanParallel)
+	}
+	if n := f.clock.WaitingFor(OrphanTimeout); n != 1 {
+		t.Errorf("%d timers of OrphanTimeout; want one for the whole pass", n)
+	}
+	f.clock.Advance(OrphanTimeout)
+	select {
+	case err := <-done:
+		for _, id := range ids {
+			if err == nil || !strings.Contains(err.Error(), "workspace "+id+":") {
+				t.Errorf("the pass's error does not name %s: %v", id, err)
+			}
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("one OrphanTimeout did not end the pass")
+	}
+	if n := len(calls(log)); n != OrphanParallel {
+		t.Errorf("%d ends begun after the budget; want %d", n, OrphanParallel)
 	}
 }
 

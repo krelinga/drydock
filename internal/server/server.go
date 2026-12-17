@@ -1022,24 +1022,32 @@ func (s *Server) workspaceExec(ctx context.Context, id string, argv []string, st
 
 // endOrphanSignIns is boot's end of an earlier process's web sign-ins, in
 // each running workspace whose container is not paused, after
-// reconciliation; each is bounded (wsclaude.OrphanTimeout), and a failure is
-// logged and changes nothing else.
+// reconciliation: a few at once, the whole pass bounded by one
+// wsclaude.OrphanTimeout, so a wedged daemon holds ResumeClaude back by that
+// much and no more however many workspaces run. A failure is logged and
+// changes nothing else.
 func (s *Server) endOrphanSignIns(ctx context.Context, paused provision.Paused) {
 	all, err := s.Workspaces.List(ctx)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "drydock: ending earlier sign-ins: %v\n", err)
 		return
 	}
+	var ids []string
 	for _, w := range all {
-		if ctx.Err() != nil {
-			return
+		if w.State == workspace.Running && !paused[w.ID] {
+			ids = append(ids, w.ID)
 		}
-		if w.State != workspace.Running || paused[w.ID] {
-			continue
-		}
-		if err := s.signIn.EndOrphans(ctx, w.ID); err != nil && ctx.Err() == nil {
-			fmt.Fprintf(os.Stderr, "drydock: workspace %s: ending an earlier sign-in: %v\n", w.ID, err)
-		}
+	}
+	err = s.signIn.EndOrphans(ctx, ids)
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	errs := []error{err}
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		errs = j.Unwrap()
+	}
+	for _, e := range errs {
+		fmt.Fprintf(os.Stderr, "drydock: ending an earlier sign-in: %v\n", e)
 	}
 }
 

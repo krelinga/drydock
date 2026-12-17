@@ -59,7 +59,8 @@
 //     (Remove, bounded by the relay), since a docker exec client can end
 //     while the command it ran does not, and boot, after reconciliation and
 //     before a running workspace's first check, ends an earlier process's
-//     web sign-in and nothing else (EndOrphans, `--end-web-except <nonce>`).
+//     web sign-in and nothing else (EndOrphans, `--end-web-except <nonce>`,
+//     a few workspaces at once, the whole pass under one bound).
 //     A Feature older than --web ends 64 or 127, and the relay says to
 //     rebuild the workspace: there is no tmux fallback (the owner's
 //     decision). The check after a sign-in (AfterSignInEnd) is

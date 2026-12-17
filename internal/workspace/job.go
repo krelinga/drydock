@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/krelinga/drydock/internal/events"
@@ -30,8 +31,15 @@ const (
 
 // ErrJobWithheld is a job's result when it chose to do nothing: its end is
 // outcome withheld, at info. A job wraps it in a sentinel of its own
-// (wsclaude.ErrSignInRunning), whose message is the job's to say.
+// (wsclaude.ErrSignInRunning), whose message is the job's to say; one that
+// could not tell whether to go ahead wraps ErrJobWithheldUnsure.
 var ErrJobWithheld = errors.New("the job was withheld")
+
+// ErrJobWithheldUnsure is ErrJobWithheld for a job that withheld itself
+// because it could not tell whether it should go ahead (a probe that timed
+// out or failed): the same outcome, a message that says it could not tell
+// (wsclaude.ErrSignInUnknown).
+var ErrJobWithheldUnsure = fmt.Errorf("could not tell whether to go ahead: %w", ErrJobWithheld)
 
 // errJobFailed stands in for the error of a job Ending marked failed.
 var errJobFailed = errors.New("the job failed")
@@ -109,10 +117,10 @@ func (j *JobEnd) event(err error) (events.Event, error) {
 	if o != JobOK && o != JobWithheld {
 		level = events.Warn
 	}
-	return events.NewEvent(j.id, level, events.KindWorkspaceJob, jobMessage(j.kind, j.source, o), JobData{Kind: j.kind, Outcome: o, Source: j.source})
+	return events.NewEvent(j.id, level, events.KindWorkspaceJob, jobMessage(j.kind, j.source, o, errors.Is(err, ErrJobWithheldUnsure)), JobData{Kind: j.kind, Outcome: o, Source: j.source})
 }
 
-func jobMessage(kind, source, outcome string) string {
+func jobMessage(kind, source, outcome string, unsure bool) string {
 	if source == events.SourceAfterSignIn {
 		// The session start a Sign in set off (decision 19): what the
 		// activity feed reads, so it never looks like a press.
@@ -122,6 +130,9 @@ func jobMessage(kind, source, outcome string) string {
 		case JobCancelled:
 			return "Starting the Claude Code session after Sign in was cut off."
 		case JobWithheld:
+			if unsure {
+				return "The Claude Code session was not started: Drydock could not tell whether a sign-in is running."
+			}
 			return "The Claude Code session was not started: a sign-in is running."
 		}
 		return "The Claude Code session did not start after Sign in."

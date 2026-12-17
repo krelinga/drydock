@@ -111,8 +111,13 @@ func oldFeature(code int) bool {
 	return code == terminal.ExitUsage || code == terminal.ExitNoCommand
 }
 
-// OrphanTimeout bounds boot's end of one workspace's orphaned web sign-in.
+// OrphanTimeout bounds boot's whole pass of ending earlier web sign-ins
+// (EndOrphans), every workspace's together: a wedged daemon holds the first
+// checks back by this much, never by this much per workspace.
 const OrphanTimeout = 30 * time.Second
+
+// OrphanParallel is how many workspaces EndOrphans ends at once.
+const OrphanParallel = 4
 
 var _ terminal.Launcher = (*SignInLauncher)(nil)
 
@@ -201,16 +206,47 @@ func (l *SignInLauncher) Remove(ctx context.Context, id string, _ bool) error {
 	return l.run(ctx, v.(string), signInEndArgv(WebID(l.Nonce, id)))
 }
 
-// EndOrphans is boot's, per running workspace, after reconciliation and
-// before its first check: it ends a web sign-in an earlier process started
-// — no relay survives a restart, so nothing would end it — and nothing
-// else: not a sign-in this process started (its nonce), nor a terminal's.
-// Bounded by OrphanTimeout on Clock; an older Feature's 64 or 127 is
-// nothing to end.
-func (l *SignInLauncher) EndOrphans(ctx context.Context, workspaceID string) error {
+// EndOrphans is boot's, for the running workspaces given, after
+// reconciliation and before their first check: in each it ends a web
+// sign-in an earlier process started — no relay survives a restart, so
+// nothing would end it — and nothing else: not a sign-in this process
+// started (its nonce), nor a terminal's. At most OrphanParallel run at
+// once, and the whole pass is bounded by one OrphanTimeout on Clock; a
+// workspace not begun by then is not begun. It returns once every end it
+// began has returned, its failures joined, each naming its workspace; an
+// older Feature's 64 or 127 is nothing to end, not a failure.
+func (l *SignInLauncher) EndOrphans(ctx context.Context, workspaceIDs []string) error {
 	octx, cancel := sys.WithTimeout(ctx, l.Clock, OrphanTimeout)
 	defer cancel()
-	return l.run(octx, workspaceID, endWebExceptArgv(l.Nonce))
+	var (
+		mu   sync.Mutex
+		errs []error
+		wg   sync.WaitGroup
+	)
+	slots := make(chan struct{}, OrphanParallel)
+	for _, id := range workspaceIDs {
+		select {
+		case slots <- struct{}{}:
+		case <-octx.Done():
+		}
+		if octx.Err() != nil {
+			mu.Lock()
+			errs = append(errs, fmt.Errorf("workspace %s: not begun: %w", id, context.Cause(octx)))
+			mu.Unlock()
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			if err := l.run(octx, id, endWebExceptArgv(l.Nonce)); err != nil {
+				mu.Lock()
+				errs = append(errs, fmt.Errorf("workspace %s: %w", id, err))
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 // run execs argv in the workspace's container, its output discarded (a nil

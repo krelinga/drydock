@@ -62,7 +62,7 @@ func TestNoNewWhileASignInRuns(t *testing.T) {
 	// refusal): withheld.
 	id, s, dir = gated(t, f, 2)
 	os.WriteFile(filepath.Join(dir, "probe-exit"), []byte("1"), 0o600)
-	if err := s.AfterSignIn(ctx, door, id, runMark(t, f, id)); !errors.Is(err, ErrSignInRunning) || starts(dir) != 0 || probes(dir) != 1 {
+	if err := s.AfterSignIn(ctx, door, id, runMark(t, f, id)); !errors.Is(err, ErrSignInRunning) || errors.Is(err, ErrSignInUnknown) || starts(dir) != 0 || probes(dir) != 1 {
 		t.Errorf("probe 1: %v, %d starts, %d probes", err, starts(dir), probes(dir))
 	}
 
@@ -80,7 +80,7 @@ func TestNoNewWhileASignInRuns(t *testing.T) {
 		}
 		return spec(ctx, w)
 	}
-	if err := s.AfterSignIn(ctx, door, id, runMark(t, f, id)); !errors.Is(err, ErrSignInRunning) || starts(dir) != 0 ||
+	if err := s.AfterSignIn(ctx, door, id, runMark(t, f, id)); !errors.Is(err, ErrSignInUnknown) || starts(dir) != 0 ||
 		len(logged) != 1 || !strings.Contains(logged[0], "--probe: no spec") {
 		t.Errorf("a probe that errs: %v, %d starts, logged %q", err, starts(dir), logged)
 	}
@@ -92,7 +92,7 @@ func TestNoNewWhileASignInRuns(t *testing.T) {
 	go func() { done <- s.AfterSignIn(ctx, door, id, runMark(t, f, id)) }()
 	waitFor(t, "the probe", func() bool { return probes(dir) == 1 && f.clock.WaitingFor(DefaultTimeout) > 0 })
 	f.clock.Advance(DefaultTimeout)
-	if err := <-done; !errors.Is(err, ErrSignInRunning) || starts(dir) != 0 {
+	if err := <-done; !errors.Is(err, ErrSignInUnknown) || starts(dir) != 0 {
 		t.Errorf("a probe that hangs: %v, %d starts", err, starts(dir))
 	}
 

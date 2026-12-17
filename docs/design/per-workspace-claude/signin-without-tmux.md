@@ -206,9 +206,14 @@ card shows no error, since the UI treats `withheld` like `ok` and ends the in-fl
 verdict is still recorded, as the check already did, and the running sign-in's own end asks again.
 
 Anything but `0` withholds New, including `1` (which is also `drydock`'s refusal: fail closed), a
-timeout or an exec error, since a probe refuses rather than guesses. On `64` or `127` (an older
-Feature) the gate is the relay check alone: such a Feature has no lock to probe, and a sign-in
-there only says to rebuild.
+timeout or an exec error, since a probe refuses rather than guesses. A timeout or an error is
+withheld under its own sentinel, `wsclaude.ErrSignInUnknown`, whose message says what is known:
+*"The Claude Code session was not started: Drydock could not tell whether a sign-in is running."*
+A busybox `flock` without `-w` makes `--probe` exit `1` with its rebuild message; Drydock reads
+that `1` as a sign-in running and withholds New, which is acceptable, since a sign-in on that
+workspace cannot run either until it is rebuilt. On `64` or `127` (an older Feature) the gate is
+the relay check alone: such a Feature has no lock to probe, and a sign-in there only says to
+rebuild.
 
 The gate is best effort, not a lock: a terminal sign-in begun between the probe's `0` and `New`
 still runs beside the new session, as it can today. The gate closes the two cases above, which are
