@@ -17,12 +17,6 @@ export interface Meta {
   version: string
   api: number
   credential: { kind: string; label: string; scopes: string[]; expires_at: string }
-  /**
-   * The instance's Claude Code mode (`shared` or `per-workspace`), or null
-   * from a server that does not say: a card is then the shared mode's unless
-   * the workspace's own view carries its `claude`.
-   */
-  claude_mode?: string | null
 }
 
 export type Skew =
@@ -66,6 +60,5 @@ export function parseMeta(v: unknown): Meta | null {
   return {
     version: o.version, api: o.api,
     credential: { kind: c.kind, label: c.label, scopes: c.scopes as string[], expires_at: c.expires_at },
-    claude_mode: typeof o.claude_mode === 'string' ? o.claude_mode : null,
   }
 }

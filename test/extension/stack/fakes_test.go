@@ -7,8 +7,10 @@ package stack
 // docker keeps containers as JSON files in <state>/containers, made by the
 // fake devcontainer's `up` and answered to `ps` and `inspect` exactly as far
 // as Drydock asks: by label and status filters, with docker's own inspect
-// shape (Id, Name, State, Config.Labels, Mounts). The shared credential
-// volume is remembered as created; nothing ever logs in, so the identity
+// shape (Id, Name, State, Config.Labels, Mounts). Docker
+// volumes are remembered as created, each with its labels (in
+// <state>/volumes), so a workspace's own Claude Code volume is proved by its
+// label as the real daemon would; nothing ever logs in, so the identity
 // helpers find no credential.
 //
 // devcontainer answers `read-configuration` from the recorded corpus
@@ -16,8 +18,9 @@ package stack
 // carrying the dind marker — with an initializeCommand added while
 // <state>/dind-variant says `initialize` — and the plain recording otherwise;
 // `up` makes a running container and prints the one JSON object the real CLI
-// prints; `exec` answers the git remote (from the clone itself) and claude's
-// version.
+// prints; `exec` answers the git remote (from the clone itself), the
+// Feature's feature.env (as installed in the per-workspace mode the stack
+// runs) and claude's version.
 
 import (
 	"bytes"
@@ -233,29 +236,50 @@ func fakeVolume(state string, args []string) int {
 	if len(args) == 0 {
 		return 64
 	}
+	dir := filepath.Join(state, "volumes")
+	os.MkdirAll(dir, 0o755)
 	last := args[len(args)-1]
-	made := filepath.Join(state, "volume")
+	labelsOf := func(name string) (map[string]string, bool) {
+		b, err := os.ReadFile(filepath.Join(dir, name+".json"))
+		if err != nil {
+			return nil, false
+		}
+		labels := map[string]string{}
+		json.Unmarshal(b, &labels)
+		return labels, true
+	}
 	switch args[0] {
 	case "ls":
-		if b, err := os.ReadFile(made); err == nil {
-			fmt.Println(strings.TrimSpace(string(b)))
-		}
-	case "create":
-		label := ""
-		for i := 1; i+1 < len(args); i++ {
-			if args[i] == "--label" {
-				label, _, _ = strings.Cut(args[i+1], "=")
+		filter := strings.TrimPrefix(flag(args, "--filter"), "name=")
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			name := strings.TrimSuffix(e.Name(), ".json")
+			if strings.Contains(name, filter) {
+				fmt.Println(name)
 			}
 		}
-		os.WriteFile(made, []byte(last+"\n"), 0o644)
-		os.WriteFile(made+".label", []byte(label), 0o644)
+	case "create":
+		labels := map[string]string{}
+		for i := 1; i+1 < len(args); i++ {
+			if args[i] == "--label" {
+				k, v, _ := strings.Cut(args[i+1], "=")
+				labels[k] = v
+			}
+		}
+		b, _ := json.Marshal(labels)
+		os.WriteFile(filepath.Join(dir, last+".json"), b, 0o644)
 		fmt.Println(last)
 	case "inspect":
-		label, _ := os.ReadFile(made + ".label")
+		labels, ok := labelsOf(last)
+		if !ok {
+			fmt.Fprintf(os.Stderr, "Error response from daemon: get %s: no such volume\n", last)
+			return 1
+		}
+		lb, _ := json.Marshal(labels)
 		if len(args) > 1 && args[1] == "--format" {
-			fmt.Printf("{%q:\"true\"}\n", string(label))
+			fmt.Println(string(lb))
 		} else {
-			fmt.Printf("[{\"Name\":%q,\"Driver\":\"local\",\"Labels\":{%q:\"true\"}}]\n", last, string(label))
+			fmt.Printf("[{\"Name\":%q,\"Driver\":\"local\",\"Labels\":%s}]\n", last, lb)
 		}
 	}
 	return 0
@@ -391,6 +415,10 @@ func devExec(folder string, args []string) int {
 		if err := cmd.Run(); err != nil {
 			return 1
 		}
+		return 0
+	case strings.Contains(joined, " cat /usr/local/drydock/etc/feature.env "):
+		// The Feature as Drydock injects it, in the stack's mode.
+		fmt.Println("REQUIRE_BROKER=true\nCLAUDE_MODE=per-workspace")
 		return 0
 	case strings.Contains(joined, " claude --version "):
 		fmt.Printf("%s (Claude Code)\n", classify.ClaudeCodeVersion)

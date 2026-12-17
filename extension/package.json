@@ -161,19 +161,19 @@
       "commandPalette": [
         {
           "command": "drydock.checkClaudeSignIn",
-          "when": "!drydock.claudeShared && !drydock.claudeKnown || drydock.claudeCheck"
+          "when": "!drydock.claudeKnown || drydock.claudeCheck"
         },
         {
           "command": "drydock.newClaudeSession",
-          "when": "!drydock.claudeShared && !drydock.claudeKnown || drydock.claudeNew"
+          "when": "!drydock.claudeKnown || drydock.claudeNew"
         },
         {
           "command": "drydock.endClaudeSession",
-          "when": "!drydock.claudeShared && !drydock.claudeKnown || drydock.claudeEnd"
+          "when": "!drydock.claudeKnown || drydock.claudeEnd"
         },
         {
           "command": "drydock.restartClaudeSession",
-          "when": "!drydock.claudeShared && !drydock.claudeKnown || drydock.claudeRestart"
+          "when": "!drydock.claudeKnown || drydock.claudeRestart"
         }
       ],
       "view/title": [

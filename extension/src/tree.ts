@@ -16,7 +16,7 @@ import { WORKSPACE_STEPS } from '../../web/src/core/types'
 import { capacity } from '../../web/src/core/lib/capacity'
 import { cardStatus, stepTitle } from '../../web/src/core/lib/workspaceCard'
 import { repoHeld, runSteps, vscodeSSHHost, workspaceForRepo, type Entities, type Workspace } from '../../web/src/core/reducer'
-import { atCap, perWorkspaceCard, pickText } from './hub'
+import { atCap, pickText } from './hub'
 import { claudePresses } from './claude'
 
 export interface TreeNode {
@@ -37,13 +37,12 @@ const nameOf = (w: Workspace, e: Entities) =>
 
 const STEP_ICON: Record<string, string> = { started: 'loading~spin', done: 'pass', failed: 'error', needs_approval: 'shield' }
 
-/** `perWorkspace` is the instance's Claude Code mode (`Live.perWorkspace`). */
-export function workspaceNodes(e: Entities, perWorkspace = false): TreeNode[] {
+export function workspaceNodes(e: Entities): TreeNode[] {
   return Object.values(e.workspaces)
     .filter((w) => w.state !== null && e.gone[w.id] === undefined)
     .sort((a, b) => Number(b.state === 'running') - Number(a.state === 'running') || nameOf(a, e).localeCompare(nameOf(b, e)))
     .map((w) => {
-      const s = cardStatus(w, null, perWorkspaceCard(w, perWorkspace))
+      const s = cardStatus(w)
       const running = w.state === 'running'
       const host = vscodeSSHHost(w.vscode?.url ?? null)
       const steps = runSteps(w)
@@ -63,7 +62,7 @@ export function workspaceNodes(e: Entities, perWorkspace = false): TreeNode[] {
           .filter((x) => x !== null).join('\n') || undefined,
         icon: running ? 'vm-running' : w.state === 'failed' ? 'vm-outline' : 'vm',
         contextValue: w.approval !== null && w.state === 'stopped' ? 'workspace.needsApproval'
-          : [`workspace.${w.state}`, ...claudePresses(w, e, perWorkspace).map((p) => `claude.${p}`)].join(' '),
+          : [`workspace.${w.state}`, ...claudePresses(w, e).map((p) => `claude.${p}`)].join(' '),
         // Opening the review document reads; it never approves (§10.4).
         command: running ? { id: 'drydock.connect', arg: w.id }
           : w.approval !== null && w.state === 'stopped' ? { id: 'drydock.reviewApproval', arg: w.id }

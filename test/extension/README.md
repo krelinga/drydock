@@ -19,7 +19,10 @@ writes; CI adds the `/etc/hosts` line as root). Mutation-checked.
   the recorded corpus: the docker-in-docker recording (`privileged`) for a clone carrying the
   `drydock-fixture/dind` marker, plus an `initializeCommand` while `fakestate/dind-variant` says
   `initialize`; `up` makes a container that `ps` and `inspect` then report by label, with the
-  clone's bind mount, which is what the VS Code link is built from.
+  clone's bind mount, which is what the VS Code link is built from. The stack runs Drydock in the
+  per-workspace mode, the only one the extension knows: `docker volume` remembers each volume with
+  its labels (so a workspace's own Claude Code volume is proved by its id label), and `exec`
+  answers the Feature's `feature.env` as installed in that mode.
 - **`TestStackControl`** is the stack's positive control, in the ordinary `go test`: the catalog
   lists both seeded repositories, a clone of `drydock-fixture/plain` runs with a link of the shape
   the clients accept, and `drydock-fixture/dind` stops for approval naming `privileged` before any

@@ -1,14 +1,14 @@
-// The per-workspace mode's session presses from the editor (vscode-extension
+// A workspace's Claude session presses from the editor (vscode-extension
 // §6.1, the owner's decision of 2026-12-17): *Check Claude Sign-in*, *New*,
 // *End* and *Restart Claude Session*, so a VS Code-first operator need not
 // open Drydock for them. Each is the web card's press (web's ClaudeSection
 // and its store) to the letter:
 //
-//  - Offered only where it can work: the per-workspace mode, a running
-//    workspace, and the press in core's claudeCard buttons for that
-//    workspace (Check always, there). The pick lists only those; with none,
-//    the command says why instead of showing an empty or disabled list. In
-//    the shared mode every one is refused with one sentence, before a pick.
+//  - Offered only where it can work: a running workspace, and the press in
+//    core's claudeCard buttons for that workspace (Check always, there). The
+//    pick lists only those; with none, the command says why instead of
+//    showing an empty or disabled list. Drydock runs Claude Code per
+//    workspace only, so the extension reads no mode from the server.
 //  - Mutating (§8 rule 1): the dispatcher refuses them outside a local or
 //    SSH window, and they take no workspace id (rule 2): the operator picks.
 //  - End and Restart confirm in a modal (rule 4); New and Check do not.
@@ -29,7 +29,7 @@ import { OVER, claudeCheckOverIn, overIn, settlesBy, settlesClaudeCheck, settles
 import type { Entities, Workspace } from '../../web/src/core/reducer'
 import { describeFailure } from './failure'
 import { OPEN_IN_DRYDOCK, STREAM_ENDED, nameOf, nextChange, offerDrydock, openInDrydock, skewAllows, type FlowDeps } from './flows'
-import { perWorkspaceCard, pickText } from './hub'
+import { pickText } from './hub'
 import type { Live } from './live'
 import type { PickItem } from './ports'
 import { pathFor } from './routes'
@@ -48,10 +48,6 @@ const FROM_CARD: Partial<Record<ClaudeButton, ClaudePress>> = {
 export const claudeSessionKey = (id: string) => `workspace:${id}:claude-session`
 export const claudeCheckKey = (id: string) => `workspace:${id}:claude-check`
 
-export const SHARED =
-  'This Drydock shares one Claude Code login across every workspace, so a workspace has no Claude session of its own to check, start, end or restart. Drydock shows its session server.'
-export const MODE_UNKNOWN =
-  'Drydock has not said which Claude Code mode it runs, so no workspace\'s own Claude session can be checked, started, ended or restarted from here. Drydock shows each workspace\'s Claude Code.'
 export const ALREADY = 'that is already in progress.'
 
 interface PressDef {
@@ -104,24 +100,19 @@ export const PRESSES: Record<ClaudePress, PressDef> = {
 
 /**
  * The presses workspace `w` offers now, in the order of `PRESSES`: none
- * outside the per-workspace mode or a running workspace; there, Check always,
- * and New, End and Restart exactly when core's claudeCard shows them.
+ * outside a running workspace; there, Check always, and New, End and Restart
+ * exactly when core's claudeCard shows them.
  */
-export function claudePresses(w: Workspace, e: Entities, perWorkspace: boolean): ClaudePress[] {
-  if (w.state !== 'running' || e.gone[w.id] !== undefined || !perWorkspaceCard(w, perWorkspace)) return []
+export function claudePresses(w: Workspace, e: Entities): ClaudePress[] {
+  if (w.state !== 'running' || e.gone[w.id] !== undefined) return []
   const card = new Set(claudeCard(w, e).buttons.flatMap((b) => FROM_CARD[b] ?? []))
   return (Object.keys(PRESSES) as ClaudePress[]).filter((p) => p === 'check' || card.has(p))
 }
 
-/** Whether this Drydock runs the per-workspace mode, as far as the window knows. */
-export function perWorkspaceMode(live: Pick<Live, 'perWorkspace' | 'entities'>): boolean {
-  return live.perWorkspace || Object.values(live.entities.workspaces).some((w) => w.claude !== null)
-}
-
 /** The workspaces offering `press`, for its pick. */
-export function pressItems(e: Entities, press: ClaudePress, perWorkspace: boolean): PickItem<string>[] {
+export function pressItems(e: Entities, press: ClaudePress): PickItem<string>[] {
   return Object.values(e.workspaces)
-    .filter((w) => claudePresses(w, e, perWorkspace).includes(press))
+    .filter((w) => claudePresses(w, e).includes(press))
     .map((w) => ({ w, name: pickText(w.fullName ?? (w.repositoryId !== null ? e.repos[w.repositoryId]?.fullName : undefined) ?? w.id) }))
     .sort((a, b) => a.name.localeCompare(b.name))
     .map(({ w, name }) => ({ label: `$(vm-running) ${name}`, description: pickText(claudeCard(w, e).line), value: w.id }))
@@ -130,13 +121,11 @@ export function pressItems(e: Entities, press: ClaudePress, perWorkspace: boolea
 /**
  * The palette's context keys (package.json `commandPalette`): a press is
  * listed while the window does not yet know (no live stream), and once it
- * does, only when some workspace offers it; never in the shared mode.
+ * does, only when some workspace offers it.
  */
-export function claudeContext(live: Pick<Live, 'perWorkspace' | 'entities' | 'meta' | 'streaming'>): Record<string, boolean> {
-  const per = perWorkspaceMode(live)
-  const offered = new Set(Object.values(live.entities.workspaces).flatMap((w) => claudePresses(w, live.entities, per)))
+export function claudeContext(live: Pick<Live, 'entities' | 'meta' | 'streaming'>): Record<string, boolean> {
+  const offered = new Set(Object.values(live.entities.workspaces).flatMap((w) => claudePresses(w, live.entities)))
   return {
-    'drydock.claudeShared': !per && live.meta?.claude_mode === 'shared',
     'drydock.claudeKnown': live.streaming && live.meta !== null,
     'drydock.claudeCheck': offered.has('check'),
     'drydock.claudeNew': offered.has('new'),
@@ -150,15 +139,8 @@ export async function claudePress(d: FlowDeps, press: ClaudePress): Promise<void
   const def = PRESSES[press]
   const release = await d.live.hold()
   try {
-    const per = perWorkspaceMode(d.live)
-    if (!per) {
-      // Shared only when the server said so (as claudeContext reads it); a
-      // server that has not said (no handshake yet, or an older one) is not.
-      await offerDrydock(d, 'info', d.live.meta?.claude_mode === 'shared' ? SHARED : MODE_UNKNOWN)
-      return
-    }
     if (!(await skewAllows(d))) return
-    const items = pressItems(d.live.entities, press, per)
+    const items = pressItems(d.live.entities, press)
     if (items.length === 0) {
       await offerDrydock(d, 'info', def.none)
       return
@@ -167,7 +149,7 @@ export async function claudePress(d: FlowDeps, press: ClaudePress): Promise<void
     if (id === undefined) return
     const offered = () => {
       const w = d.live.entities.workspaces[id]
-      return w !== undefined && claudePresses(w, d.live.entities, perWorkspaceMode(d.live)).includes(press)
+      return w !== undefined && claudePresses(w, d.live.entities).includes(press)
     }
     const name = () => nameOf(d.live.entities, d.live.entities.workspaces[id])
     // The pick may have been open a while: what it offered may not hold now.

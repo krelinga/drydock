@@ -85,10 +85,9 @@ describe('the handshake', () => {
 
   it("parses the server's meta answer and nothing else", () => {
     const good = { version: 'v0.12.1', api: 1, credential: { kind: 'token', label: 'VS Code', scopes: ['read'], expires_at: '2027-01-01T00:00:00Z' } }
-    // An older server says no claude_mode: read as null, never guessed.
-    expect(parseMeta(good)).toEqual({ ...good, claude_mode: null })
-    expect(parseMeta({ ...good, claude_mode: 'per-workspace' })).toEqual({ ...good, claude_mode: 'per-workspace' })
-    expect(parseMeta({ ...good, claude_mode: 7 })).toEqual({ ...good, claude_mode: null })
+    expect(parseMeta(good)).toEqual(good)
+    // The extension reads no Claude Code mode: a server that still says one has it dropped.
+    expect(parseMeta({ ...good, claude_mode: 'shared' })).toEqual(good)
     expect(parseMeta({ ...good, api: '1' })).toBeNull()
     expect(parseMeta({ ...good, credential: { ...good.credential, scopes: [1] } })).toBeNull()
     expect(parseMeta(null)).toBeNull()

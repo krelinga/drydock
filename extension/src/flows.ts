@@ -16,7 +16,7 @@ import { cardStatus, stepTitle } from '../../web/src/core/lib/workspaceCard'
 import { currentStep, vscodeConfigured, vscodeLink, vscodeSSHHost, workspaceForRepo, type Entities, type Workspace } from '../../web/src/core/reducer'
 import { ApiError } from '../../web/src/core/errors'
 import { errorLine } from './log'
-import { atCap, cloneItems, connectItems, hubItems, perWorkspaceCard, type HubAction } from './hub'
+import { atCap, cloneItems, connectItems, hubItems, type HubAction } from './hub'
 import { vsixURL } from './handshake'
 import { installMatching, type Updater } from './update'
 import { remoteURI } from './link'
@@ -140,7 +140,7 @@ export function nextChange(d: FlowDeps, ms: number): Promise<void> {
 /** drydock.go: the hub. */
 export async function go(d: FlowDeps): Promise<void> {
   const choice = await held(d, async () => {
-    const items = hubItems(d.live.entities, d.ready, null, d.live.perWorkspace)
+    const items = hubItems(d.live.entities, d.ready)
     if (items.length === 0) {
       await offerDrydock(d, 'info', NOTHING_YET)
       return undefined
@@ -234,14 +234,14 @@ export async function clone(d: FlowDeps, repoId: number): Promise<void> {
 export type FollowEnd = 'running' | 'failed' | 'approval' | 'stopped' | 'gone' | 'dismissed' | 'stream' | 'unanswered'
 
 /** Where a followed workspace is: an end, or the line to show while it moves. */
-export function followState(e: Entities, id: string, approved?: string, perWorkspace = false): { end: Exclude<FollowEnd, 'dismissed' | 'stream' | 'unanswered'> | null; line: string } {
+export function followState(e: Entities, id: string, approved?: string): { end: Exclude<FollowEnd, 'dismissed' | 'stream' | 'unanswered'> | null; line: string } {
   const w = e.workspaces[id]
   if (w === undefined || e.gone[id] !== undefined) return { end: 'gone', line: 'Deleted.' }
   switch (w.state) {
     case 'running':
       return { end: 'running', line: 'Running.' }
     case 'failed':
-      return { end: 'failed', line: cardStatus(w, null, perWorkspaceCard(w, perWorkspace)).line }
+      return { end: 'failed', line: cardStatus(w).line }
     case 'stopped':
       // The request just approved, still on the entity until the run's
       // next event arrives, is not the end of the follow that approval began.
@@ -249,7 +249,7 @@ export function followState(e: Entities, id: string, approved?: string, perWorks
       return w.approval !== null ? { end: 'approval', line: 'Needs host-access approval.' } : { end: 'stopped', line: 'Stopped.' }
   }
   const step = currentStep(w)
-  return { end: null, line: step !== null ? `${stepTitle(step.name)}…` : `${cardStatus(w, null, perWorkspaceCard(w, perWorkspace)).line}…` }
+  return { end: null, line: step !== null ? `${stepTitle(step.name)}…` : `${cardStatus(w).line}…` }
 }
 
 /**
@@ -271,7 +271,7 @@ export async function follow(d: FlowDeps, id: string, approved?: { hash: string;
         // still showing is not "continuing" any more.
         const mark = approved === undefined ? undefined : d.live.marks.inFlight[approved.key]
         const waiting = approved !== undefined && mark !== undefined && !mark.slow
-        const s = followState(d.live.entities, id, waiting ? approved.hash : undefined, d.live.perWorkspace)
+        const s = followState(d.live.entities, id, waiting ? approved.hash : undefined)
         if (s.end !== null) {
           const same = d.live.entities.workspaces[id]?.approval?.hash
           end = s.end === 'approval' && approved !== undefined && same === approved.hash ? 'unanswered' : s.end
@@ -309,7 +309,7 @@ async function ending(d: FlowDeps, id: string, name: string, end: FollowEnd): Pr
     }
     case 'failed': {
       const w = d.live.entities.workspaces[id]
-      const s = w !== undefined ? cardStatus(w, null, perWorkspaceCard(w, d.live.perWorkspace)) : null
+      const s = w !== undefined ? cardStatus(w) : null
       return offerDrydock(d, 'error', `${name}: ${s?.line ?? 'Failed'}.${s?.note ? ` ${s.note}` : ''}`, id)
     }
     case 'approval': {
@@ -350,7 +350,7 @@ export const STREAM_ENDED: Record<EndReason, string> = {
 export async function connectCommand(d: FlowDeps, target?: string): Promise<void> {
   if (target !== undefined) return connect(d, target)
   const id = await held(d, async () => {
-    const items = connectItems(d.live.entities, d.ready, d.live.perWorkspace)
+    const items = connectItems(d.live.entities, d.ready)
     if (items.length === 0) {
       await offerDrydock(d, 'info', 'No workspace is running.')
       return undefined
