@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.25.0](https://github.com/krelinga/drydock/compare/v0.24.0...v0.25.0) (2026-12-17)
+
+
+### Features
+
+* a Sign in that ends signed in starts the workspace's session by itself ([#264](https://github.com/krelinga/drydock/issues/264)) ([74a886d](https://github.com/krelinga/drydock/commit/74a886d7e83072c0c1527b0c598a7d8abbcdce25))
+* the VS Code extension's per-workspace Claude presses (check sign-in, new, end, restart session) ([#265](https://github.com/krelinga/drydock/issues/265)) ([61b122f](https://github.com/krelinga/drydock/commit/61b122ffe207187d6e9b9fcd29b0673b8b6fa4c0))
+
 ## [0.24.0](https://github.com/krelinga/drydock/compare/v0.23.1...v0.24.0) (2026-12-16)
 
 
