@@ -35,6 +35,18 @@ check "containerEnv's variables are still in a plain shell" bash -c '[ "$DISABLE
 check "the shim unsets them" bash -c \
 	'grep -qx "unset DISABLE_AUTOUPDATER CLAUDE_ENV_FILE" /usr/local/drydock/bin/claude && grep -qx "unset DISABLE_AUTOUPDATER CLAUDE_ENV_FILE" /usr/local/drydock/bin/drydock-session'
 check "preflight passes, silently" bash -c 'out=$(drydock-preflight 2>&1) && [ -z "$out" ]'
+# The drydock command and the sign-in reminder (decision 20).
+check "drydock is installed at both links, and in a login shell" bash -lc \
+	'[ "$(readlink /usr/local/bin/drydock)" = /usr/local/drydock/bin/drydock ] && [ "$(readlink -f "$(command -v drydock)")" = /usr/local/drydock/bin/drydock ]'
+check "postStart recorded the workspace folder for drydock signin" bash -c \
+	'[ "$(cat "$HOME/.local/state/drydock/workspace-folder")" = "$PWD" ]'
+check "no socket: drydock status says so, exit 69" bash -c \
+	'out=$(drydock status 2>&1); [ $? = 69 ] && echo "$out" | grep -q "no broker socket"'
+check "no session: drydock attach says so in one line, naming drydock signin" bash -c \
+	'out=$(drydock attach 2>&1); [ $? = 1 ] && [ "$(echo "$out" | wc -l)" = 1 ] && echo "$out" | grep -q "drydock signin"'
+check "the reminder is sourced by login shells and the system bashrc and zshrc" bash -c \
+	'grep -q signin-reminder.sh /etc/profile.d/drydock-signin-reminder.sh && grep -c "drydock: the per-workspace sign-in reminder" /etc/bash.bashrc | grep -qx 1 && { [ ! -f /etc/zsh/zshrc ] || grep -q signin-reminder.sh /etc/zsh/zshrc; }'
+check "a login shell's command prints nothing more" bash -c '[ "$(bash -lc "echo after" 2>&1)" = after ]'
 # Root never acts on the volume: it runs the fallback and makes no link.
 check "root runs the fallback and writes nothing" bash -c \
 	"out=\$(sudo -E env HOME=/root CLAUDE_CONFIG_DIR=\$CLAUDE_CONFIG_DIR drydock-claude-which) && [ \"\$out\" = \"fallback 2.1.289 $pinned (root never uses the volume)\" ] && ! sudo test -e /root/.local/share/claude"

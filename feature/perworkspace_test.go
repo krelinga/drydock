@@ -116,7 +116,7 @@ func until(t *testing.T, what string, cond func() bool, dump func() string) {
 	t.Fatalf("timed out waiting for %s\n%s", what, dump())
 }
 
-// TestShellcheck lints the two scripts this mode adds. The
+// TestShellcheck lints the scripts this mode adds, and the probe. The
 // control is a script with an unquoted expansion, which must fail.
 func TestShellcheck(t *testing.T) {
 	sc := need(t, "shellcheck", "DRYDOCK_REQUIRE_SHELLCHECK")
@@ -127,7 +127,8 @@ func TestShellcheck(t *testing.T) {
 	if exec.Command(sc, bad).Run() == nil {
 		t.Fatal("control: shellcheck passed an unquoted expansion")
 	}
-	for _, f := range []string{"per-workspace/claude-shim", "per-workspace/drydock-session"} {
+	for _, f := range []string{"per-workspace/claude-shim", "per-workspace/drydock-session", "per-workspace/drydock",
+		"per-workspace/signin-reminder.sh", "bin/drydock-probe"} {
 		if out, err := exec.Command(sc, "-s", "sh", filepath.Join(src, f)).CombinedOutput(); err != nil {
 			t.Errorf("shellcheck %s: %v\n%s", f, err, out)
 		}

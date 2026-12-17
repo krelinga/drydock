@@ -1,0 +1,165 @@
+#!/bin/sh
+# drydock — the per-workspace mode's command in the container
+# (per-workspace-claude design, decision 20), so a VS Code-first flow needs
+# no web UI:
+#
+#   drydock signin   Claude Code's sign-in, as the web's Sign in runs it:
+#                    `tmux new-session -A -s signin claude` in the workspace
+#                    folder. When the sign-in's tmux session has ended, one
+#                    request over the workspace's broker socket, SIGNIN-ENDED,
+#                    asks Drydock to check: a signed_in verdict starts the
+#                    session, exactly as after the web's Sign in.
+#   drydock status   Drydock's *recorded* sign-in and session state for this
+#                    workspace (GET-CLAUDE), never a new check.
+#   drydock attach   Attach to the session, `tmux attach-session -t
+#                    =drydock`, as View session does; switch-client inside a
+#                    tmux of the same server. No socket request.
+#
+# The container never asserts its sign-in state: it only asks Drydock to look.
+# A sign-in left detached (Ctrl-b d) has not ended, so nothing is asked until
+# its tmux session is gone — a later `drydock signin` attaches to it again,
+# and asks when it ends; the web's Sign in, attaching to the same session,
+# asks too.
+#
+# Every tmux command names the remote user's default server — the one
+# Drydock's own execs use — by running with TMUX unset: from inside another
+# tmux, a bare `tmux` would talk to that one instead.
+set -u
+
+prog=drydock
+say() { printf '%s\n' "$prog: $*"; }
+die() {
+	printf '%s\n' "$prog: $*" >&2
+	exit "${2:-1}"
+}
+
+usage() {
+	cat >&2 <<'USAGE'
+usage: drydock signin | status | attach
+
+  signin   sign Claude Code in for this workspace (then /exit); once it ends
+           signed in, Drydock starts the workspace's session
+  status   what Drydock last recorded: the sign-in, and the session
+  attach   join the workspace's Claude Code session (Ctrl-b then d detaches)
+USAGE
+	exit 64
+}
+
+# dtmux is tmux on the default server, whatever $TMUX says.
+dtmux() { (unset TMUX && exec tmux "$@"); }
+
+# client starts a tmux client as the web terminal does (wsclaude.TmuxClient):
+# UTF-8, and the terminal features tmux cannot learn by itself — or, on a
+# tmux before 3.2, which has no -T, 256 colours and UTF-8.
+client() {
+	if dtmux -T 256 -V >/dev/null 2>&1; then
+		(unset TMUX && exec tmux -u -T 256,RGB,hyperlinks "$@")
+	else
+		(unset TMUX && exec tmux -2 -u "$@")
+	fi
+}
+
+# in_server: this shell is inside a client of the default server, where a
+# switch-client works and an attach would nest. Compared by inode (-ef), since
+# tmux names its socket by the resolved path.
+in_server() {
+	[ -n "${TMUX:-}" ] || return 1
+	# shellcheck disable=SC3013 # -ef is in dash, bash and busybox ash alike
+	[ "${TMUX%%,*}" -ef "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/default" ]
+}
+
+# The workspace folder, recorded by drydock-probe (postStartCommand) at each
+# start: lifecycle commands run there. Sign in's claude must run there, since
+# that is the folder whose trust it records for the session.
+folder_file=$HOME/.local/state/drydock/workspace-folder
+
+signin() {
+	cfg=${CLAUDE_CONFIG_DIR:-}
+	if [ -z "$cfg" ] || [ ! -O "$cfg" ]; then
+		die "sign in as the workspace's user, the owner of ${cfg:-CLAUDE_CONFIG_DIR}: run as anyone else, the login would be written where the session cannot read it."
+	fi
+	folder=$(cat "$folder_file" 2>/dev/null) || folder=
+	case $folder in
+	/*) ;;
+	*) die "the workspace folder is not recorded ($folder_file). Restart the workspace from Drydock." ;;
+	esac
+	[ -d "$folder" ] || die "the recorded workspace folder $folder is not a directory. Restart the workspace from Drydock."
+
+	if in_server; then
+		# Inside tmux: switch this client to the sign-in, and back when it
+		# ends (detach-on-destroy off), then wait here for it to end.
+		tmux new-session -A -d -s signin -c "$folder" claude \; \
+			set-option -t =signin: status off \; set-option -t =signin: detach-on-destroy off \; \
+			switch-client -t =signin || die "could not start the sign-in in tmux."
+		say "waiting for the sign-in to end (Ctrl-C stops waiting, and Drydock is then not asked to check)."
+		while dtmux has-session -t =signin 2>/dev/null; do
+			sleep 1
+		done
+	else
+		client new-session -A -d -s signin -c "$folder" claude \; \
+			set-option -t =signin: status off \; attach-session -t =signin
+		if dtmux has-session -t =signin 2>/dev/null; then
+			say "the sign-in is still running, detached. Run drydock signin to return to it; Drydock checks the sign-in once it ends."
+			exit 0
+		fi
+	fi
+
+	if DRYDOCK_BROKER_FOR="Drydock's sign-in check" drydock-broker SIGNIN-ENDED >/dev/null; then
+		say "the sign-in ended. Drydock is checking it: if Claude Code is signed in, the session starts by itself. drydock status shows it; drydock attach joins it."
+		exit 0
+	fi
+	die "Drydock was not asked to check the sign-in (the line above says why). Press Check now on the workspace's card in Drydock." 69
+}
+
+status() {
+	answer=$(DRYDOCK_BROKER_FOR="Drydock's record of Claude Code" drydock-broker GET-CLAUDE) || exit 69
+	signin=unknown session=unknown at=none
+	for f in $answer; do
+		case $f in
+		signin=*) signin=${f#signin=} ;;
+		session=*) session=${f#session=} ;;
+		checked_at=*) at=${f#checked_at=} ;;
+		esac
+	done
+	case $at in
+	none | *[!0123456789TZ:-]*) when= ;;
+	*) when=" (checked $at)" ;;
+	esac
+	case $signin in
+	signed_in) s="signed in$when" ;;
+	signed_out) s="not signed in$when. Run: drydock signin" ;;
+	no_organization) s="signed in without an organization$when, so Remote Control cannot run. Run: drydock signin" ;;
+	none) s="not checked yet" ;;
+	*) s="unknown$when: the last check could not read it" ;;
+	esac
+	case $session in
+	running) t="running. Join it: drydock attach" ;;
+	backoff) t="restarting after a crash. drydock attach shows it" ;;
+	parked) t="parked. drydock attach shows why; Restart session in Drydock tries again" ;;
+	starting) t="starting" ;;
+	none) t="none running. Run drydock signin: once it ends signed in, the session starts" ;;
+	*) t="unknown" ;;
+	esac
+	printf 'Claude Code sign-in: %s\n' "$s"
+	printf 'Session:             %s\n' "$t"
+}
+
+attach() {
+	if ! dtmux has-session -t =drydock 2>/dev/null; then
+		say "no Claude Code session is running in this workspace. Start one: drydock signin"
+		exit 1
+	fi
+	say "detach with Ctrl-b then d; typing /exit ends the session itself."
+	if in_server; then
+		exec tmux set-option -t =drydock: status off \; switch-client -t =drydock
+	fi
+	client set-option -t =drydock: status off \; attach-session -t =drydock
+}
+
+[ $# -eq 1 ] || usage
+case $1 in
+signin) signin ;;
+status) status ;;
+attach) attach ;;
+*) usage ;;
+esac

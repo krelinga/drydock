@@ -23,6 +23,8 @@ check "no socket, not required: the probe warns and passes" bash -c \
 # and with no broker that line ends the command shell with 69 — the command
 # after it never runs — and says why on one line. requireBroker does not
 # soften this: a command without its secrets must not run.
+check "the shared mode has no drydock command, no sign-in reminder, no folder record" bash -c \
+	'! command -v drydock && [ ! -e /etc/profile.d/drydock-signin-reminder.sh ] && ! grep -qs signin-reminder.sh /etc/bash.bashrc && [ ! -e "$HOME/.local/state/drydock" ]'
 check "CLAUDE_ENV_FILE is the one constant line" bash -c \
 	'[ "$CLAUDE_ENV_FILE" = /usr/local/drydock/etc/claude-env.sh ] && [ "$(cat "$CLAUDE_ENV_FILE")" = "eval \"\$(drydock-secrets export || echo exit 69)\"" ] && [ "$(wc -l <"$CLAUDE_ENV_FILE")" = 1 ]'
 check "drydock-secrets is found first, in a login shell too" bash -lc \

@@ -282,6 +282,30 @@ install_claude() {
 }
 install_claude
 
+# per-workspace: the `drydock` command (signin, status, attach) and the
+# interactive shells' sign-in reminder (per-workspace-claude design, decision
+# 20). The reminder is sourced by an interactive shell's startup files — a
+# login shell's /etc/profile.d, and the system bashrc and zshrc where the
+# image has them — and returns at once in any other shell, so the agent's
+# commands and the CLAUDE_ENV_FILE prelude never see it. The shared mode
+# installs neither.
+if [ "$CLAUDEMODE" = per-workspace ]; then
+	install -m 0755 "$here/per-workspace/drydock" "$PREFIX/bin/drydock"
+	ln -sf "$PREFIX/bin/drydock" /usr/local/bin/drydock
+	install -m 0644 "$here/per-workspace/signin-reminder.sh" "$PREFIX/etc/signin-reminder.sh"
+	reminder_mark="# drydock: the per-workspace sign-in reminder"
+	reminder_line="if [ -r $PREFIX/etc/signin-reminder.sh ]; then . $PREFIX/etc/signin-reminder.sh; fi $reminder_mark"
+	if [ -d /etc/profile.d ]; then
+		printf '%s\n' "$reminder_line" >/etc/profile.d/drydock-signin-reminder.sh
+		chmod 0644 /etc/profile.d/drydock-signin-reminder.sh
+	fi
+	for rc in /etc/bash.bashrc /etc/bashrc /etc/zsh/zshrc /etc/zshrc; do
+		if [ -f "$rc" ] && [ ! -L "$rc" ] && ! grep -qF "$reminder_mark" "$rc"; then
+			printf '\n%s\n' "$reminder_line" >>"$rc"
+		fi
+	done
+fi
+
 # The shared credential volume's mount point, made in the image, owned by
 # the remote user, mode 0700. It no longer decides the volume's owner:
 # Docker copies a directory's owner into a volume only while the volume is

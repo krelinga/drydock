@@ -420,6 +420,13 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 			s.Broker.Secrets = s.Secrets
 			s.Catalog.GrantsDropped = s.Secrets.Invalidate
 		}
+		// The per-workspace mode's two verbs, for the in-container `drydock`
+		// command (decision 20): the workspace's recorded state, and "my
+		// sign-in ended", which asks for that workspace's check after a
+		// sign-in. Nil in the shared mode, which refuses both.
+		if s.SignIns != nil {
+			s.Broker.Claude = wsclaude.BrokerAnswers{Workspaces: s.Workspaces, Checker: s.SignIns}
+		}
 		repoCatalog = s.Catalog
 		s.Provisioner.Broker = s.Broker
 		s.Provisioner.Cloner = &clone.Cloner{DB: db.DB, GitHub: gh, Runner: subproc.Exec{}}

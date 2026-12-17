@@ -116,7 +116,7 @@ func tokenOf(t *testing.T, answer string) string {
 }
 
 func TestParse(t *testing.T) {
-	for _, ok := range []string{"PING", "GET-TOKEN scope=git", "GET-TOKEN scope=gh", "GET-SECRETS"} {
+	for _, ok := range []string{"PING", "GET-TOKEN scope=git", "GET-TOKEN scope=gh", "GET-SECRETS", "GET-CLAUDE", "SIGNIN-ENDED"} {
 		if _, err := Parse(ok); err != nil {
 			t.Errorf("%q refused: %v", ok, err)
 		}
@@ -144,6 +144,15 @@ func TestParse(t *testing.T) {
 		"get-secrets",
 		"GET-SECRETS\r",
 		"PING extra",
+		// The per-workspace verbs take no arguments either: whose state,
+		// and whose sign-in ended, is the socket's workspace.
+		"GET-CLAUDE " + wsB,
+		"GET-CLAUDE workspace=" + wsB,
+		"GET-CLAUDE ",
+		"SIGNIN-ENDED " + wsB,
+		"SIGNIN-ENDED state=signed_in",
+		"SIGNIN-ENDED ",
+		"signin-ended",
 		"",
 		"GET-TOKEN scope=" + strings.Repeat("g", 200),
 	} {

@@ -37,6 +37,12 @@
 //     asked unless the terminal ended because its workspace is going:
 //     StartsAfterSignIn) is the one whose signed_in verdict starts the
 //     session (AfterSignIn, decision 19); no other check or verdict does.
+//     The container's own `drydock signin` asks for the same check over its
+//     broker socket (BrokerAnswers, broker's SIGNIN-ENDED; decision 20):
+//     it only says its sign-in ended, and is spaced (SignInEnded: at most
+//     one check per workspace per SignInEndedSpacing, the rest held, never
+//     dropped), so a container asking in a loop cannot keep the worker busy.
+//     BrokerAnswers also answers GET-CLAUDE, the recorded state.
 //
 //   - **Sign in** (SignInLauncher), the web terminal's signin kind for a
 //     workspace: `devcontainer exec` on the relay's PTY running `tmux -u -T
@@ -171,6 +177,13 @@ type Checker struct {
 	AfterSignIn func(ctx context.Context, id string, mark int64)
 
 	c life.Coalescer[struct{}, ask]
+	// g is the group Start ran the worker under; a held SignInEnded waits
+	// under it.
+	g *life.Group
+	// endMu guards ended: per workspace, the container's sign-in-ended asks
+	// (SignInEnded).
+	endMu sync.Mutex
+	ended map[string]*endedAsk
 	// lastSweep is when the last sweep of every running workspace began;
 	// read and written by the worker alone.
 	lastSweep time.Time
@@ -182,7 +195,86 @@ func (c *Checker) Start(g *life.Group) error {
 	c.c.Clock = c.Clock
 	c.c.Interval = c.Interval
 	c.lastSweep = c.Clock.Now()
+	c.g = g
 	return c.c.Start(g, "claude sign-in checks")
+}
+
+// SignInEndedSpacing is how far apart a container's own sign-in-ended asks
+// (SignInEnded) become checks: at most one per workspace per spacing.
+const SignInEndedSpacing = 10 * time.Second
+
+// endedAsk is one workspace's SignInEnded bookkeeping.
+type endedAsk struct {
+	last time.Time // when the last one became a CheckAfterSignIn
+	held bool      // one is waiting out the spacing
+	mark int64     // the held one's run mark: the newest sign-in's
+}
+
+// SignInEnded is CheckAfterSignIn asked by the workspace's container itself,
+// over its broker socket (`drydock signin`, decision 20), which anything in
+// the container can send, in a loop. The coalescer already joins asks made
+// before a run begins, and runs one at a time; this bounds the rest. One ask
+// per workspace per SignInEndedSpacing becomes a check: one inside the
+// spacing is held — never dropped, since it may be a second, real sign-in —
+// and asked as the spacing ends, and every further one meanwhile joins it,
+// keeping the newest sign-in's mark. So a looping container costs one check
+// of its own workspace per spacing, and a goroutine at most, waiting under
+// the checker's group. mark is as CheckAfterSignIn's.
+func (c *Checker) SignInEnded(id string, mark int64) error {
+	if id == "" {
+		return errors.New("wsclaude: no workspace")
+	}
+	c.endMu.Lock()
+	if c.ended == nil {
+		c.ended = map[string]*endedAsk{}
+	}
+	e := c.ended[id]
+	if e == nil {
+		e = &endedAsk{}
+		c.ended[id] = e
+	}
+	if e.held {
+		e.mark = max(e.mark, mark)
+		c.endMu.Unlock()
+		return nil
+	}
+	now := c.Clock.Now()
+	if e.last.IsZero() || now.Sub(e.last) >= SignInEndedSpacing {
+		e.last = now
+		c.endMu.Unlock()
+		return c.CheckAfterSignIn(id, mark)
+	}
+	e.held, e.mark = true, mark
+	wait := SignInEndedSpacing - now.Sub(e.last)
+	c.endMu.Unlock()
+	if c.g == nil {
+		c.endMu.Lock()
+		e.held = false
+		c.endMu.Unlock()
+		return life.ErrNotStarted
+	}
+	err := c.g.TryGo("a held sign-in-ended ask", func(ctx context.Context) {
+		fired, stop := sys.NewTimer(c.Clock, wait)
+		defer stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-fired:
+		}
+		c.endMu.Lock()
+		e.held, e.last = false, c.Clock.Now()
+		m := e.mark
+		c.endMu.Unlock()
+		if err := c.CheckAfterSignIn(id, m); err != nil {
+			c.logf("drydock: workspace %s: the check after a sign-in its container reported: %v", id, err)
+		}
+	})
+	if err != nil {
+		c.endMu.Lock()
+		e.held = false
+		c.endMu.Unlock()
+	}
+	return err
 }
 
 // Check asks for workspace id's check, and returns at once: the result is its

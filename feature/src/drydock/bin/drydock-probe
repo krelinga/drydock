@@ -3,12 +3,27 @@
 # round-trip at every start. A restarted Drydock recreates the socket, and a
 # stale or missing mount is reported now, loudly, rather than as a confusing
 # git failure on the next push.
+#
+# In the per-workspace Claude mode it first records the workspace folder,
+# where lifecycle commands run, for `drydock signin` (per-workspace-claude
+# design, decision 20): $HOME/.local/state/drydock/workspace-folder, the
+# remote user's own. Best effort: a failure to record never fails the start.
+# The shared mode records nothing.
 set -u
 require=true
-if [ -r /usr/local/drydock/etc/feature.env ]; then
+mode=shared
+conf=${DRYDOCK_FEATURE_ENV:-/usr/local/drydock/etc/feature.env}
+if [ -r "$conf" ]; then
 	while IFS='=' read -r k v; do
 		[ "$k" = REQUIRE_BROKER ] && require=$v
-	done </usr/local/drydock/etc/feature.env
+		[ "$k" = CLAUDE_MODE ] && mode=$v
+	done <"$conf"
+fi
+if [ "$mode" = per-workspace ] && [ -n "${HOME:-}" ]; then
+	d=$HOME/.local/state/drydock
+	if mkdir -p "$d" 2>/dev/null && printf '%s\n' "$PWD" >"$d/workspace-folder.$$" 2>/dev/null; then
+		mv -f "$d/workspace-folder.$$" "$d/workspace-folder" 2>/dev/null || rm -f "$d/workspace-folder.$$"
+	fi
 fi
 if out=$(drydock-broker PING 2>&1); then
 	exit 0

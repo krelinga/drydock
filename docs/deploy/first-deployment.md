@@ -1489,8 +1489,8 @@ where it stands:
   list, named after the repository; the card has no link to it.
 - [ ] **View session** opens the conversation's terminal page, *Claude Code session*: prompts,
   and why a session stopped. Leaving the page leaves it running. From a laptop, the workspace's
-  page gives the command for a VS Code terminal attached to the container:
-  `tmux attach -t drydock`.
+  page gives the command for a VS Code terminal attached to the container: `drydock attach`
+  (below).
 - [ ] **Restart session** ends the session and starts it again, resuming the newest conversation
   in the workspace's folder. It is what puts a Claude Code update into effect, and a secret
   change: when a secret the session may use changed after it started, the card says *Restart to
@@ -1506,6 +1506,43 @@ where it stands:
   `Logged the workspace's Claude Code out of its account.` or why not (`… its login may still be
   listed at claude.ai; the delete goes on.`); it never stops the delete. Drydock never logs out
   the shared mode's volume.
+
+**VS Code first, without Drydock's page** (the design's decision 20). Every container in this
+mode has a `drydock` command, so a workspace can be signed in and its session joined from a
+terminal of the container alone:
+
+- [ ] In VS Code, with the Drydock extension signed in, run **Drydock: Clone Repository…** and
+  wait for the workspace to run, then **Drydock: Connect to Workspace…** (or **Open in VS Code**
+  on its card, [8.9](#89-optional-opening-a-workspace-in-vs-code)). The window opens the
+  repository inside the container.
+- [ ] Open a terminal there (**Terminal → New Terminal**). While the workspace is not signed in,
+  the terminal's first line says `Claude Code isn't signed in for this workspace. Run: drydock
+  signin`. It is printed only in an interactive terminal, never in a script or an agent's command,
+  and not at all if Drydock cannot be asked within half a second.
+- [ ] Run `drydock signin`. It is the card's **Sign in**: plain `claude` in the workspace's folder,
+  in the tmux session `signin`. Answer it as above: the text style, your **Claude account**, yes to
+  trusting the folder, then the sign-in link (open it in your laptop's browser) and the code. Then
+  type `/exit`. The terminal says `drydock: the sign-in ended. Drydock is checking it: if Claude
+  Code is signed in, the session starts by itself. drydock status shows it; drydock attach joins
+  it.`, and the session starts as after the card's **Sign in**, through the same checks. Drydock
+  checks; the container only asks it to look.
+- [ ] Detaching instead (**Ctrl-b** then **d**) leaves the sign-in running, and the terminal says
+  `drydock: the sign-in is still running, detached. Run drydock signin to return to it; Drydock
+  checks the sign-in once it ends.` Nothing is checked until it ends; the card's **Sign in** joins
+  the same sign-in too.
+- [ ] `drydock status` prints what Drydock last recorded, for example:
+  ```
+  Claude Code sign-in: signed in (checked 2026-12-17T09:30:00Z)
+  Session:             running. Join it: drydock attach
+  ```
+- [ ] `drydock attach` joins the session, saying first `drydock: detach with Ctrl-b then d; typing
+  /exit ends the session itself.` From a tmux of your own in the container it switches that
+  client rather than nesting one. With no session it says `drydock: no Claude Code session is
+  running in this workspace. Start one: drydock signin`; with a sign-in and no session, `drydock
+  signin` then `/exit` starts one.
+- [ ] Run `drydock signin` as the container's own user (VS Code's terminal is). As anyone else,
+  root included, it refuses: `drydock: sign in as the workspace's user, the owner of …`. If it says
+  `the workspace folder is not recorded`, **Stop** and **Start** the workspace in Drydock.
 
 **What the owner accepted in this mode** (the design's decisions 15–18):
 

@@ -99,7 +99,7 @@ test('a running session shows its presses and version, and a secret change marks
   await expect(s.getByRole('button', { name: 'Restart session' })).toBeVisible()
   await expect(s.getByRole('button', { name: 'End session' })).toBeVisible()
   await expect(s.locator('[data-test="claude-version"]')).toHaveText('Claude Code 2.1.400 (Claude Code) (the Feature’s fallback)')
-  await expect(s.locator('[data-test="claude-attach"]')).toContainText('tmux attach -t drydock')
+  await expect(s.locator('[data-test="claude-attach"]')).toContainText('drydock attach')
   await expect(s.locator('[data-test="claude-secrets"]')).toHaveCount(0)
 
   // A secret written now, after the session started: the stream alone marks it.

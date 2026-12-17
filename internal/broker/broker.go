@@ -36,6 +36,9 @@ type Broker struct {
 	// Secrets answers GET-SECRETS. Nil when no master key is configured,
 	// and then there are no secrets: every workspace gets count=0.
 	Secrets SecretSource
+	// Claude answers GET-CLAUDE and SIGNIN-ENDED: the per-workspace Claude
+	// mode's. Nil in the shared mode, where both are refused (shared_mode).
+	Claude ClaudeSource
 	// Logf, if set, is the journal: a grant or an access that could not be
 	// recorded is written there (never the token or a value), since the
 	// answer the client gets is only "unavailable".
@@ -334,7 +337,60 @@ func (b *Broker) handle(wsID string, conn net.Conn) {
 		conn.Write([]byte(b.token(ctx, wsID, req.Scope)))
 	case "GET-SECRETS":
 		conn.Write([]byte(b.secrets(ctx, wsID)))
+	case "GET-CLAUDE", "SIGNIN-ENDED":
+		conn.Write([]byte(b.claude(ctx, wsID, req.Verb)))
 	}
+}
+
+// ClaudeSource is what the per-workspace mode's two verbs need: both about
+// the socket's workspace, and that one alone (the socket is the identity).
+type ClaudeSource interface {
+	// ClaudeState is the workspace's recorded Claude state: what Drydock
+	// last recorded, never a new check.
+	ClaudeState(ctx context.Context, workspaceID string) (ClaudeState, error)
+	// SignInEnded asks for the check after a sign-in of the workspace — the
+	// one whose signed_in verdict starts its session — and returns once
+	// asked: the check runs on its own worker, bounded and coalesced, never
+	// under the request.
+	SignInEnded(ctx context.Context, workspaceID string) error
+}
+
+// ClaudeState is a GET-CLAUDE answer: a workspace's recorded sign-in (its
+// last check's verdict, none when never checked) and when it was checked, and
+// its session's state (none, or starting while Drydock starts it after a
+// sign-in).
+type ClaudeState struct {
+	SignIn, Session string
+	CheckedAt       time.Time
+}
+
+// claude answers GET-CLAUDE or SIGNIN-ENDED: refused in the shared mode, and
+// for a workspace being deleted or gone, as GET-SECRETS is.
+func (b *Broker) claude(ctx context.Context, wsID, verb string) string {
+	if b.Claude == nil {
+		return errLine(ReasonSharedMode)
+	}
+	bd, err := b.binding(ctx, wsID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return errLine(ReasonRevoked)
+	case err != nil:
+		return errLine(ReasonUnavailable)
+	case bd.state == string(workspace.Deleting):
+		return errLine(ReasonRevoked)
+	}
+	if verb == "SIGNIN-ENDED" {
+		if err := b.Claude.SignInEnded(ctx, wsID); err != nil {
+			b.logf("drydock: broker: workspace %s: asking for the check after its sign-in: %v", wsID, err)
+			return errLine(ReasonUnavailable)
+		}
+		return "OK\n"
+	}
+	c, err := b.Claude.ClaudeState(ctx, wsID)
+	if err != nil {
+		return errLine(ReasonUnavailable)
+	}
+	return claudeAnswer(c)
 }
 
 // SecretSource is what GET-SECRETS needs from internal/secrets.
