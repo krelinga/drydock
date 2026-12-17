@@ -1,5 +1,9 @@
 # Spike 01 — The scripted login handshake against a PTY
 
+> **Retired mode.** Drydock retired the shared Claude Code mode after v0.26.1 (per-workspace-claude
+> design, stage 3; v0.27.0), and with it the code-paste login handshake it measured (replaced by *Sign in*'s web terminal). The measurements below are kept as
+> they were, as the record of why; they are not re-run on a Claude Code bump (testing §11.1).
+
 **Question** (design doc §14 Phase 0, and §7.2): *can the two-way login handshake be driven by a
 program that owns the PTY — and is there a regex that reliably catches the login URL and the success
 marker?*

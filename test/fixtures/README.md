@@ -40,8 +40,9 @@ repos/                          the five fixture repos (testing §6.5)
 ## Recording it
 
 `./record.sh [devcontainer|readconfig|dockerargv|lockfile|identity|all]` regenerates
-everything but the frozen transcripts from the real binaries. That script *is* testing-plan §11.1 step 3, and
-the ritual order matters: **re-run the spike harnesses first.** They drive
+everything but the frozen transcripts from the real binaries. Its `identity` mode *is* testing-plan
+§11.1 step 3, and the ritual order matters: **re-run the per-workspace harnesses' installer rows
+first** (step 2). They drive
 the binary and fail loudly on a behavioural change; the recorder only records
 whatever comes out, so re-recording first would bake a regression into the
 fixtures and leave the parser tests green.

@@ -16,9 +16,9 @@
 # recording raw bytes is that a Claude Code bump can be checked by re-recording
 # and diffing, and that is only cheap if the recording is one command.
 #
-# Order matters and the ritual says so: **re-run the four spike harnesses
-# first.** They drive the real binary and fail loudly on a behavioural change;
-# this script only records whatever comes out. Re-recording first would quietly
+# Order matters and the ritual says so: **re-run the per-workspace harnesses'
+# installer rows first.** They drive the real binary and fail loudly on a
+# behavioural change; this script only records whatever comes out. Re-recording first would quietly
 # bake a regression into the fixtures and leave the parser tests green.
 #
 # Every fixture gets a sidecar `.meta` file rather than an inline header. The

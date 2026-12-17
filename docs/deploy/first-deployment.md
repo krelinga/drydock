@@ -1111,70 +1111,11 @@ root or Docker's data lives on a network mount, order both services after it.
 
 ### 8.6 A Claude session (Phase 5)
 
-This was the shared mode, which v0.27.0 no longer runs: skip to
-[8.10](#810-claude-code-per-workspace).
-
-Sign in once, from Settings. Every workspace shares the login, because every container mounts the
-same `drydock-claude-config` volume at its `CLAUDE_CONFIG_DIR`
-([§7.1](../design/overall/drydock-design.md#71--one-shared-credential-volume)). The sign-in is also
-the one check no test can make: the real `Login successful` needs you in a browser with a real
-account.
-
-- [ ] **Settings → Claude.** Before anyone signs in it says *No one has signed in yet.*, and so
-  does the banner on every page. A running card says *Waiting on Claude sign-in.*, with no button.
-- [ ] **Sign in to Claude.** It opens a terminal page running Claude Code in a short-lived login
-  container. Until the screen appears it says *Starting Claude Code…* The first time, Drydock builds
-  the image Claude Code runs in (`drydock-claude:<version>-<hash>`) with npm, which needs the
-  network and can take a few minutes. Hold the phone upright: in landscape the keyboard covers the
-  screen.
-- [ ] Answer Claude Code's first-run screens as a terminal would: the text style (the key row's
-  arrows and **⏎**), then the login method. Choose your **Claude account** (the subscription), not
-  an Anthropic Console API key: Remote Control cannot use a key. If it asks anything else, such as
-  whether to trust its folder, answer yes. Tap the sign-in link the screen shows,
-  sign in, and paste the code Claude shows into the line box, then **Send ⏎**. You can leave the page
-  meanwhile: Settings offers **View** to come back to the same terminal, and another device sees
-  only **End**.
-- [ ] When Claude Code is at its prompt, type `/exit` and **Send ⏎**, or press the **/exit** button. The page says *Checking the
-  sign-in…*, then *Signed in. Every workspace uses this login.*, and Settings names the account. If
-  it says *The sign-in ended without a Claude account login…*, the sign-in chose something
-  Remote Control cannot use: **Back to Settings**, then **Sign in to Claude** again. A terminal left with nothing typed for 15 minutes
-  closes by itself.
-- [ ] **Nothing warns about the login.** No banner, no dot on any card, and Settings says
-  *Signed in as …* with **Login expires** about a month out — the login's own end, as Claude Code
-  records it. The access token behind it lives about eight hours and renews by itself, so it is
-  not shown as an expiry at all (until v0.4.5 it was, and every sign-in was greeted with *The Claude
-  login expires in 8 hours*).
-- [ ] On the server, the volume is Drydock's and the login container is gone:
-  ```sh
-  sudo docker volume inspect -f '{{json .Labels}}' drydock-claude-config   # {"drydock.claude-config":"true"}
-  sudo docker ps -a --filter label=drydock.login                           # empty
-  ```
-  The login runs as the `drydock` user, which is the user every workspace container runs as, so the
-  credential it writes is theirs to read. Drydock gives the volume to that user when it first makes
-  it, and leaves a `.drydock-volume` directory in it so no image can change that later. If the
-  volume holds files that belong to another user, the sign-in stops before anything is written and
-  says which two users (see [11](#11-troubleshooting)).
-- [ ] **If Claude Code said it signed in and the page does not say *Signed in.*:** Drydock reads
-  the result from the volume, not the screen. Press **Check now**, then run
-  `journalctl -u drydock -b -o cat | grep -e terminal -e identity` and report what it says. The
-  journal never holds anything typed.
-- [ ] Each workspace that was waiting on the login starts its session server by itself: a
-  successful sign-in triggers the login check at once, and the supervisors resume on its result.
-  The card goes *Starting session…* → **Capacity 1 / 4**, with **Open in Claude**. The link is
-  `https://claude.ai/code?environment=env_…`; the session also appears in the Claude app on your
-  phone, named after the repository. *Why 1 / 4:* the server pre-creates one session in the clone,
-  and it counts ([§8](../design/overall/drydock-design.md#8-session-supervision)).
-- [ ] **Open the log** on the detail page: the server's own lines, redacted, held in Drydock's memory
-  only. The journal stays quiet.
-- [ ] **Stop** (detail page → *Actions*) now asks first, because a session is live. Stop it, then
-  **Start**: the workspace comes back, and its card returns to *Capacity 1 / 4* on the **same**
-  environment link. *Why:* a stop is `SIGTERM`, which keeps the environment for the next start
-  ([Spike 02](../design/spikes/02-rc-restart.md)).
-- [ ] Restart Drydock itself: `sudo systemctl restart drydock`. Sessions keep running while it is
-  down; after it is back the card reads *Capacity 1 / 4* again, on the same link.
-
-If a card says *Waiting for the previous session server to release the folder*, leave it: that is a
-wait of one to three minutes, not a failure, and it clears on its own.
+This section walked through the shared mode: one sign-in, from Settings, on one
+`drydock-claude-config` volume every workspace mounted. v0.27.0 runs only the per-workspace mode,
+so there is nothing here to check: each workspace signs in, and starts its session, from its own
+card ([8.10](#810-claude-code-per-workspace)). If v0.26.1 left a `drydock-claude-config`
+volume, remove it in step 6 of [Upgrading to v0.27.0](#upgrading-to-v0270).
 
 ### 8.7 Optional: enable previews
 
@@ -1684,7 +1625,10 @@ nothing when it does. Do these in order, on the server:
   sudo -v
   curl -fsSL https://github.com/krelinga/drydock/releases/latest/download/install.sh | sudo bash
   ```
-  It ends with `==> upgraded Drydock v0.26.1 -> v0.27.0`. Over a database that still records
+  It ends with `==> upgraded Drydock v0.26.1 -> v0.27.0`. It rewrites `/etc/drydock/drydock.env`
+  without `DRYDOCK_CLAUDE_MODE`, and v0.27.0's first start drops the shared mode's three tables
+  and leaves `per-workspace` the only mode the database can record: that is why there is no
+  rollback. Over a database that still records
   `shared`, it refuses and changes nothing:
   `error: This database records the shared Claude Code mode, which this Drydock no longer runs. … Nothing was changed.`
   (go back to step 1). Given `--claude-mode`, it refuses with
@@ -1777,9 +1721,11 @@ There is no uninstall command. This list is derived from what the installer crea
 ([step 5](#5-install)).
 
 > [!WARNING]
-> **The `drydock-claude-config` Docker volume holds a live Claude login**: `.credentials.json`,
-> with a refresh token, and `.claude.json`, for the account that signed in at
-> [§8.6](#86-a-claude-session-phase-5). Removing Drydock does not remove it; step 2 below does.
+> **Each workspace's `drydock-claude-<id>` Docker volume holds a live Claude login**:
+> `.credentials.json`, with a refresh token, and `.claude.json`, for the account that signed in
+> there ([8.10](#810-claude-code-per-workspace)). A workspace's delete logs it out and removes its
+> volume; removing Drydock does not, so step 2 below removes any a delete left, and v0.26.1's
+> `drydock-claude-config` too if [Upgrading to v0.27.0](#upgrading-to-v0270) step 6 was skipped.
 > Sign that account out of its other sessions at claude.ai as well if the host is going to
 > someone else.
 
@@ -1791,8 +1737,9 @@ sudo systemctl disable --now drydock
 for l in drydock.workspace drydock.cleanup drydock.login drydock.log-probe drydock.logout; do
   sudo docker ps -aq --filter "label=$l" | xargs -r sudo docker rm -f
 done
-# 2. The Claude logins (see the warning above): the shared volume and any per-workspace one a delete
-#    did not remove, all labelled drydock.claude-config; and the images Drydock built to read them.
+# 2. The Claude logins (see the warning above): any workspace's volume a delete did not remove, and
+#    v0.26.1's drydock-claude-config if it is still there, all labelled drydock.claude-config; and
+#    the images Drydock built to run Claude Code in.
 sudo docker volume ls -q --filter label=drydock.claude-config | xargs -r sudo docker volume rm
 sudo docker image ls --format '{{.Repository}}:{{.Tag}}' drydock-claude | xargs -r sudo docker image rm
 # 3. Drydock itself

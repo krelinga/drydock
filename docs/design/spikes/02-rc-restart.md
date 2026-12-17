@@ -1,5 +1,9 @@
 # Spike 02 — Does a `remote-control` server survive a supervisor restart?
 
+> **Retired mode.** Drydock retired the shared Claude Code mode after v0.26.1 (per-workspace-claude
+> design, stage 3; v0.27.0), and with it the supervised `claude remote-control` server it measured (now `claude --remote-control` under `drydock-session`). The measurements below are kept as
+> they were, as the record of why; they are not re-run on a Claude Code bump (testing §11.1).
+
 **Question** (design doc §14 Phase 0, and the *Resume after a Drydock restart* row of §8): *if Drydock
 restarts or crashes, does re-running `claude remote-control` in the same directory bring back the
 sessions the previous server was serving — and what identity do they come back with?*

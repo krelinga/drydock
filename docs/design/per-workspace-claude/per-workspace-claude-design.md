@@ -1,9 +1,10 @@
 # One Claude Code per workspace
 
-**Status: a design for the owner, with the owner's decisions recorded, stage 2's included. Stages 1
-and 2 are built — stage 2 as `drydock serve --claude-mode per-workspace`, switched to by `drydock
-claude-mode`. The owner has switched and decided to retire the shared mode: stage 3 is planned,
-with the owner's decisions, and not built, in [*Stage 3, as planned*](#stage-3-as-planned). [*Stage 1, as decided*](#stage-1-as-decided)
+**Status: built. The owner's decisions are recorded, stage 2's and stage 3's included. Stages 1
+and 2 were built first, stage 2 as `drydock serve --claude-mode per-workspace`; stage 3 retired the
+shared mode, and since v0.27.0 this is the only mode Drydock runs (no `--claude-mode`; a database
+that recorded `shared` is refused). [*Stage 3, as planned*](#stage-3-as-planned) is the plan it
+was built to, kept as the record. [*Stage 1, as decided*](#stage-1-as-decided)
 records the choices this design left open.** It replaces the plan in [#217](https://github.com/krelinga/drydock/pull/217)'s
 `auto-update-design.md`, which will be closed unmerged, and builds on
 [#209](../claude-updates/claude-updates-design.md). It closes with what
@@ -929,9 +930,9 @@ Stage 1's two points were owner checks, recorded in the
    `internal/login`, the classifiers but `auth status`, the corpus, the identity watch's helpers and
    the bump ritual as it stands, and rewrites §7–§8, §10.3, §11, §13 and CLAUDE.md's invariants.
    `claudeimage` stays for the `logout` helper, and the ritual shrinks to a bump of the Feature's
-   fallback version, which re-runs harness 7.x on the installer's paths (*The updater*). The owner
-   has switched and decided to retire it. [*Stage 3, as planned*](#stage-3-as-planned) holds the
-   inventory, the upgrade rule and the PR sequence.
+   fallback version, which re-runs harness 7.x on the installer's paths (*The updater*). **Built**,
+   released as v0.27.0. [*Stage 3, as planned*](#stage-3-as-planned) holds the inventory, the
+   upgrade rule and the PR sequence it followed.
 
 Spike 11's items 2–8 come before stage 2 ships, and **every scripted row of them is measured**
 (2026-12-15). Item 4's S1 and S6, stage 1's points, were the [owner's
@@ -1459,6 +1460,10 @@ PR 1 is in, then writes PR 4 beside PR 3 and merges it once PR 3 is in. B's PR 2
 A's PR 3 on B's PR 2, and B's PR 4 on A's PR 3.
 
 ### The ritual after stage 3
+
+*Built: this is now [testing §11.1](../testing/testing-design.md#111--claude-code-version-bump),
+where the bump's steps are kept; record.sh's mode for step 3 is `identity`, which writes
+`authstatus/`.*
 
 Today's §11.1 re-runs spike harnesses `00`–`03`, re-records and diffs the corpus, runs the scrape
 tests on both corpora and the container tier, and moves the version in five places. All of that

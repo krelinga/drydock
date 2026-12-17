@@ -151,7 +151,7 @@ Every component test runs with its entire mutable state inside one temp root: th
 
 *As built, for stderr:* the component tests run the server in-process, so the secrets and token sweeps point the test process's fd 2 at a file in the root for the test's length (`captureStderr`, `internal/server`), and the token sweep's control is a canary written there and found by the same walk. The browser tier sweeps `drydock.log` (Drydock's stdout and stderr — the journal, in production) and Caddy's log the same way, for the login code (`login.spec.ts`) and a minted API token (`tokens.spec.ts`, with a canary planted in each log as its control).
 
-Two sinks are not files in that tree and have to be swept explicitly. **`argv` is one**: Spike 03 established that the whole `CLAUDE_ENV_FILE` script text is passed to every command shell as `argv`, so the sweep reads `/proc/<pid>/cmdline` for the session process and its children. **The login code is the other**: it is no longer in the PTY buffer — the prompt does not echo on `2.1.246` — but Drydock receives it over HTTP, so the sweep has to cover the request log, error strings, event rows, and a deliberately triggered panic's output. A sink that is not a file is exactly the sink a tree-walking sweep misses, which is why both are named rather than assumed.
+Two sinks are not files in that tree and have to be swept explicitly. **`argv` is one**: the session wrapper and tmux run with their arguments in `argv` (and, until v0.26.1, Spike 03's `CLAUDE_ENV_FILE` text was passed to every command shell as `argv`), so the sweep reads `/proc/<pid>/cmdline` for the session process and its children. **The login code is the other**: it is no longer in the PTY buffer — the prompt does not echo on `2.1.246` — but Drydock receives it over HTTP, so the sweep has to cover the request log, error strings, event rows, and a deliberately triggered panic's output. A sink that is not a file is exactly the sink a tree-walking sweep misses, which is why both are named rather than assumed.
 
 New sinks are covered automatically because they are files in the tree. That property is the point, and it is why the sweep is worth more than a per-sink assertion list that someone has to remember to extend.
 
@@ -441,26 +441,26 @@ The table CLAUDE.md's invariant list and §13.5 / PF §10.7 imply. Columns: the 
 | Invariant | Tier | Test | Control |
 |---|---|---|---|
 | The five variables stay unset | container (Feature scenarios) | one scenario per variable: build fails naming it | the clean scenario passes `postCreate` |
-| Version is pinned, autoupdater off | container + unit | `claude --version` equals the pin; `DISABLE_AUTOUPDATER=1` present; the version string in CLAUDE.md, the Feature, and Spike 00 all agree | the pinned binary runs |
-| A blanked credential is not an expired one | unit | the credential fixtures classify distinctly | *expiring* still produces a countdown |
-| An eight-hour access token is not the login expiring | unit, component, Vitest | `fresh-login` is `ok` in the classifier and the watch, and no banner, dot or warning sentence appears for it; a blanked file on the same fleet still takes over | the same access token beside a login two days out is `expiring`; mutation: the old `expiresAt`-within-three-days rule fails it |
+| The fallback is pinned; the updater is on | container + unit | the Feature's pinned build reports the pin and is out of `PATH`; the shim and the wrapper run with `DISABLE_AUTOUPDATER` and `CLAUDE_ENV_FILE` unset (read from `/proc/<pid>/environ`) | a fresh volume runs the fallback; a volume with an install runs that |
+| A blanked credential is not an expired one | — | *Retired with the shared mode (v0.27.0).* The expiry watch and its credential fixtures are gone; the sign-in gate reads `auth status --json` only (`ClassifySignIn`) | — |
+| An eight-hour access token is not the login expiring | — | *Retired with the shared mode (v0.27.0).* Nothing counts down to a login's expiry now | — |
 | `.oauth_refresh.lock` is never reaped | container | plant the lock dir, run a full lifecycle, assert inode and mtime unchanged | the lifecycle completed |
-| The credential volume is a local driver | component | startup refuses a non-`local` driver | accepts `local` |
-| Fast exit on ineligibility is not a crash | component | the ineligible transcript → `awaiting_login`, zero retries | an ordinary crash transcript → backoff, capped at 6 in 10 min |
-| Sessions are observed continuously | component | a URL emitted minutes in still upserts; a model-printed URL does not | a server-announced URL does |
-| The PTY buffer is never persisted verbatim | component | *sweep* for the login-code canary after a scripted handshake | `fakeclaude` confirms the code arrived on stdin |
-| Login has a deadline and a cancel | component | injected clock past 5 min → handshake killed, Drydock still serving | a cancel mid-handshake frees the PTY and a new login starts |
-| A wrong code does not need a teardown | component | submit `Invalid code`, then a second code on the same PTY | the second submission reaches the prompt and the original URL is still valid |
-| The feature writes all three `.claude.json` keys | container (Feature scenarios) | one scenario per missing key: absent trust → `Workspace not trusted`; absent `oauthAccount` → the organization error; absent `remoteDialogSeen` → **a hang, asserted as a timeout** | with all three present, a headless start reaches `serving` |
-| A copied credential is not enough | container | a container holding only `.credentials.json` makes a model request fine and **refuses** Remote Control | the same container on the shared volume starts |
-| One `/workspace` trust record serves every container | container | a second workspace on the shared volume needs no new trust write | the first container's write is what satisfies it |
-| `SIGTERM` first, `SIGKILL` only on timeout | container | a clean stop prints `Environment preserved` and the next start is accepted immediately | a `SIGKILL` of a session-less server is what produces the `409` below |
-| A `409` is a wait, not a crash | component | it gets its own state, is retried on a flat interval, and **does not spend the restart budget**; the UI says *waiting* | a genuine crash does consume the budget and parks in `degraded` |
-| Nothing is coded against the 409 duration | component | the fake refuses for a caller-chosen span; no constant appears in the assertion | the supervisor starts as soon as the fake stops refusing |
-| The environment id survives a restart | container | after `SIGTERM` and after `SIGKILL`, the id and the card link are unchanged | sessions reconnect and capacity is preserved |
-| Capacity counts the pre-created session | component | `--capacity 4` yields three on-demand sessions | the fourth is refused, and the count shown matches `Capacity: N/4` |
-| Exit status is never the discriminator | unit | four refusal fixtures, all exit `1`, four distinct verdicts | each verdict drives the right action |
-| Version pin agrees across the repo | unit | the version string in CLAUDE.md, the Feature, and **all four** spike reports match | the pinned binary in the container reports it too |
+| Each config volume is a local driver | component | step 4 refuses a non-`local` driver or driver options for `<prefix>-claude-<id>` | accepts `local` |
+| Fast exit on ineligibility is not a crash | — | *Retired with the shared mode (v0.27.0).* The supervisor, the code-paste handshake and the scrapes it named are gone (the web terminal's own rows are in `internal/terminal` and `test/container/signin_test.go`) | — |
+| Sessions are observed continuously | — | *Retired with the shared mode (v0.27.0).* The supervisor, the code-paste handshake and the scrapes it named are gone (the web terminal's own rows are in `internal/terminal` and `test/container/signin_test.go`) | — |
+| The PTY buffer is never persisted verbatim | — | *Retired with the shared mode (v0.27.0).* The supervisor, the code-paste handshake and the scrapes it named are gone (the web terminal's own rows are in `internal/terminal` and `test/container/signin_test.go`) | — |
+| Login has a deadline and a cancel | — | *Retired with the shared mode (v0.27.0).* The supervisor, the code-paste handshake and the scrapes it named are gone (the web terminal's own rows are in `internal/terminal` and `test/container/signin_test.go`) | — |
+| A wrong code does not need a teardown | — | *Retired with the shared mode (v0.27.0).* The supervisor, the code-paste handshake and the scrapes it named are gone (the web terminal's own rows are in `internal/terminal` and `test/container/signin_test.go`) | — |
+| The Feature writes no `.claude.json` key | container (Feature scenarios) | every scenario finds no `.claude.json` written by the Feature (decision 8: no seeding) | the wrapper's start reaches `claude` once *Sign in* has run |
+| A copied credential is not enough | — | *Measured by Spike 02 and still true, but nothing copies a credential now; retired as a test with the shared mode (v0.27.0).* | — |
+| One `/workspace` trust record serves every container | — | *Retired with the shared mode (v0.27.0).* Each workspace answers its own trust prompt in *Sign in* | — |
+| End sends `SIGTERM` | component + Feature (`go test ./feature`) | End signals the wrapper, which forwards `SIGTERM` to `claude` and records `ended`; the tmux session is then killed | a parked or backing-off wrapper ends on the same signal |
+| A `409` is a wait, not a crash | — | *Retired with the shared mode (v0.27.0).* The supervisor, the code-paste handshake and the scrapes it named are gone (the web terminal's own rows are in `internal/terminal` and `test/container/signin_test.go`) | — |
+| Nothing is coded against the 409 duration | — | *Retired with the shared mode (v0.27.0).* The supervisor, the code-paste handshake and the scrapes it named are gone (the web terminal's own rows are in `internal/terminal` and `test/container/signin_test.go`) | — |
+| The environment id survives a restart | — | *Retired with the shared mode (v0.27.0).* The supervisor, the code-paste handshake and the scrapes it named are gone (the web terminal's own rows are in `internal/terminal` and `test/container/signin_test.go`) | — |
+| Capacity counts the pre-created session | — | *Retired with the shared mode (v0.27.0).* The supervisor, the code-paste handshake and the scrapes it named are gone (the web terminal's own rows are in `internal/terminal` and `test/container/signin_test.go`) | — |
+| Exit status is never the discriminator | — | *Retired with the shared mode (v0.27.0).* The supervisor, the code-paste handshake and the scrapes it named are gone (the web terminal's own rows are in `internal/terminal` and `test/container/signin_test.go`) | — |
+| Version pin agrees across the repo | unit | `claudeimage.ClaudeCodeVersion`, the Feature's default, `install.sh`'s `CLAUDE_PIN` (with a checksum per platform) and CLAUDE.md's version line agree (`internal/classify`'s version test) | the fallback in the container reports it too |
 | `fakeclaude` is the corpus | unit (`internal/claudetest`) | every mode on a real PTY is byte-identical to its recording; every replayed file matches its pinned SHA-256; a corpus directory newer than the fake's version, or a fake version other than `classify.ClaudeCodeVersion`, fails | an unchanged copy of the corpus replays, and the classifiers reach their own tests' verdicts on the fake's output — four refusals with one exit code give four verdicts, both gates give a timeout and no verdict, the model-printed id is not a session |
 
 *As built (`fakeclaude`):* the fake half of every component row above that names it exists — the code arriving once with CR framing, a refusal persisting for a caller-chosen span, the crash loop, the delayed and model-printed ids, both hangs. The other half of those rows is the login handshake's and the supervisor's, and lands with them.
@@ -531,7 +531,7 @@ Stated rather than quietly dropped. Each is a review gate, a ritual, or an upstr
 | Nothing stops a workspace automatically | the absence of code; a grep for timers is theatre | review gate on any PR touching lifecycle |
 | No re-auth prompt on destructive routes | absence again | review gate |
 | Remote Control genuinely needs a full login, not a setup token | an upstream fact about Anthropic's service | §2.1 is documentation; the reserved-name test covers our half |
-| Any Phase 0 behaviour stays true on a future Claude Code version | undocumented internals of `2.1.246` | re-run all four harnesses (§11.1) |
+| Any measured installer behaviour stays true on a future Claude Code version | undocumented internals of one version | re-run the per-workspace harnesses' installer rows (§11.1); the shared mode's Phase 0 behaviours retired with it (v0.27.0) |
 | `reach` is filled in honestly | a human judgement about prose | the required field is the control; nothing more is available |
 | The operator does not type the password into a preview | human behaviour | PF §10.5's UX measures; the browser tier proves the origin is visibly different |
 | A granted secret stays inside the container | §10.4 says plainly there is no technical control | nothing. This is the design's stated residual risk, not a test gap |
@@ -680,24 +680,31 @@ Triggered by an event, never by a commit. Each is a file in `test/rituals/` with
 
 ### 11.1  Claude Code version bump
 
-The heaviest one, and heavier than draft v1 assumed: the pin now guards four measured behaviours, not two. Everything the Phase 0 spikes established — the refresh lock, the authorize-URL shape and `auth status --json` schema, the reconnect behaviour with its four refusals and three config gates, and the per-command prelude — is undocumented internals of one version.
+Smaller since v0.27.0. The pin used to guard four measured behaviours of the one version every
+workspace ran — the refresh lock, the login handshake's scrape, the reconnect refusals and config
+gates, and the per-command prelude — so a bump re-ran harnesses `00`–`03`, re-recorded the PTY
+corpus at two widths, diffed it, ran the scrapes on both corpora and moved the version in seven
+places. Stage 3 (per-workspace-claude design) retired the shared mode those rows guarded: a session
+now runs whatever Claude Code's updater installed on the workspace's own volume, and the pin is only
+the first boot's fallback, the version step 7 asks of a fresh container, and the `logout` helper's
+image. A bump of `claudeimage.ClaudeCodeVersion` is:
 
-1. Bump the pin in the Feature. Build the test base image.
-2. **Re-run all four harnesses** — named in the table below — and update each spike's "verified against" line and verdict.
-3. **Re-record the transcript corpus** (§7) at both PTY widths into `claude-<newversion>/`, and re-capture the four `auth status --json` shapes.
-4. `diff` old against new. A change in the URL pattern, a prompt string, a refusal signature, the OSC 8 wrapping, or the `auth status` schema is a **parser change**, not a fixture update — make the parser handle both and keep both corpora.
-5. Run the unit scrape tests against **both** corpora. The old one stays until a version is no longer deployable.
-6. Run the container tier.
-7. Update the version in CLAUDE.md, the Feature, and **all four** spike reports *in the same commit*; the consistency test in §8.4 enforces that they agree.
+1. Move the constant, and the Feature's `claudeCodeVersion` default and `install.sh`'s
+   `CLAUDE_PIN` and SHA-256s (a patch release of Feature `2`). `internal/classify`'s version test
+   holds them equal.
+2. **Re-run the installer rows**: `harness-11-per-workspace`'s 7.x rows and
+   `harness-11b-stage2-checks`'s C1 rows, the updater's undocumented paths on the new version
+   (per-workspace-claude design, *The updater*).
+3. **Re-record `authstatus/`** (`test/fixtures/record.sh identity`) and run `internal/classify`.
+   `auth status --json` is the one output Drydock still parses; a changed schema is a **parser
+   change**, not a fixture update.
+4. Run the container tier: the `logout` helper, and a start from the fallback.
 
-| Harness | Re-measures |
-|---|---|
-| `docs/design/spikes/harness/` | 00 — the refresh lock, write atomicity, the stale-lock window |
-| `docs/design/spikes/harness-01-login/` | 01 — the authorize URL and its wrapping, the code shape, the `auth status --json` schema |
-| `docs/design/spikes/harness-02-restart/` | 02 — reconnection, the `409` window, the three config gates, OSC 8 wrapping |
-| `docs/design/spikes/harness-03-env-file/` | 03 — the per-command prelude, `argv` composition, `exit` semantics |
-
-Step 2 before step 3 is deliberate. The harnesses exercise the real binary and will fail loudly on a behavioural change; the corpus only records whatever came out. Re-recording first would quietly bake a regression into the fixtures and leave the parser tests green.
+The PTY transcripts are frozen rendering fixtures (§7) and are not re-recorded; nor are spikes
+`00`–`03`, `08` or `09`, which measured the retired mode. Step 2 before step 3 is deliberate: the
+harnesses exercise the real binary and fail loudly on a behavioural change, while the recorder only
+records whatever came out. Issue #137 (automate the bump) is smaller for it: steps 1, 3 and 4 can be
+scripted, and step 2 needs real containers but no human.
 
 ### 11.2  `devcontainer` CLI or Docker bump
 
