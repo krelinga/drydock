@@ -405,9 +405,12 @@ func TestDrydockAttach(t *testing.T) {
 	}
 	p := e.onPTY(e.env, "drydock", "attach")
 	until(t, "attached", func() bool { return slices.Equal(e.clients(), []string{"drydock"}) }, p.output)
-	if o := p.output(); !strings.Contains(o, "Ctrl-b then d") || !strings.Contains(o, "/exit ends the session itself") {
-		t.Errorf("the hint before attaching:\n%s", o)
-	}
+	// The hint is printed before the client attaches, but the reader may not
+	// have taken it off the terminal yet when tmux lists the client.
+	until(t, "the hint before attaching", func() bool {
+		o := p.output()
+		return strings.Contains(o, "Ctrl-b then d") && strings.Contains(o, "/exit ends the session itself")
+	}, p.output)
 	if out, _ := e.tm("show-options", "-t", "=drydock:", "status"); strings.TrimSpace(out) != "status off" {
 		t.Errorf("the session's status line: %q", out)
 	}
@@ -604,7 +607,6 @@ func TestReminderOnlyInAnInteractiveTerminalShell(t *testing.T) {
 		if err := p.wait(t); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		time.Sleep(100 * time.Millisecond) // the last of the terminal's output
 		if out := strings.ReplaceAll(p.output(), "\r\n", "\n"); out != "after\n" {
 			t.Errorf("%s: output %q; want the command alone", name, out)
 		}
