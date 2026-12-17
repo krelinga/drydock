@@ -302,7 +302,9 @@ func TestAStopOrDeleteBesideTheStartAfterSignInWinsCleanly(t *testing.T) {
 		e := lifecycleEnv(t)
 		for i := 0; i < 8; i++ {
 			v := e.running(t, alpha)
-			s := &startSeam{p: e.p}
+			// The start, if admitted, holds the workspace until both asks
+			// have answered: "both admitted" can then only mean beside.
+			s := &startSeam{p: e.p, release: make(chan struct{})}
 			mark := e.latest(t)
 			var wg sync.WaitGroup
 			var startErr, stopErr error
@@ -320,6 +322,7 @@ func TestAStopOrDeleteBesideTheStartAfterSignInWinsCleanly(t *testing.T) {
 			}()
 			close(gate)
 			wg.Wait()
+			close(s.release)
 			e.p.idle()
 			ends := e.jobEnds(t, v.ID, mark)
 			switch {
