@@ -33,7 +33,9 @@
 # Exit statuses: 0 done; 1 a refusal, a sign-in held (--probe), or another
 # sign-in started or is taking over; 64 usage; 69 Drydock was not asked to
 # check; 73 declined, or a sign-in is starting; 75 this sign-in was taken
-# over; otherwise claude's own (128 + n for a signal).
+# over; otherwise claude's own (128 + n for a signal), except that a claude
+# status this list gives a meaning (64, 69, 73, 75) or the shell's 126 or 127
+# becomes 1, so no exit of claude's reads as one of the wrapper's.
 set -u
 
 prog=drydock
@@ -110,6 +112,23 @@ open_lock() {
 # still held after the retry is a sign-in running.
 take() {
 	flock -n 9 2>/dev/null || flock -w 1 9 2>/dev/null
+}
+
+# need_flock refuses a flock(1) without -w, as busybox's (Alpine's default)
+# is: take and a takeover would wait for nothing. The Feature's install.sh
+# installs util-linux's; an image built before it did needs a rebuild.
+need_flock() {
+	flock -s -w 0 /dev/null true >/dev/null 2>&1 ||
+		die "this container's flock is missing or has no -w (busybox's): rebuild the workspace to update its Drydock Feature."
+}
+
+# claude_status maps a claude exit status the wrapper's own list gives a
+# meaning (64, 69, 73, 75), or the shell's 126 and 127, to 1.
+claude_status() {
+	case $1 in
+	64 | 69 | 73 | 75 | 126 | 127) echo 1 ;;
+	*) echo "$1" ;;
+	esac
 }
 
 # started sets REPLY to a live process's start time (/proc/<pid>/stat field
@@ -222,6 +241,7 @@ end_holder() {
 
 probe() {
 	own_cfg
+	need_flock
 	open_lock
 	take || exit 1
 	exit 0
@@ -237,7 +257,7 @@ signin() {
 	*) die "the workspace folder is not recorded ($folder_file). Restart the workspace from Drydock." ;;
 	esac
 	[ -d "$folder" ] || die "the recorded workspace folder $folder is not a directory. Restart the workspace from Drydock."
-	command -v flock >/dev/null 2>&1 || die "flock is not installed: rebuild the workspace to update its Drydock Feature."
+	need_flock
 
 	if [ "$mode" = web ]; then
 		origin=web id=web-$id
@@ -351,10 +371,18 @@ run() {
 	cd "$folder" || die "could not enter $folder."
 	claude 9>&- 0<&0 &
 	pid=$!
+	# started fails only for a claude already gone (or a zombie): it ends at
+	# once, and the holder needs no cpid. A claude the holder cannot name
+	# could never be taken over, so it is ended and the sign-in refused.
 	if started "$pid"; then
 		cstart=$REPLY
-		printf 'id=%s\norigin=%s\nsince=%s\nwpid=%s\nwstart=%s\ncpid=%s\ncstart=%s\n' \
-			"$id" "$origin" "$since" "$wpid" "$wstart" "$pid" "$cstart" | write_atomic "$holder"
+		if ! printf 'id=%s\norigin=%s\nsince=%s\nwpid=%s\nwstart=%s\ncpid=%s\ncstart=%s\n' \
+			"$id" "$origin" "$since" "$wpid" "$wstart" "$pid" "$cstart" | write_atomic "$holder"; then
+			end_pid "$pid" "$cstart"
+			while :; do sig=; wait "$pid"; [ -n "$sig" ] || break; done
+			rm -f "$holder"
+			die "could not write $holder; the sign-in was ended."
+		fi
 	fi
 	while :; do sig=; wait "$pid"; st=$?; [ -n "$sig" ] || break; done
 
@@ -378,6 +406,7 @@ run() {
 		exit 75
 	fi
 	# Drydock's page asks for the check itself, when its relay ends.
+	st=$(claude_status "$st")
 	[ "$origin" = web ] && exit "$st"
 	if DRYDOCK_BROKER_FOR="Drydock's sign-in check" drydock-broker SIGNIN-ENDED >/dev/null 2>&1 </dev/null; then
 		say "the sign-in ended. Drydock is checking it: if Claude Code is signed in, the session starts by itself. drydock status shows it; drydock attach joins it."

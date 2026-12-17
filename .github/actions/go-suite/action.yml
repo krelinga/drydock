@@ -76,7 +76,9 @@ runs:
     # socat and nc, without which the broker's argv sweep is skipped, and
     # python3, without which the connect ritual's probe digest is unchecked,
     # and shellcheck, without which its script is not linted, and tmux,
-    # without which the per-workspace session is never run in one.
+    # without which the per-workspace session is never run in one, and
+    # passwordless sudo (the runner's), without which drydock signin's
+    # reused-pid row (a pid namespace of its own) is skipped.
     - name: go test
       if: inputs.run-suite == 'true'
       shell: bash
@@ -88,6 +90,7 @@ runs:
         DRYDOCK_REQUIRE_PYTHON: "1"
         DRYDOCK_REQUIRE_SHELLCHECK: "1"
         DRYDOCK_REQUIRE_TMUX: "1"
+        DRYDOCK_REQUIRE_SUDO: "1"
         DRYDOCK_PR_TITLE: ${{ inputs.pr-title }}
       # -timeout 20m, twice the default: test/container takes under five
       # minutes green, and its network-bound steps are bounded inside the

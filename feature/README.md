@@ -92,8 +92,13 @@ the config). A container built from `:1` keeps working; a rebuild moves it to `:
     added, `web-<nonce>-<relay id>`, and it never sends `SIGNIN-ENDED`), `--probe` (`0` if no
     sign-in runs, else `1`), `--end <holder id>` (ends that holder only, so `--end
     web-<nonce>-<relay id>`) and `--end-web-except <nonce>` (ends a `web-` holder whose id does not
-    start `web-<nonce>-`, never a terminal's); usage is `64`. It needs bash and `flock` (the install
-    adds `util-linux`, or `util-linux-core` on dnf, when `flock` is missing), refuses any user but
+    start `web-<nonce>-`, never a terminal's); usage is `64`. Otherwise it exits with `claude`'s
+    own status, except that `claude`'s `64`, `69`, `73`, `75`, `126` and `127` become `1`, so none
+    reads as the wrapper's. If the holder file cannot name the started `claude`, it ends that
+    `claude` and refuses. It needs bash and util-linux's `flock`, tested for `-w` rather than by
+    name, since busybox's (Alpine's default) has none: the install adds `util-linux`
+    (`util-linux-core` on dnf, `flock` on apk) when `flock -w` fails, and the wrapper refuses a
+    `flock` without it with a rebuild message. It refuses any user but
     the owner of `CLAUDE_CONFIG_DIR`, and refuses without the folder `drydock-probe` records at each
     start.
   - `drydock status` — Drydock's recorded sign-in and session, from one `GET-CLAUDE`.
@@ -154,10 +159,13 @@ git against the fake's git remote.
   socket, a socket that never answers, an older Drydock and one in the shared mode. And `drydock
   signin` (`signin_test.go`, one test per row of the signin-without-tmux design's test plan, each
   with its control): the guard and its takeover, a contender changing nothing, a lingering child,
-  a lock never stale, one pid signalled, only a takeover `75`, a marker without a signal, the lock
+  a lock never stale, one pid signalled, only a takeover `75` (a stale marker naming another
+  sign-in is not one), a marker without a signal, a holder that changed while the prompt was open,
+  busybox's `flock`, a failed holder write, `claude`'s statuses mapped, the lock
   outliving an interrupted `wait` (with a reused-pid control in a pid namespace of the test's own,
   by `sudo unshare`), the probe, a holder still starting, two takeovers at once, web and terminal
   taking over each other, `--end`/`--end-web-except`, and the refusals. Run with
-  `DRYDOCK_REQUIRE_TMUX=1` and `DRYDOCK_REQUIRE_TRANSPORTS=1` (socat) in CI.
+  `DRYDOCK_REQUIRE_TMUX=1`, `DRYDOCK_REQUIRE_TRANSPORTS=1` (socat) and `DRYDOCK_REQUIRE_SUDO=1`
+  (the reused-pid row fails, rather than skips, without passwordless sudo) in CI.
 - `expect-fail/run.sh` — real builds that must fail, by name, beside a baseline that must come up,
   because the harness cannot express a scenario that should fail.

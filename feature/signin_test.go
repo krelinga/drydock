@@ -420,8 +420,9 @@ func TestSigninTakeoverSignalsOnePid(t *testing.T) {
 	}
 }
 
-// TestSigninOnlyATakeoverIs75: a stray SIGTERM and --end are claude's 143
-// and a SIGNIN-ENDED each; a real takeover is 75 with none.
+// TestSigninOnlyATakeoverIs75: a stray SIGTERM, --end, and a SIGTERM with a
+// marker naming another sign-in are claude's 143 and a SIGNIN-ENDED each; a
+// real takeover is 75 with none.
 func TestSigninOnlyATakeoverIs75(t *testing.T) {
 	e := newSigninEnv(t)
 	a := e.signin("")
@@ -442,11 +443,22 @@ func TestSigninOnlyATakeoverIs75(t *testing.T) {
 		t.Errorf("--end: exit %d, SIGNIN-ENDED %d\n%s", code, e.signinEnded(), a2.output())
 	}
 
+	// A SIGTERM with a marker naming another sign-in (a stale one).
+	a3 := e.signin("")
+	a3c := e.settledOn(a3)
+	if err := os.WriteFile(e.markerPath(), []byte("victim=tty-0123456789ab\norigin=web\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	syscall.Kill(a3c, syscall.SIGTERM)
+	if code := a3.wait(); code != 143 || e.signinEnded() != 3 || strings.Contains(a3.output(), "was ended by") {
+		t.Errorf("a marker naming another: exit %d, SIGNIN-ENDED %d\n%s", code, e.signinEnded(), a3.output())
+	}
+
 	// Control: a real takeover.
 	b := e.signin("")
 	e.settledOn(b)
 	c := e.signin("", "--takeover")
-	if code := b.wait(); code != 75 || !strings.Contains(b.output(), "started from a terminal in the container") || e.signinEnded() != 2 {
+	if code := b.wait(); code != 75 || !strings.Contains(b.output(), "started from a terminal in the container") || e.signinEnded() != 3 {
 		t.Errorf("control: taken over: exit %d, SIGNIN-ENDED %d\n%s", code, e.signinEnded(), b.output())
 	}
 	e.settledOn(c)
@@ -556,10 +568,11 @@ func TestSigninLockOutlivesAnInterruptedWait(t *testing.T) {
 // free. The control is a `kill -0` loop, which spins while the stranger
 // lives.
 func reusedPid(t *testing.T) {
-	if os.Getenv("DRYDOCK_REQUIRE_SUDO") == "" {
-		if err := exec.Command("sudo", "-n", "true").Run(); err != nil {
-			t.Skip("no passwordless sudo, for a pid namespace")
+	if err := exec.Command("sudo", "-n", "true").Run(); err != nil {
+		if os.Getenv("DRYDOCK_REQUIRE_SUDO") != "" {
+			t.Fatalf("DRYDOCK_REQUIRE_SUDO is set and there is no passwordless sudo, for a pid namespace: %v", err)
 		}
+		t.Skip("no passwordless sudo, for a pid namespace")
 	}
 	need(t, "setpriv", "DRYDOCK_REQUIRE_SUDO")
 	need(t, "unshare", "DRYDOCK_REQUIRE_SUDO")
@@ -948,4 +961,139 @@ func TestSigninRefuses(t *testing.T) {
 	}
 	e.finish(sc, 0)
 	s.wait()
+}
+
+// TestSigninHolderChangedWhileAsking: B's prompt is open over A; A ends by
+// itself and C starts. B's yes then signals no one — not A's old pid, not C
+// — and says another sign-in started. The control: a yes over C, unchanged,
+// takes it over.
+func TestSigninHolderChangedWhileAsking(t *testing.T) {
+	e := newSigninEnv(t)
+	a := e.signin("")
+	ac := e.settledOn(a)
+	b := e.signin("")
+	until(t, "B asked", func() bool { return strings.Contains(b.output(), prompt) }, b.output)
+	e.finish(ac, 0)
+	if code := a.wait(); code != 0 {
+		t.Fatalf("A: exit %d\n%s", code, a.output())
+	}
+	c := e.signin("")
+	cc := e.settledOn(c)
+	b.in.WriteString("y\n")
+	if code := b.wait(); code != 1 || !strings.Contains(b.output(), "another sign-in started meanwhile") {
+		t.Errorf("a yes after the holder changed: exit %d\n%s", code, b.output())
+	}
+	if got := e.signals(ac); len(got) != 0 {
+		t.Errorf("A's old claude got %v", got)
+	}
+	if got := e.signals(cc); len(got) != 0 || !c.running() {
+		t.Errorf("C's claude got %v, C running %v", got, c.running())
+	}
+	if _, err := os.Stat(e.markerPath()); !os.IsNotExist(err) {
+		t.Errorf("a marker was left: %v", err)
+	}
+
+	// Control: a yes over the holder shown.
+	d := e.signin("y\n")
+	if code := c.wait(); code != 75 {
+		t.Errorf("control: C exit %d\n%s", code, c.output())
+	}
+	if got := e.signals(cc); len(got) != 1 || got[0] != "TERM" {
+		t.Errorf("control: C's claude got %v", got)
+	}
+	e.settledOn(d)
+}
+
+// TestSigninNeedsFlockWait: a flock(1) without -w, as busybox's, refuses the
+// sign-in and the probe with a rebuild message and starts no claude. The
+// control: util-linux's on the same environment runs one.
+func TestSigninNeedsFlockWait(t *testing.T) {
+	e := newSigninEnv(t)
+	fake := filepath.Join(e.bin, "flock")
+	writeExec(t, fake, `#!/bin/sh
+for a; do [ "$a" = -w ] && { echo "flock: unrecognized option: w" >&2; exit 1; }; done
+PATH=/usr/bin:/bin exec flock "$@"
+`)
+	for _, args := range [][]string{{"signin"}, {"signin", "--probe"}} {
+		c := exec.Command(filepath.Join(e.bin, "drydock"), args...)
+		c.Env = e.env
+		out, _ := c.CombinedOutput()
+		if code := c.ProcessState.ExitCode(); code != 1 || !strings.Contains(string(out), "rebuild the workspace") {
+			t.Errorf("%q with busybox's flock: exit %d %s", args, code, out)
+		}
+	}
+	if n := len(e.startedPids()); n != 0 {
+		t.Errorf("busybox's flock: %d claudes started", n)
+	}
+
+	// Control.
+	os.Remove(fake)
+	s := e.signin("")
+	sc := e.settledOn(s)
+	e.finish(sc, 0)
+	if code := s.wait(); code != 0 {
+		t.Errorf("control: exit %d\n%s", code, s.output())
+	}
+}
+
+// TestSigninHolderWriteFails: when the holder's second write (naming the
+// claude) fails, the claude is ended, the holder removed and the lock free,
+// and the sign-in exits 1 with no SIGNIN-ENDED. The control: the same
+// stand-in mv, failing nothing, lets a sign-in settle.
+func TestSigninHolderWriteFails(t *testing.T) {
+	e := newSigninEnv(t)
+	fail := filepath.Join(e.sdir, "fail-mv")
+	// mv -f <tmp> <holder>: refuse to move a holder naming a claude, once
+	// that claude has recorded itself (so its TERM is recorded too).
+	writeExec(t, filepath.Join(e.bin, "mv"), `#!/bin/sh
+if [ -e "`+fail+`" ] && grep -q '^cpid=' "$2" 2>/dev/null; then
+	while [ ! -s "`+filepath.Join(e.sdir, "started")+`" ]; do sleep 0.05; done
+	exit 1
+fi
+PATH=/usr/bin:/bin exec mv "$@"
+`)
+	os.WriteFile(fail, nil, 0o600)
+	s := e.signin("")
+	if code := s.wait(); code != 1 || !strings.Contains(s.output(), "the sign-in was ended") {
+		t.Errorf("a failed write: exit %d\n%s", code, s.output())
+	}
+	ps := e.startedPids()
+	if len(ps) != 1 || live(ps[0]) || len(e.signals(ps[0])) != 1 || e.signinEnded() != 0 {
+		t.Errorf("a failed write: claudes %v, live %v, SIGNIN-ENDED %d", ps, e.liveStandIns(), e.signinEnded())
+	}
+	if _, err := os.Stat(e.holderPath()); !os.IsNotExist(err) {
+		t.Errorf("the holder was left: %v", err)
+	}
+	p := exec.Command(filepath.Join(e.bin, "drydock"), "signin", "--probe")
+	p.Env = e.env
+	if err := p.Run(); err != nil {
+		t.Errorf("--probe after a failed write: %v, want the lock free", err)
+	}
+
+	// Control.
+	os.Remove(fail)
+	s2 := e.signin("")
+	sc := e.settledOn(s2)
+	e.finish(sc, 0)
+	if code := s2.wait(); code != 0 || len(e.signals(sc)) != 0 {
+		t.Errorf("control: exit %d, signals %v\n%s", code, e.signals(sc), s2.output())
+	}
+}
+
+// TestSigninClaudeStatusIsNotTheWrappers: claude's own 64, 69, 73, 75, 126
+// and 127 leave the wrapper as 1, from a terminal and for --web. The control:
+// claude's 3 is passed on.
+func TestSigninClaudeStatusIsNotTheWrappers(t *testing.T) {
+	e := newSigninEnv(t)
+	for _, c := range []struct {
+		claude, want int
+	}{{64, 1}, {69, 1}, {73, 1}, {75, 1}, {126, 1}, {127, 1}, {3, 3}} {
+		for _, args := range [][]string{nil, {"--web", "n1-r1"}} {
+			s := e.signin("", args...)
+			e.finish(e.settledOn(s), c.claude)
+			if code := s.wait(); code != c.want {
+				t.Errorf("claude's %d (%q): exit %d, want %d\n%s", c.claude, args, code, c.want, s.output())
+			}
+		}
+	}
 }

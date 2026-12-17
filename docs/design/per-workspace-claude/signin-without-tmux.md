@@ -25,8 +25,11 @@ The lock is `$CLAUDE_CONFIG_DIR/.drydock-signin.lock`, next to the credential it
 the workspace's own volume, not under `$HOME`, so a `docker exec -u`, a `sudo -u` that keeps
 `HOME`, or a `remoteUser` with another environment cannot get a second lock for the same
 credential. `drydock signin` already refuses unless it owns `CLAUDE_CONFIG_DIR`. The lock needs
-`flock` (util-linux), which Feature 2.1.0 installs the way it installs tmux: `util-linux` on apt
-and apk, `util-linux-core` on dnf, and only when `command -v flock` fails. There is no `mkdir`
+util-linux's `flock`, which Feature 2.1.0 installs the way it installs tmux: `util-linux` on apt,
+`util-linux-core` on dnf, `flock` on apk, and only when `flock -w` fails. The test is for `-w`,
+not the name, because busybox's `flock`, Alpine's default, has none, and the wait in step 5 and the
+second try below would wait for nothing; the install fails if `flock -w` still fails after it, and
+the wrapper refuses such a `flock` with a rebuild message. There is no `mkdir`
 fallback, because a `mkdir` lock outlives a SIGKILL, and a stale lock is what this design exists to
 avoid.
 
@@ -130,6 +133,14 @@ a web *End* (`--end`, which writes no marker) or a stray `kill`. This covers thr
 - The taker dies after writing the marker without signalling: not `75`, since there was no signal.
 - A stop of the container: `docker stop` signals only PID 1, then SIGKILLs the rest, so the
   wrapper sees no marker for itself and the workspace's own end applies.
+
+`claude`'s own status never reads as one of the wrapper's: a `64`, `69`, `73`, `75`, `126` or `127`
+from `claude` leaves the wrapper as `1`, under `--web` and in the terminal alike (so `OnEnd` never
+takes a `claude` that exited `127` for an older Feature, or `75` for a takeover).
+
+The holder's second write, naming `claude`, can fail (a full volume). A `claude` the holder does not
+name can be neither taken over nor ended by `--end`, so the wrapper ends it, removes the holder,
+and refuses.
 
 The web page uses the same prompt. Its launcher runs `drydock signin --web <boot nonce>-<relay
 id>`. A held lock shows the question in the web terminal, answered by typing `y`, so there is no
@@ -275,6 +286,11 @@ runs a real `claude auth login`.
 | Only a takeover is `75` | `go test ./feature` | SIGTERM to A's stand-in with no marker (a stray `kill`), and `--end <A's id>`: A exits `143`, not `75`, and sends one `SIGNIN-ENDED`. **Control:** a real takeover: `75`, the taker named, no `SIGNIN-ENDED` |
 | A marker without a signal is not a takeover | `go test ./feature` | Write a marker naming A's id and send no signal; A's stand-in then exits `0`: A exits `0` and sends one `SIGNIN-ENDED`. A taker whose `kill` fails leaves no marker. **Control:** a real takeover, marker and SIGTERM: `75` |
 | The lock outlives an interrupted `wait` | `go test ./feature` | A's stand-in ignores TERM and HUP and keeps running; send TERM, then HUP, to A's wrapper: the wrapper is still waiting, the lock is still held (B prompts), and once the stand-in exits `3` the wrapper exits `3`. **Control:** with the loop replaced by one bare `wait`, the wrapper exits early and B runs at once beside the stand-in. **Reused-pid control:** the stand-in exits, and a stranger is started at its pid (`ns_last_pid` in a pid namespace of the test's own, or a pid-wrap loop): the wrapper exits at once with the stand-in's status and the lock is free, where a `kill -0` loop would spin |
+| A holder that changed while the prompt was open is not taken over | `go test ./feature` | B's `[y/N]` is open over A; A ends by itself and C starts. B's `y`: B exits `1` saying another sign-in started, and neither A's old pid nor C's `claude` is signalled, no marker left. **Control:** a `y` over C, unchanged: C exits `75` |
+| A stale marker is not a takeover | `go test ./feature` | A marker naming another id, then SIGTERM to A's stand-in: A exits `143`, not `75`, and sends one `SIGNIN-ENDED`. **Control:** a real takeover's `75` (in the same function as *Only a takeover is `75`*) |
+| A `flock` without `-w` is refused | `go test ./feature` | A stand-in `flock` that refuses `-w`, as busybox's: `signin` and `--probe` exit `1` with the rebuild sentence and start no `claude`. **Control:** util-linux's `flock` on the same environment runs one |
+| A failed holder write ends its `claude` | `go test ./feature` | A stand-in `mv` that fails the holder's second write: the sign-in exits `1`, its `claude` got SIGTERM and is gone, the holder is removed, the lock free, no `SIGNIN-ENDED`. **Control:** the same `mv`, failing nothing, lets a sign-in settle |
+| `claude`'s status never reads as the wrapper's | `go test ./feature` | `claude` exiting `64`, `69`, `73`, `75`, `126` and `127`, from a terminal and under `--web`: the wrapper exits `1`. **Control:** `claude`'s `3` is passed on |
 | A probe never makes a contender prompt | `go test ./feature` | `--probe` in a tight loop while B starts on a free lock, 50 rounds: B never prompts. **Control:** with A holding, B prompts every round |
 | A holder that is starting is not offered for takeover | `go test ./feature` | A holder file with no `claude` pid, or naming a dead wrapper, while the lock is held: B says *a sign-in is starting* and signals nothing. **Control:** once A's second write lands, B offers the takeover |
 | Two takeovers at once end only the one shown | `go test ./feature` | A runs; B and C take over concurrently, 20 rounds. Every round: A ended, exactly one of B or C wrote the marker and runs, and the other exits saying another sign-in is taking over or started, **without having signalled** (the stand-in records signals). Control: a single takeover's signal is recorded |

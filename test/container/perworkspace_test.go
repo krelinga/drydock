@@ -271,7 +271,11 @@ func TestThePerWorkspaceModeEndToEnd(t *testing.T) {
 	}
 	_ = web.Signal(subproc.SignalKill)
 	web.Wait()
-	t.Logf("after its exec client was killed, the web sign-in's claude was running: %v", alive(cpid))
+	// Control: the client's end ended neither, so the End below is what does.
+	if !alive(cpid) || !alive(wpid) {
+		t.Fatalf("control: killing the exec client ended the web sign-in itself (claude %s alive %v, wrapper %s alive %v)",
+			cpid, alive(cpid), wpid, alive(wpid))
+	}
 	if code, out := onPTY("drydock", "signin", "--end", "web-n1-r1"); code != 0 {
 		t.Errorf("--end web-n1-r1: %d\n%s", code, out)
 	}

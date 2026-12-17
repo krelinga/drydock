@@ -44,9 +44,10 @@ say() { echo "drydock feature: $*"; }
 
 # git; socat for the broker client (nc -U is the client's fallback); jq to
 # read Claude Code's release manifest; curl and CA certificates to fetch gh
-# and Claude Code; tmux, which the session runs in; bash and flock(1), which
-# drydock signin's guard runs on (flock is util-linux's, util-linux-core on
-# Fedora's minimal images).
+# and Claude Code; tmux, which the session runs in; bash and util-linux's
+# flock(1), which drydock signin's guard runs on (util-linux-core on Fedora's
+# minimal images, flock on Alpine). Busybox's flock, Alpine's default, has no
+# -w, so the test is for that option, not for the command.
 install_packages() {
 	if command -v apt-get >/dev/null 2>&1; then
 		apt-get update -q
@@ -71,8 +72,11 @@ command -v curl >/dev/null 2>&1 || need="$need curl"
 if command -v apk >/dev/null 2>&1; then need="$need libgcc libstdc++"; fi
 command -v tmux >/dev/null 2>&1 || need="$need tmux"
 command -v bash >/dev/null 2>&1 || need="$need bash"
-if ! command -v flock >/dev/null 2>&1; then
-	if command -v apt-get >/dev/null 2>&1 || command -v apk >/dev/null 2>&1; then
+flock_w() { flock -s -w 0 /dev/null true >/dev/null 2>&1; }
+if ! flock_w; then
+	if command -v apk >/dev/null 2>&1; then
+		need="$need flock"
+	elif command -v apt-get >/dev/null 2>&1; then
 		need="$need util-linux"
 	else
 		need="$need util-linux-core"
@@ -80,6 +84,10 @@ if ! command -v flock >/dev/null 2>&1; then
 fi
 # shellcheck disable=SC2086 # word splitting is the point
 [ -z "$need" ] || install_packages $need
+if ! flock_w; then
+	echo "drydock feature: flock -w does not work on this image after installing util-linux's flock; drydock signin needs it" >&2
+	exit 1
+fi
 
 # Every download goes through fetch: a transient failure (a dropped HTTP/2
 # stream, a 5xx, a reset) is retried rather than failing the image build, which
