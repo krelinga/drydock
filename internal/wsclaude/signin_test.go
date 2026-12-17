@@ -3,6 +3,7 @@ package wsclaude
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,9 +30,23 @@ func fakeDevcontainer(t *testing.T) (subproc.Exec, string) {
 	return subproc.Exec{Resolver: subproc.FixedResolver{"devcontainer": p}, WaitDelay: time.Second}, log
 }
 
+// calls is the log's complete lines. The shell creates the file at its `>>`
+// before echo writes the line, so a file that exists may still be empty, and
+// a fake killed in between never writes its line at all: a test waits for
+// the line itself (waitCalls), never for the file (#282).
 func calls(log string) []string {
 	b, _ := os.ReadFile(log)
-	return strings.Split(strings.TrimSpace(string(b)), "\n")
+	s := string(b)
+	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
+		return strings.Split(s[:i], "\n")
+	}
+	return nil
+}
+
+// waitCalls waits until the log holds n complete lines.
+func waitCalls(t *testing.T, log string, n int) {
+	t.Helper()
+	waitFor(t, fmt.Sprintf("devcontainer call %d", n), func() bool { return len(calls(log)) >= n })
 }
 
 // TestSignInLauncher: Sign in runs `tmux new-session -A -s signin claude` by
@@ -72,7 +87,7 @@ func TestSignInLauncher(t *testing.T) {
 	if err != nil {
 		t.Fatalf("control: %v", err)
 	}
-	waitFor(t, "the exec", func() bool { _, err := os.Stat(log); return err == nil })
+	waitCalls(t, log, 1)
 	got := calls(log)[0]
 	for _, want := range []string{"exec --workspace-folder /srv/drydock/ws/" + running + "/r",
 		"--id-label drydock.test.wsc.workspace=" + running, "--remote-env DRYDOCK_WORKSPACE=" + running,
@@ -99,7 +114,7 @@ func TestSignInLauncher(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer kill(t, p2)
-	waitFor(t, "the second exec", func() bool { return len(calls(log)) == 2 })
+	waitCalls(t, log, 2)
 	if err := l.Remove(ctx, "t2", true); err != nil {
 		t.Fatal(err)
 	}
