@@ -515,6 +515,7 @@ func (p *Provisioner) logf(format string, args ...any) {
 // cancels the job in flight and waits for it to end.
 type job struct {
 	kind   string // one of the Job* kinds
+	source string // the job's end's source: events.SourceAfterSignIn, or "" for a press
 	cancel context.CancelCauseFunc
 	done   chan struct{}
 	err    error // set before done closes
@@ -918,7 +919,7 @@ func (a *admission) launchFrom(id, kind, source string, f func(ctx context.Conte
 		p.active, p.owned = map[string]*job{}, map[string]bool{}
 	}
 	ctx, cancel := context.WithCancelCause(p.g.Ctx())
-	j := &job{kind: kind, cancel: cancel, done: make(chan struct{})}
+	j := &job{kind: kind, source: source, cancel: cancel, done: make(chan struct{})}
 	p.active[id], p.owned[id] = j, true
 	a.given = true
 	a.body <- func() {

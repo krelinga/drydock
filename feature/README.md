@@ -54,7 +54,9 @@ four places, and nothing else (and `drydock-probe` records the workspace folder 
   installed as `claude` at both links (`/usr/local/drydock/bin`, `/usr/local/bin`) and as
   `drydock-claude-which`. It unsets `DISABLE_AUTOUPDATER` and `CLAUDE_ENV_FILE` (a Feature's
   `containerEnv` is static, so both are still set for every shell), and the five variables that
-  silently disable Remote Control (below); acts on the volume only as its
+  silently disable Remote Control (below), so in this mode an operator's own one-off `claude`
+  ignores a deliberate `DISABLE_TELEMETRY` or a gateway `ANTHROPIC_BASE_URL` too; acts on the
+  volume only as its
   owner (root and any other uid run the fallback and write nothing); makes
   `$HOME/.local/share/claude` and `$HOME/.local/state/claude` links into
   `$CLAUDE_CONFIG_DIR/drydock-install/{share,state}` with `ln -sn`, tolerating `EEXIST` and
