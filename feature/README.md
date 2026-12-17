@@ -76,16 +76,31 @@ the config). A container built from `:1` keeps working; a rebuild moves it to `:
   `DISABLE_GROWTHBOOK`): the session inherits the tmux server's environment, which is whoever started it.
 - **`drydock`** (`src/drydock/per-workspace/drydock`, at both links), so a VS Code-first operator
   needs no web UI (decision 20):
-  - `drydock signin` — the web's *Sign in*: `tmux new-session -A -d -s signin -c <folder>
-    claude`, status line off, attached with the web terminal's client flags (`-u -T
-    256,RGB,hyperlinks`, or `-2 -u` on a tmux before 3.2). Once the `signin` session is gone it
-    sends one `SIGNIN-ENDED` over the broker socket, and Drydock checks; a sign-in left detached
-    (Ctrl-b d) asks nothing until a later `drydock signin` sees it end. Inside a tmux of the same
-    server it switches that client to the sign-in and waits in the shell it ran from; when the
-    sign-in ends tmux detaches that client (and any other on it, a web Sign in included), and the
-    command has said how to get back. It never sets `detach-on-destroy`, which would move them all
-    elsewhere. It refuses any user but the owner of `CLAUDE_CONFIG_DIR`, and refuses without the
-    folder `drydock-probe` records at each start.
+  - `drydock signin` — the web's *Sign in*: plain interactive `claude` in the recorded folder, on
+    the terminal it is run from, with **no tmux** (signin-without-tmux design, 2.1.0). One sign-in
+    runs at a time: the wrapper holds a `flock` on fd 9 of
+    `$CLAUDE_CONFIG_DIR/.drydock-signin.lock`, next to the credential it guards, for exactly as long
+    as its `claude` runs (children get `9>&-`, so a lingering grandchild holds nothing, and a
+    SIGKILL frees it), writing its holder file (`.drydock-signin.holder`) in two steps: itself, then
+    `claude`'s pid and start time. A second sign-in finds the lock held, names where the running one
+    started, and asks `End it and sign in here? [y/N]`: `y` (or `--takeover`) writes a marker and
+    SIGTERMs that one pid, checked by its start time and serialized by a takeover lock of its own;
+    the ended sign-in exits `75`, `n` exits `73`, and a holder still starting is not offered. It
+    sends one `SIGNIN-ENDED` over the broker socket once `claude` has ended (exit `69` if Drydock
+    was not asked), except after `75` or `73`. Modes for Drydock, whose ids are `[A-Za-z0-9-]` only:
+    `--web <nonce>-<relay id>` (Drydock's own *Sign in*; the holder's id is the argument with `web-`
+    added, `web-<nonce>-<relay id>`, and it never sends `SIGNIN-ENDED`), `--probe` (`0` if no
+    sign-in runs, else `1`), `--end <holder id>` (ends that holder only, so `--end
+    web-<nonce>-<relay id>`) and `--end-web-except <nonce>` (ends a `web-` holder whose id does not
+    start `web-<nonce>-`, never a terminal's); usage is `64`. Otherwise it exits with `claude`'s
+    own status, except that `claude`'s `64`, `69`, `73`, `75`, `126` and `127` become `1`, so none
+    reads as the wrapper's. If the holder file cannot name the started `claude`, it ends that
+    `claude` and refuses. It needs bash and util-linux's `flock`, tested for `-w` rather than by
+    name, since busybox's (Alpine's default) has none: the install adds `util-linux`
+    (`util-linux-core` on dnf, `flock` on apk) when `flock -w` fails, and the wrapper refuses a
+    `flock` without it with a rebuild message. It refuses any user but
+    the owner of `CLAUDE_CONFIG_DIR`, and refuses without the folder `drydock-probe` records at each
+    start.
   - `drydock status` — Drydock's recorded sign-in and session, from one `GET-CLAUDE`.
   - `drydock attach` — `tmux attach-session -t =drydock` (status off, the same client flags),
     after one line on detaching; `switch-client` inside the same server; with no session, one line
@@ -137,12 +152,20 @@ git against the fake's git remote.
   `/proc/<pid>/environ`; and the wrapper in a real tmux session as Drydock starts it, with a
   canary secret swept from every process's argv, tmux's environment and options, and every file.
   Also `drydock` and the reminder (`drydock_test.go`), with the real `drydock-broker` over a
-  stand-in socket and a tmux server of the test's own: `signin` asks once its session ends and
-  never when detached, in the folder, switching clients inside tmux, where a second client on the sign-in ends with it rather than moves; the five Remote Control killers in the tmux server's environment never reach `claude`; `attach` with no session, a
+  stand-in socket and a tmux server of the test's own: the five Remote Control killers in the tmux server's environment never reach `claude`; `attach` with no session, a
   session, and inside tmux; `status`'s lines; the probe recording the folder; the reminder in an
   interactive bash and zsh on a terminal, silent in every other shell and beside the wrapper's
   secrets line (the command after it runs with nothing prepended), and silent and quick with no
-  socket, a socket that never answers, an older Drydock and one in the shared mode. Run with
-  `DRYDOCK_REQUIRE_TMUX=1` in CI.
+  socket, a socket that never answers, an older Drydock and one in the shared mode. And `drydock
+  signin` (`signin_test.go`, one test per row of the signin-without-tmux design's test plan, each
+  with its control): the guard and its takeover, a contender changing nothing, a lingering child,
+  a lock never stale, one pid signalled, only a takeover `75` (a stale marker naming another
+  sign-in is not one), a marker without a signal, a holder that changed while the prompt was open,
+  busybox's `flock`, a failed holder write, `claude`'s statuses mapped, the lock
+  outliving an interrupted `wait` (with a reused-pid control in a pid namespace of the test's own,
+  by `sudo unshare`), the probe, a holder still starting, two takeovers at once, web and terminal
+  taking over each other, `--end`/`--end-web-except`, and the refusals. Run with
+  `DRYDOCK_REQUIRE_TMUX=1`, `DRYDOCK_REQUIRE_TRANSPORTS=1` (socat) and `DRYDOCK_REQUIRE_SUDO=1`
+  (the reused-pid row fails, rather than skips, without passwordless sudo) in CI.
 - `expect-fail/run.sh` — real builds that must fail, by name, beside a baseline that must come up,
   because the harness cannot express a scenario that should fail.

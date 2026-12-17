@@ -25,8 +25,8 @@ func killerNames() []string {
 }
 
 // TestSessionDropsTheRemoteControlKillers: a tmux server whose environment
-// carries the five variables — one a VS Code terminal's `drydock signin`
-// started, say — starts the session as Drydock does, with the stand-in as
+// carries the five variables — one a shell carrying them started, say —
+// starts the session as Drydock does, with the stand-in as
 // claude directly (not through the shim, which unsets them too), and claude
 // sees none of them. The control is a harmless variable from the same
 // server environment, which reaches claude.

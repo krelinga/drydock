@@ -129,7 +129,11 @@ func TestShellcheck(t *testing.T) {
 	}
 	for _, f := range []string{"per-workspace/claude-shim", "per-workspace/drydock-session", "per-workspace/drydock",
 		"per-workspace/signin-reminder.sh", "bin/drydock-probe"} {
-		if out, err := exec.Command(sc, "-s", "sh", filepath.Join(src, f)).CombinedOutput(); err != nil {
+		shell := "sh"
+		if f == "per-workspace/drydock" {
+			shell = "bash" // the sign-in's wait loop needs bash's wait and traps
+		}
+		if out, err := exec.Command(sc, "-s", shell, filepath.Join(src, f)).CombinedOutput(); err != nil {
 			t.Errorf("shellcheck %s: %v\n%s", f, err, out)
 		}
 	}

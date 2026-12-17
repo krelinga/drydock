@@ -1,8 +1,8 @@
 {
   "id": "drydock",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "name": "Drydock",
-  "description": "What a Drydock workspace needs inside its container: Claude Code on the workspace's own config volume (a claude shim that runs the workspace's own updating install, with a pinned build as the first boot's fallback), checked fit for Remote Control, with the drydock-session wrapper, tmux and the drydock command (signin, status, attach); GitHub access through the per-workspace token broker (a git credential helper and a gh shim), the agent's commit identity, and the drydock/ branch guard; and the repository secrets granted to it, delivered by the wrapper at each session start.",
+  "description": "What a Drydock workspace needs inside its container: Claude Code on the workspace's own config volume (a claude shim that runs the workspace's own updating install, with a pinned build as the first boot's fallback), checked fit for Remote Control, with the drydock-session wrapper and tmux the session runs in, and the drydock command (signin, which runs Claude Code's login without tmux and can take over a sign-in already running, status, attach); GitHub access through the per-workspace token broker (a git credential helper and a gh shim), the agent's commit identity, and the drydock/ branch guard; and the repository secrets granted to it, delivered by the wrapper at each session start.",
   "documentationURL": "https://github.com/krelinga/drydock/blob/main/docs/design/overall/drydock-design.md#11-the-devcontainer-feature",
   "options": {
     "claudeCodeVersion": {
