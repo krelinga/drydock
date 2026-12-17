@@ -63,9 +63,10 @@ v=$(dirname "$0")/vols; mkdir -p "$v"
 d=$(dirname "$0")
 echo "docker $*" >> "$d/calls"
 case "$1" in
-ps) case "$*" in *status=running*) [ -e "$d/session-container" ] && echo 2d6aa4580d9140d295314c8214f67e4a4f4429cf53ac2324379b6d8ff595f7e3 ;;
+ps) case "$*" in *status=paused*) [ -e "$d/paused-ws" ] && case "$*" in *"=$(cat "$d/paused-ws")") cat "$d/paused-container" ;; esac ;;
+  *status=running*) [ -e "$d/session-container" ] && echo 2d6aa4580d9140d295314c8214f67e4a4f4429cf53ac2324379b6d8ff595f7e3 ;;
   *" label=drydock.test.server.workspace") [ -e "$d/boot-container" ] && cat "$d/boot-container" ;; esac; exit 0 ;;
-inspect) [ -e "$d/boot-container" ] && case "$*" in *" $(cat "$d/boot-container")"*) cat "$d/boot-inspect"; exit 0 ;; esac; exit 64 ;;
+inspect) [ -e "$d/boot-container" ] && case "$*" in *" $(head -n 1 "$d/boot-container")"*) cat "$d/boot-inspect"; exit 0 ;; esac; exit 64 ;;
 exec) case "$*" in
   *list-panes*) [ -e "$d/session" ] || exit 3; rm -f "$d/session"; exit 0 ;;
   *has-session*) if [ -e "$d/session" ]; then printf 'tmux=up\nstate=running\nversion=2.1.400 (Claude Code)\nwhich=volume 2.1.400 /h/.local/share/claude/versions/2.1.400\n'; else echo tmux=down; fi; exit 0 ;;
@@ -141,11 +142,21 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 	// before its first check.
 	const kept = "01JG0KEPTAAAAAAAAAAAAAAAAA"
 	keptContainer := strings.Repeat("b00c", 16)
+	// And a running row whose container is paused, adopted: no exec
+	// reaches a paused container, so boot's sweep skips it (kept is the
+	// control, swept by the same pass).
+	const frozen = "01JG0PAVSEDAAAAAAAAAAAAAAA"
+	frozenContainer := strings.Repeat("f00c", 16)
 	fdir := filepath.Dir(calls)
-	os.WriteFile(filepath.Join(fdir, "boot-container"), []byte(keptContainer+"\n"), 0o600)
+	os.WriteFile(filepath.Join(fdir, "boot-container"), []byte(keptContainer+"\n"+frozenContainer+"\n"), 0o600)
+	os.WriteFile(filepath.Join(fdir, "paused-ws"), []byte(frozen), 0o600)
+	os.WriteFile(filepath.Join(fdir, "paused-container"), []byte(frozenContainer+"\n"), 0o600)
 	os.WriteFile(filepath.Join(fdir, "boot-inspect"), []byte(`[{"Id":"`+keptContainer+`","Name":"/kept","State":{"Status":"running","Running":true},`+
 		`"Config":{"Labels":{"drydock.test.server.workspace":"`+kept+`","drydock.test.server.repository-id":"10",`+
-		`"drydock.test.server.repo":"krelinga/kept","drydock.test.server.branch":"main"}},"Mounts":[]}]`), 0o600)
+		`"drydock.test.server.repo":"krelinga/kept","drydock.test.server.branch":"main"}},"Mounts":[]},`+
+		`{"Id":"`+frozenContainer+`","Name":"/frozen","State":{"Status":"paused","Running":true,"Paused":true},`+
+		`"Config":{"Labels":{"drydock.test.server.workspace":"`+frozen+`","drydock.test.server.repository-id":"11",`+
+		`"drydock.test.server.repo":"krelinga/frozen","drydock.test.server.branch":"main"}},"Mounts":[]}]`), 0o600)
 	for _, q := range []string{
 		`INSERT INTO repository (id, installation_id, full_name, default_branch) VALUES (9, 77, 'krelinga/gone', 'main')`,
 		`INSERT INTO workspace (id, repository_id, host_path, branch, state) VALUES ('` + gone + `', 9, '` +
@@ -153,6 +164,9 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 		`INSERT INTO repository (id, installation_id, full_name, default_branch) VALUES (10, 77, 'krelinga/kept', 'main')`,
 		`INSERT INTO workspace (id, repository_id, host_path, branch, state) VALUES ('` + kept + `', 10, '` +
 			filepath.Join(cfg.WorkspaceRoot, kept, "kept") + `', 'main', 'running')`,
+		`INSERT INTO repository (id, installation_id, full_name, default_branch) VALUES (11, 77, 'krelinga/frozen', 'main')`,
+		`INSERT INTO workspace (id, repository_id, host_path, branch, state) VALUES ('` + frozen + `', 11, '` +
+			filepath.Join(cfg.WorkspaceRoot, frozen, "frozen") + `', 'main', 'running')`,
 	} {
 		if _, err := srv.DB.ExecContext(context.Background(), q); err != nil {
 			t.Fatal(err)
@@ -262,6 +276,13 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 	if sweep, check := firstLine("workspace="+kept, "-- drydock signin --end-web-except "+srv.signIn.Nonce),
 		firstLine("workspace="+kept, "-- claude auth status --json"); sweep < 0 || sweep > check {
 		t.Errorf("boot's sign-in sweep at line %d, the first check at %d; calls:\n%s", sweep, check, callsNow())
+	}
+	// The paused row: adopted, still running, and never swept (the
+	// control is kept's sweep, just asserted).
+	var frozenState string
+	srv.DB.QueryRowContext(context.Background(), `SELECT state FROM workspace WHERE id = ?`, frozen).Scan(&frozenState)
+	if frozenState != "running" || firstLine("workspace="+frozen, "drydock signin") >= 0 {
+		t.Errorf("the paused row: %s; calls:\n%s", frozenState, callsNow())
 	}
 
 	opened := do("POST", "/api/terminals", `{"kind":"signin","workspace_id":"`+id.ID+`","cols":80,"rows":24}`)

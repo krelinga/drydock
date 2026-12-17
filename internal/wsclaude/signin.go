@@ -214,7 +214,9 @@ func (l *SignInLauncher) Remove(ctx context.Context, id string, _ bool) error {
 // once, and the whole pass is bounded by one OrphanTimeout on Clock; a
 // workspace not begun by then is not begun. It returns once every end it
 // began has returned, its failures joined, each naming its workspace; an
-// older Feature's 64 or 127 is nothing to end, not a failure.
+// older Feature's 64 or 127 is nothing to end, not a failure. When the
+// budget is what stopped one, its error says so (ErrOrphanPassRanOut), not
+// only the context's cancellation.
 func (l *SignInLauncher) EndOrphans(ctx context.Context, workspaceIDs []string) error {
 	octx, cancel := sys.WithTimeout(ctx, l.Clock, OrphanTimeout)
 	defer cancel()
@@ -231,7 +233,7 @@ func (l *SignInLauncher) EndOrphans(ctx context.Context, workspaceIDs []string) 
 		}
 		if octx.Err() != nil {
 			mu.Lock()
-			errs = append(errs, fmt.Errorf("workspace %s: not begun: %w", id, context.Cause(octx)))
+			errs = append(errs, fmt.Errorf("workspace %s: not begun: %w", id, orphanCause(octx)))
 			mu.Unlock()
 			continue
 		}
@@ -239,6 +241,9 @@ func (l *SignInLauncher) EndOrphans(ctx context.Context, workspaceIDs []string) 
 		go func() {
 			defer func() { <-slots; wg.Done() }()
 			if err := l.run(octx, id, endWebExceptArgv(l.Nonce)); err != nil {
+				if errors.Is(context.Cause(octx), sys.ErrTimedOut) {
+					err = fmt.Errorf("%w: %w", ErrOrphanPassRanOut, err)
+				}
 				mu.Lock()
 				errs = append(errs, fmt.Errorf("workspace %s: %w", id, err))
 				mu.Unlock()
@@ -247,6 +252,19 @@ func (l *SignInLauncher) EndOrphans(ctx context.Context, workspaceIDs []string) 
 	}
 	wg.Wait()
 	return errors.Join(errs...)
+}
+
+// ErrOrphanPassRanOut is why an end of boot's pass was cut off or never
+// begun when its one OrphanTimeout ran out.
+var ErrOrphanPassRanOut = fmt.Errorf("boot's %s pass to end earlier sign-ins ran out", OrphanTimeout)
+
+// orphanCause is why octx ended: ErrOrphanPassRanOut when its budget ran
+// out, else its parent's cause.
+func orphanCause(octx context.Context) error {
+	if c := context.Cause(octx); !errors.Is(c, sys.ErrTimedOut) {
+		return c
+	}
+	return ErrOrphanPassRanOut
 }
 
 // run execs argv in the workspace's container, its output discarded (a nil

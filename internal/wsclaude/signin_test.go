@@ -267,6 +267,11 @@ func TestBootSweepIsOneBoundedPass(t *testing.T) {
 				t.Errorf("the pass's error does not name %s: %v", id, err)
 			}
 		}
+		// Each, begun or not, says the pass ran out, not only that a
+		// context was canceled.
+		if n := strings.Count(fmt.Sprint(err), ErrOrphanPassRanOut.Error()); n != len(ids) {
+			t.Errorf("%d of %d errors say the pass ran out: %v", n, len(ids), err)
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("one OrphanTimeout did not end the pass")
 	}
