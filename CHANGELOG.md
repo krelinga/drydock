@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.28.0](https://github.com/krelinga/drydock/compare/v0.27.0...v0.28.0) (2026-12-17)
+
+
+### Features
+
+* drydock signin runs claude without tmux, with a takeover (Feature 2.1.0) ([#291](https://github.com/krelinga/drydock/issues/291)) ([453d6ad](https://github.com/krelinga/drydock/commit/453d6ada48e8fbff18c897dcbb709e155785179b))
+* Sign in runs drydock signin without tmux, and withholds New while a sign-in runs ([#290](https://github.com/krelinga/drydock/issues/290)) ([c7d3c2d](https://github.com/krelinga/drydock/commit/c7d3c2dd0a3188a38dd1729a51286a09001e2f80))
+
 ## [0.27.0](https://github.com/krelinga/drydock/compare/v0.26.1...v0.27.0) (2026-12-17)
 
 
