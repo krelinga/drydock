@@ -55,20 +55,27 @@ avoid.
    holds no lock. `0<&0` overrides the `/dev/null` stdin that bash gives a background job, and
    `claude` stays in the wrapper's process group, so it is still the terminal's foreground job.
 5. **Wait until `claude` is reaped, not until `wait` returns.** The wrapper traps HUP, INT and
-   TERM only to note them; a trapped signal makes `wait` return early while `claude` still runs.
-   So it loops `while kill -0 "$pid" 2>/dev/null; do wait "$pid"; done`, then runs one more
-   `wait "$pid"`, which returns the reaped `claude`'s own status (bash keeps it). Only then does it
-   remove the holder file and exit, which releases the lock. So the lock is held exactly as long as
-   `claude` lives, and the wrapper's status is `claude`'s.
+   TERM only to set a flag (`sig=1`); a trapped signal makes `wait` return early while `claude`
+   still runs. So it loops on that flag, never on the pid:
+   `while :; do sig=; wait "$pid"; st=$?; [ -n "$sig" ] || break; done`. A `wait` that no trap
+   interrupted has reaped `claude`, and `st` is `claude`'s own status. A `kill -0 "$pid"` loop
+   would be wrong: once `claude` is reaped its pid can be reused, and the loop would spin with the
+   lock held for as long as the stranger lives. Only then does the wrapper remove the holder file
+   and exit, which releases the lock. So the lock is held exactly as long as `claude` lives, and
+   the wrapper's status is `claude`'s.
 6. **A SIGKILL, a lost `docker exec` client or a crash of the wrapper releases the lock**, and
    nothing ever reaps one. Right after taking the lock, if a holder file is left and names a
    `claude` that is still alive (same pid *and* start time), the new holder ends that `claude`
-   first; it is one whose wrapper was killed. It also removes any takeover marker left from before.
+   first; it is one whose wrapper was killed. It ends it by the takeover's own sequence (below):
+   SIGTERM to that pid only, SIGKILL after 5 s, the start time checked before each signal. It also
+   removes any takeover marker left from before.
 
 A known difference, measured by a container row rather than assumed: with job control off, bash
 starts a background job with SIGINT and SIGQUIT ignored. `claude` runs in raw mode, so `^C` is a
 byte it reads, not a signal, and nothing in this design sends either signal. If the native `claude`
-does not reset them, the only consequence is that a `kill -INT` from outside is ignored.
+does not reset them, the only consequence is that a `kill -INT` from outside is ignored. Once the
+row has measured it, the answer goes into this note as a finding, in place of this paragraph's
+"if".
 
 When the lock is free, `drydock signin` runs `claude` in the workspace folder, as today, and asks
 nothing.
@@ -93,7 +100,8 @@ answer that cannot take over, and it lasts a moment.
 sign-in it showed**:
 
 1. **Takers are serialized.** It takes a second lock, `.drydock-signin.takeover.lock`, with
-   `flock -n` (opened `<>` as well, and closed for `claude` like the first). If another taker holds
+   `flock -n` (opened `<>` as well, and closed, like the first, for every child the taker starts:
+   its `sleep`, its `flock -w 10` and its `claude`). If another taker holds
    it, it ends nothing and says *another sign-in is taking over*. So only one marker is ever being
    written, and it names the one taker that signals. It holds this lock until it has the sign-in
    lock or has given up.
@@ -237,8 +245,13 @@ unmeasured (Q3).
 - **`internal/wsclaude`:** the boot nonce, the launcher's probe and its `--web` argv, `Remove` on
   every end (by the argv it launched), the per-code mapping above, the New gate first in
   `newAfterSignIn`'s body, boot's `--end-web-except`, and their tests.
-- **`internal/workspace`:** the `withheld` job outcome and its message; **`web/`:** the reducer
-  ending the in-flight mark on it, as on `ok`.
+- **`internal/workspace`:** the `withheld` job outcome and its message. Today `JobEnd.event(failed
+  bool)` and `Store.EndJob` know only failed or not, so `ErrSignInRunning` would be written
+  `failed` at `warn`. The failed bit becomes the error itself, and `ErrSignInRunning` maps to
+  `withheld` at `info` before the cancelled and failed cases, with a test in `job_test.go`
+  (`TestEndJobOutcomes` gains the row; its control is any other error staying `failed`).
+- **`web/`:** the reducer ending the in-flight mark on `withheld`, as on `ok`, and the outcome
+  union (`'ok' | 'failed' | 'cancelled'`, in the types and the mock) gaining `'withheld'`.
 - **`internal/terminal`:** the ended sentences for `75`, `73` and `64`, and the package comment's
   paragraph on the per-workspace `KindSignIn`.
 - **The design:** decision 20's text and its choices, and *What the operator does*.
@@ -259,7 +272,7 @@ runs a real `claude auth login`.
 | A takeover signals one pid, never its caller | `go test ./feature` | A is started by a script with no job control (`bash -c`, no TTY). A takeover ends A's stand-in, and the script survives and sees the exit. **Control:** the stand-in records the SIGTERM. A holder file whose pid's start time does not match is never signalled; the control is one that matches |
 | Only a takeover is `75` | `go test ./feature` | SIGTERM to A's stand-in with no marker (a stray `kill`), and `--end <A's id>`: A exits `143`, not `75`, and sends one `SIGNIN-ENDED`. **Control:** a real takeover: `75`, the taker named, no `SIGNIN-ENDED` |
 | A marker without a signal is not a takeover | `go test ./feature` | Write a marker naming A's id and send no signal; A's stand-in then exits `0`: A exits `0` and sends one `SIGNIN-ENDED`. A taker whose `kill` fails leaves no marker. **Control:** a real takeover, marker and SIGTERM: `75` |
-| The lock outlives an interrupted `wait` | `go test ./feature` | A's stand-in ignores TERM and HUP and keeps running; send TERM, then HUP, to A's wrapper: the wrapper is still waiting, the lock is still held (B prompts), and once the stand-in exits `3` the wrapper exits `3`. **Control:** with the loop replaced by one bare `wait`, the wrapper exits early and B runs at once beside the stand-in |
+| The lock outlives an interrupted `wait` | `go test ./feature` | A's stand-in ignores TERM and HUP and keeps running; send TERM, then HUP, to A's wrapper: the wrapper is still waiting, the lock is still held (B prompts), and once the stand-in exits `3` the wrapper exits `3`. **Control:** with the loop replaced by one bare `wait`, the wrapper exits early and B runs at once beside the stand-in. **Reused-pid control:** the stand-in exits, and a stranger is started at its pid (`ns_last_pid` in a pid namespace of the test's own, or a pid-wrap loop): the wrapper exits at once with the stand-in's status and the lock is free, where a `kill -0` loop would spin |
 | A probe never makes a contender prompt | `go test ./feature` | `--probe` in a tight loop while B starts on a free lock, 50 rounds: B never prompts. **Control:** with A holding, B prompts every round |
 | A holder that is starting is not offered for takeover | `go test ./feature` | A holder file with no `claude` pid, or naming a dead wrapper, while the lock is held: B says *a sign-in is starting* and signals nothing. **Control:** once A's second write lands, B offers the takeover |
 | Two takeovers at once end only the one shown | `go test ./feature` | A runs; B and C take over concurrently, 20 rounds. Every round: A ended, exactly one of B or C wrote the marker and runs, and the other exits saying another sign-in is taking over or started, **without having signalled** (the stand-in records signals). Control: a single takeover's signal is recorded |
