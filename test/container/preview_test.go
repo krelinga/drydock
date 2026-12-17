@@ -109,6 +109,9 @@ func TestViteHMRThroughThePreviewProxy(t *testing.T) {
 	key := filepath.Join(dir, "app.pem")
 	os.WriteFile(key, githubtest.KeyPEM(t), 0o400)
 	cfg := config.Default()
+	// The shared mode, retired at serve's boundary (cmd/drydock) but still
+	// run by the server package until the flag goes (stage 3's PR 3).
+	cfg.ClaudeMode = config.ClaudeShared
 	cfg.DiskLimitPercent = 100
 	cfg.UIOrigin, cfg.UIHost, cfg.PreviewDomain = "https://drydock.test", "drydock.test", "drydock-preview.test"
 	cfg.DatabasePath = filepath.Join(dir, "drydock.db")

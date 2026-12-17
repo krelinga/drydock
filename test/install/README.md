@@ -29,13 +29,16 @@ What it covers:
 - `--vscode-ssh-host` (four malformed values refused with nothing changed or restarted; a good one
   kept in `drydock.env` and on drydock's command line, kept by a no-flag re-run that restarts
   nothing, and forgotten by `--no-vscode-ssh-host`);
-- `--claude-mode`: `shared` by default, in `drydock.env` and on drydock's command line; an upgrade
-  of a `drydock.env` from before the flag adds that one line and changes no other; a mode that is
-  neither refused, and one other than the recorded mode refused naming the switch, with nothing
-  changed or restarted; the switch as the refusal gives it (`drydock claude-mode` on the stopped
-  database, then the installer with the flag), kept by a no-flag re-run that restarts nothing;
-  and a first install in `per-workspace` recording it at its first start. The rollback's
-  unstartable release answers the installer's mode question by the installed binary;
+- the Claude Code mode, per-workspace only: a fresh host records `per-workspace`, with no mode in
+  `drydock.env`, the unit or drydock's command line; `--claude-mode` refused, whatever its value,
+  with nothing replaced or restarted; an upgrade of a v0.26.1 `drydock.env` and unit carrying the
+  mode succeeding, the new files carrying neither; a failed start rolled back from a unit without
+  the mode (the control) and *not* rolled back from one with it, the new binary and unit left and
+  the no-rollback sentence said, then fixed forward; a database recording `shared`, and one from
+  before migration 10 with an instance row (both written by the scenario's `python3`), refused
+  naming the switch on v0.26.1, with no file replaced, the database's bytes as they were and
+  nothing started, and the real database upgraded beside them. The rollback's unstartable release
+  answers the installer's read-only mode question by the installed binary;
 - previews on — a preview certificate without the wildcard failing the final check, then every
   preview URL `401` over the wildcard verified with `--cacert` whatever it carries (the UI
   session, a token, a forged preview cookie, the right password), two labels deep no host at all —
@@ -62,4 +65,8 @@ release rolled back to what was running), a failure after the key swap (drydock 
 - `live.sh --dir DIR vX.Y.Z` runs it against assets on disk, served the way GitHub serves them,
   and then as the README's **upgrade**: the release *Latest* on GitHub, with a password and a
   stored secret, upgraded by those assets with no flags (the session and the secret must survive).
+  When *Latest* recorded the shared Claude Code mode (v0.26.1), the upgrade is first refused with
+  nothing changed, then the runbook's *Upgrading to v0.27.0* step 1 is run on *Latest* (stop, its
+  `drydock claude-mode … per-workspace`, its own installer again with `--claude-mode
+  per-workspace`) before the upgrade, which must leave no mode in `drydock.env` or the unit.
   The release workflow's `verify` job runs this on the draft's assets.

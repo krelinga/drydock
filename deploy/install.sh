@@ -95,13 +95,6 @@ Install or upgrade Drydock. Run as root.
                         each running workspace then has an Open in VS Code link.
                         That user needs Docker access here. Kept for later runs.
   --no-vscode-ssh-host  forget a --vscode-ssh-host given earlier (no link)
-  --claude-mode MODE    how workspaces run Claude Code: shared (the default: one
-                        login, from Settings, for every workspace) or
-                        per-workspace (each workspace signs in, and runs its
-                        session, on its own card). Kept for later runs. The
-                        first start records it; changing it later is a clean
-                        slate, refused until the database has been switched
-                        with drydock claude-mode (the installer says how).
   --github-app-id ID    the GitHub App's numeric App ID (not its Client ID)  } for the
   --github-app-key PATH its private key (.pem); copied to                  } repository
                         /etc/drydock/github-app.pem, mode 0400, owned by     } list; the
@@ -206,7 +199,9 @@ load_config() {
 		DRYDOCK_GITHUB_APP_ID) : "${APP_ID:=$value}" ;;
 		DRYDOCK_CA_CERT) : "${CA_CERT:=$value}" ;;
 		DRYDOCK_VSCODE_SSH_HOST) : "${VSCODE_SSH_HOST:=$value}" ;;
-		DRYDOCK_CLAUDE_MODE) : "${CLAUDE_MODE:=$value}" ;;
+		# DRYDOCK_CLAUDE_MODE, written up to v0.26.1, is ignored: v0.27.0
+		# runs only the per-workspace mode, and the file is rewritten
+		# without it.
 		esac
 	done <"$CONF"
 	if [ "${NO_VSCODE_SSH_HOST:-0}" = 1 ]; then
@@ -245,13 +240,6 @@ validate_config() {
 		die "a first install needs --ui-host, --cert and --key"
 	fi
 	lowercase UI_HOST --ui-host
-	# An install from before the flag ran the shared mode, so that is the
-	# default, and a re-run without the flag keeps what drydock.env says.
-	: "${CLAUDE_MODE:=shared}"
-	case "$CLAUDE_MODE" in
-	shared | per-workspace) ;;
-	*) die "--claude-mode must be shared or per-workspace, not \"$CLAUDE_MODE\"" ;;
-	esac
 	lowercase PREVIEW_DOMAIN --preview-domain
 	[[ "$UI_HOST" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] ||
 		die "--ui-host must be a bare hostname such as drydock.example.com, not \"$UI_HOST\""
@@ -439,14 +427,15 @@ plan_key_replacement() {
 	KEY_ACTION=replace
 }
 
-# plan_claude_mode refuses a --claude-mode other than the one the database
-# recorded at its first start, before anything is replaced: serve would
-# refuse to boot on it, and the switch is a clean slate the operator makes
-# (per-workspace-claude design, *Operations*). The recorded mode is asked of
-# the binary this run installs, as drydock, read-only (`drydock claude-mode`
-# with no mode): beside a running server, with no migration, and anything it
-# cannot read is a refusal, never a guess. No database yet (a first install)
-# has recorded nothing, and the first start records the flag.
+# plan_claude_mode refuses a database that recorded the shared Claude Code
+# mode, before anything is replaced: v0.27.0 runs only the per-workspace mode
+# and refuses to boot on one, and the switch is made on v0.26.1, whose setter
+# and installer still run (per-workspace-claude design, *Stage 3, as
+# planned*). The recorded mode is asked of the binary this run installs, as
+# drydock, read-only (`drydock claude-mode` with no argument): beside a
+# running server, with no migration, and anything it cannot read is a
+# refusal, never a guess. No database yet (a first install) has recorded
+# nothing, and the first start records per-workspace.
 plan_claude_mode() {
 	[ -e "$DB" ] || return 0
 	local recorded errf why
@@ -458,12 +447,10 @@ plan_claude_mode() {
 	fi
 	rm -f "$errf"
 	case "$recorded" in
-	"") return 0 ;; # never started on: the first start records the flag
-	shared | per-workspace) ;;
+	"" | per-workspace) return 0 ;;
+	shared) die "This database records the shared Claude Code mode, which this Drydock no longer runs. On v0.26.1: push your work, delete every workspace, stop Drydock, run \`drydock claude-mode --db $DB per-workspace\`, run v0.26.1's installer again from its versioned URL with \`--claude-mode per-workspace\`, then upgrade. See docs/deploy/first-deployment.md#upgrading-to-v0270. Nothing was changed." ;;
 	*) die "drydock claude-mode answered \"$recorded\", which is no mode. Nothing was changed." ;;
 	esac
-	[ "$recorded" = "$CLAUDE_MODE" ] ||
-		die "--claude-mode $CLAUDE_MODE is not the mode this Drydock recorded, $recorded, and switching is a clean slate. To switch: push your work and delete every workspace in Drydock's UI; run sudo systemctl stop drydock; run sudo runuser -u drydock -- drydock claude-mode --db $DB $CLAUDE_MODE; then run this installer again with --claude-mode $CLAUDE_MODE. To stay in $recorded, run it with --claude-mode $recorded. Nothing was changed."
 }
 
 # install_secrets_key carries out plan_secrets_key's decision. The key is
@@ -640,7 +627,6 @@ DRYDOCK_PREVIEW_KEY=${PREVIEW_KEY:-}
 DRYDOCK_GITHUB_APP_ID=${APP_ID:-}
 DRYDOCK_CA_CERT=${CA_CERT:-}
 DRYDOCK_VSCODE_SSH_HOST=${VSCODE_SSH_HOST:-}
-DRYDOCK_CLAUDE_MODE=$CLAUDE_MODE
 EOF
 }
 
@@ -673,7 +659,6 @@ ExecStart=/usr/local/bin/drydock serve \\
   --ui-host=\${DRYDOCK_UI_HOST} \\
   --preview-domain=\${DRYDOCK_PREVIEW_DOMAIN} \\
   --vscode-ssh-host=\${DRYDOCK_VSCODE_SSH_HOST} \\
-  --claude-mode=\${DRYDOCK_CLAUDE_MODE} \\
   --socket-group=drydock \\
   --secrets-key=$SECRETS_KEY$app_flags
 # /run/drydock holds the sockets: group drydock, so Caddy (a supplementary
@@ -880,6 +865,14 @@ start_drydock() {
 		return 0
 	fi
 	journalctl -u drydock -n 20 --no-pager >&2 || true
+	# No rollback across the retirement of the shared mode: the unit being
+	# replaced passed --claude-mode (v0.26.1 and earlier), and the old
+	# binary cannot run a database v0.27.0 has started on, so nothing is
+	# restored and the operator fixes forward (first-deployment.md,
+	# *Upgrading to v0.27.0*).
+	if [ -f "$UNIT.previous" ] && grep -qF -- '--claude-mode=' "$UNIT.previous"; then
+		die "drydock $NEW_VERSION did not start, and is left installed: there is no rollback to an older release from this upgrade (see the log above, and docs/deploy/first-deployment.md#upgrading-to-v0270)."
+	fi
 	if { [ "${BINARY_CHANGED:-0}" = 1 ] || [ "$RESTART_STALE" = 1 ]; } && [ -x "$BIN.previous" ]; then
 		warn "drydock $NEW_VERSION did not start; rolling back to $OLD_VERSION"
 		mv -f "$BIN.previous" "$BIN"
@@ -1047,7 +1040,9 @@ main() {
 		--no-ca-cert) NO_CA_CERT=1; shift ;;
 		--vscode-ssh-host) VSCODE_SSH_HOST="${2:?--vscode-ssh-host needs a value}"; shift 2 ;;
 		--no-vscode-ssh-host) NO_VSCODE_SSH_HOST=1; shift ;;
-		--claude-mode) CLAUDE_MODE="${2:?--claude-mode needs a value}"; shift 2 ;;
+		# Refused at once, whatever its value: before anything is
+		# downloaded or replaced.
+		--claude-mode) die "--claude-mode was removed in v0.27.0, which runs only the per-workspace mode: run this again without it (with Ansible, remove the task's \`--claude-mode\` argument and \`drydock_claude_mode\`)." ;;
 		--github-app-id) APP_ID="${2:?--github-app-id needs a value}"; shift 2 ;;
 		--github-app-key) APP_KEY_SRC="${2:?--github-app-key needs a value}"; shift 2 ;;
 		--secrets-key) SECRETS_KEY_SRC="${2:?--secrets-key needs a value}"; shift 2 ;;
@@ -1088,7 +1083,6 @@ main() {
 	[ "${NO_CA_CERT:-0}" = 1 ] && args+=(--no-ca-cert)
 	[ -n "${VSCODE_SSH_HOST:-}" ] && args+=(--vscode-ssh-host "$VSCODE_SSH_HOST")
 	[ "${NO_VSCODE_SSH_HOST:-0}" = 1 ] && args+=(--no-vscode-ssh-host)
-	[ -n "${CLAUDE_MODE:-}" ] && args+=(--claude-mode "$CLAUDE_MODE")
 	[ -n "${APP_ID:-}" ] && args+=(--github-app-id "$APP_ID")
 	[ -n "${APP_KEY_SRC:-}" ] && args+=(--github-app-key "$APP_KEY_SRC")
 	[ -n "${SECRETS_KEY_SRC:-}" ] && args+=(--secrets-key "$SECRETS_KEY_SRC")

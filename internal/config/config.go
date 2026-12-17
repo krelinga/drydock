@@ -20,10 +20,13 @@
 // it to [user@]host[:port], since it is spliced into a URL, and the installer
 // asks the same function through `drydock check-vscode-ssh-host`.
 //
-// ClaudeMode (--claude-mode, shared or per-workspace) is recorded at first run
-// like LabelPrefix (store.ClaimInstance) and changed only by `drydock
-// claude-mode` while Drydock is stopped and no workspace exists: the two
-// layouts share nothing, so a switch is a clean slate.
+// ClaudeMode (--claude-mode) is recorded at first run like LabelPrefix
+// (store.ClaimInstance). Its default is per-workspace, the only mode serve
+// runs: the shared mode was retired after v0.26.1, and cmd/drydock refuses
+// it at its boundaries (a --claude-mode shared, a database that recorded
+// it, any argument to `drydock claude-mode`). Validate, ParseClaudeMode and
+// ClaimInstance still accept shared until the flag itself goes
+// (per-workspace-claude design, *Stage 3, as planned*).
 package config
 
 import (
@@ -204,8 +207,8 @@ type Config struct {
 	// own login and one conversation in tmux. Recorded at first run, like
 	// LabelPrefix, and a boot with another is refused
 	// (store.ClaimInstance): the two layouts share no containers, rows or
-	// volumes, so the switch is a clean slate, made by `drydock
-	// claude-mode` while no workspace exists.
+	// volumes. The default is ClaudePerWorkspace; serve refuses
+	// ClaudeShared (cmd/drydock), retired after v0.26.1.
 	ClaudeMode ClaudeMode
 
 	// VSCodeSSHHost is where the operator's VS Code reaches this server
@@ -277,11 +280,13 @@ func (h SSHHost) String() string {
 type ClaudeMode string
 
 const (
-	// ClaudeShared is today's layout and the default: one login on the
-	// shared volume (ClaudeVolume) for every workspace.
+	// ClaudeShared is the retired layout: one login on the shared volume
+	// (ClaudeVolume) for every workspace. serve refuses it; it is still
+	// spelled here for the package tests that build it, until the flag
+	// goes.
 	ClaudeShared ClaudeMode = "shared"
 	// ClaudePerWorkspace gives each workspace a config volume and a login
-	// of its own (per-workspace-claude design, stage 2).
+	// of its own (per-workspace-claude design, stage 2): the default.
 	ClaudePerWorkspace ClaudeMode = "per-workspace"
 )
 
@@ -368,7 +373,7 @@ func Default() Config {
 		ProvisionTimeout: 30 * time.Minute,
 		CleanupImage:     DefaultCleanupImage,
 
-		ClaudeMode:             ClaudeShared,
+		ClaudeMode:             ClaudePerWorkspace,
 		ClaudeVolume:           DefaultClaudeVolume,
 		ClaudeBaseImage:        DefaultClaudeBaseImage,
 		IdentityInterval:       6 * time.Hour,

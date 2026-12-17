@@ -31,7 +31,8 @@ broken="$work/broken/drydock"
 mkdir -p "$broken"
 tar -xzf "$work/releases/v0.0.3/drydock_linux_$arch.tar.gz" -C "$work/broken"
 # It cannot serve, but answers the installer's read-only question of the
-# recorded Claude Code mode as a release does, by a real release on the host
+# recorded Claude Code mode (`drydock claude-mode --db`, which takes no
+# argument) as a release does, by a real release on the host
 # that is not itself (the stub may be the installed file, after an
 # interrupted run), so the run reaches the start that fails.
 cat >"$broken/drydock" <<'EOF'

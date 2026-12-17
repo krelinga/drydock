@@ -522,57 +522,123 @@ check "control: drydock was running before the re-run" [ "$pid_d" != 0 ]
 check "and the re-run restarts nothing" [ "$(mainpid drydock)" = "$pid_d" ]
 check "and leaves /etc/drydock as it was" [ "$(stat -c '%U %G %a' /etc/drydock)" = "root root 755" ]
 
-section "the Claude Code mode (--claude-mode)"
+section "the Claude Code mode: per-workspace only"
 DB=/var/lib/drydock/drydock.db
 ENV=/etc/drydock/drydock.env
+UNITF=/etc/systemd/system/drydock.service
 cmdline() { tr '\0' ' ' </proc/"$(mainpid drydock)"/cmdline; }
-check "control: an install with no flag records shared" grep -qx "DRYDOCK_CLAUDE_MODE=shared" "$ENV"
-check "and starts drydock with it" grep -q -- "--claude-mode=shared " <<<"$(cmdline)"
-check "the recorded mode is read beside the running server" \
-	[ "$(runuser -u drydock -- drydock claude-mode --db "$DB")" = shared ]
+lacks() { ! grep -q "$@"; }
+# What the installed files and binary are, to say a refusal replaced nothing.
+installed() { sha256sum "$ENV" "$UNITF" /usr/local/bin/drydock; }
+check "a fresh host records per-workspace, read beside the running server" \
+	[ "$(runuser -u drydock -- drydock claude-mode --db "$DB")" = per-workspace ]
+check "drydock.env carries no mode" lacks '^DRYDOCK_CLAUDE_MODE=' "$ENV"
+check "nor does the unit" lacks -F -- '--claude-mode' "$UNITF"
+check "and drydock runs without the flag" lacks -F -- '--claude-mode' <<<"$(cmdline)"
 
-# An upgrade of an install from before the flag: its drydock.env has no line
-# for it, and a no-flag run keeps shared, adding that one line and changing
-# no other byte.
-sed -i '/^DRYDOCK_CLAUDE_MODE=/d' "$ENV"
-cp -p "$ENV" /root/env.before-mode
-install v0.0.2
-check "an upgrade with no flag succeeds" [ "$rc" = 0 ] || printf '%s\n' "$out"
-check "it adds the mode, shared" grep -qx "DRYDOCK_CLAUDE_MODE=shared" "$ENV"
-check "and changes no other line" diff <(grep -v '^DRYDOCK_CLAUDE_MODE=' "$ENV") /root/env.before-mode
-check "drydock runs in shared" grep -q -- "--claude-mode=shared " <<<"$(cmdline)"
-
-conf_before=$(sha256sum "$ENV" /etc/systemd/system/drydock.service)
+# --claude-mode is gone: refused, whatever its value, before anything changes.
+conf_before=$(installed)
 pid_m=$(mainpid drydock)
-install v0.0.2 --claude-mode sideways
-check "a mode that is neither is refused" refused_saying "--claude-mode must be shared or per-workspace"
-install v0.0.2 --claude-mode per-workspace
-check "a mode other than the recorded one is refused" \
-	refused_saying "--claude-mode per-workspace is not the mode this Drydock recorded, shared"
-check "and says how to switch" refused_saying "run sudo runuser -u drydock -- drydock claude-mode --db $DB per-workspace"
-check "and the refusals changed no file" [ "$(sha256sum "$ENV" /etc/systemd/system/drydock.service)" = "$conf_before" ]
+for m in per-workspace shared; do
+	install v0.0.4 --claude-mode "$m"
+	check "--claude-mode $m is refused" refused_saying "--claude-mode was removed in v0.27.0"
+	check "and it says to drop drydock_claude_mode with Ansible" grep -qF 'drydock_claude_mode' <<<"$out"
+done
+check "control: drydock was running" [ "$pid_m" != 0 ]
+check "the refusals replaced no file" [ "$(installed)" = "$conf_before" ]
 check "and restarted nothing" [ "$(mainpid drydock)" = "$pid_m" ]
 
-# The switch, exactly as the refusal says it (there is no workspace to delete).
-systemctl stop drydock
-check "drydock claude-mode switches the stopped database" \
-	grep -q "The Claude Code mode is now per-workspace" <<<"$(runuser -u drydock -- drydock claude-mode --db "$DB" per-workspace)"
-install v0.0.2 --claude-mode per-workspace
-check "control: the installer then accepts the mode" [ "$rc" = 0 ] || printf '%s\n' "$out"
-check "it is kept in drydock.env" grep -qx "DRYDOCK_CLAUDE_MODE=per-workspace" "$ENV"
-check "drydock runs in it" grep -q -- "--claude-mode=per-workspace " <<<"$(cmdline)"
-check "and serves" [ "$(status "https://$UI/api/auth/session")" = 401 ]
-pid_m=$(mainpid drydock)
-install v0.0.2
-check "a re-run with no flag keeps per-workspace" grep -qx "DRYDOCK_CLAUDE_MODE=per-workspace" "$ENV"
-check "and restarts nothing" [ "$(mainpid drydock)" = "$pid_m" ]
+# An install v0.26.1 left in the per-workspace mode: its drydock.env says the
+# mode, and its unit passes it to serve (this tree's serve still takes the flag).
+seed_mode() {
+	printf 'DRYDOCK_CLAUDE_MODE=per-workspace\n' >>"$ENV"
+	# shellcheck disable=SC2016 # the unit's own ${…}, for systemd
+	awk '{ print } /^  --socket-group=drydock \\$/ { print "  --claude-mode=${DRYDOCK_CLAUDE_MODE} \\" }' "$UNITF" >/root/unit.seeded
+	cat /root/unit.seeded >"$UNITF"
+	systemctl daemon-reload
+	systemctl restart drydock
+	# A simple unit's restart returns at the fork, not the exec: wait (bounded)
+	# for the new process to be serve, so its command line is read, not the fork's.
+	for _ in $(seq 100); do
+		grep -q -- ' serve ' <<<"$(cmdline 2>/dev/null)" && break
+		sleep 0.1
+	done
+}
+seed_mode
+check "control: the old unit passes the mode" grep -q -- "--claude-mode=per-workspace " <<<"$(cmdline)"
+install v0.0.4
+check "an upgrade of an old env and unit carrying the mode succeeds" [ "$rc" = 0 ] || printf '%s\n' "$out"
+check "the binary is v0.0.4" [ "$(drydock version)" = v0.0.4 ]
+check "the new drydock.env carries no mode" lacks '^DRYDOCK_CLAUDE_MODE=' "$ENV"
+check "nor the new unit" lacks -F -- '--claude-mode' "$UNITF"
+check "and drydock runs without the flag" lacks -F -- '--claude-mode' <<<"$(cmdline)"
 
-# A first install in the per-workspace mode records it at the first start.
-forget_drydock
-install v0.0.2 --ui-host "$UI" --cert /etc/ssl/drydock/ui.pem --key /etc/ssl/drydock/ui.key --ca-cert "$CA" \
-	--claude-mode per-workspace
-check "a first install in per-workspace succeeds" [ "$rc" = 0 ] || printf '%s\n' "$out"
-check "its first start recorded per-workspace" [ "$(runuser -u drydock -- drydock claude-mode --db "$DB")" = per-workspace ]
+# A failed start between two releases of this tree still rolls back the
+# binary and the unit: the unit it replaced carried no --claude-mode=. (The
+# unit kept from the upgrade just above, which did, is not the one asked.)
+install v0.0.3
+check "control: a failed start from a unit without the mode is rolled back" refused_saying "rolled back to v0.0.4"
+check "the binary is v0.0.4 again" [ "$(drydock version)" = v0.0.4 ]
+check "and drydock is running" systemctl is-active --quiet drydock
+# The same failed start over a unit that carried the mode — an upgrade from
+# v0.26.1 — rolls nothing back: that release cannot run a migrated database.
+seed_mode
+install v0.0.3
+check "a failed start over a unit with the mode is not rolled back" \
+	refused_saying "there is no rollback to an older release from this upgrade"
+check "it does not say it rolled back" lacks "rolled back" <<<"$out"
+check "the new binary stays" [ "$(drydock version)" = v0.0.3 ]
+check "and so does the new unit" lacks -F -- '--claude-mode' "$UNITF"
+# Not is-active: systemd restarts the unstartable stub on failure, so it is
+# briefly active between its failures. Nothing serves, which is the point.
+check "and nothing serves" [ "$(status "https://$UI/api/auth/session")" != 401 ]
+install v0.0.2
+check "fixed forward, the next release starts" [ "$rc" = 0 ] || printf '%s\n' "$out"
+check "and serves" [ "$(status "https://$UI/api/auth/session")" = 401 ]
+
+# A database that recorded shared is refused before anything is replaced:
+# one v0.26.1 left, and one from before migration 10 (which added the column)
+# with an instance row, which ran shared. Each is the live database, with
+# drydock stopped; the control is the real one, which neither refusal touched.
+systemctl stop drydock
+cp -p "$DB" /root/drydock.db.real
+python3 - /root/drydock.db.real /root/fix-shared.db /root/fix-pre10.db <<'PY'
+import shutil, sqlite3, sys
+real, shared, pre10 = sys.argv[1:]
+shutil.copy(real, shared)
+c = sqlite3.connect(shared)
+c.execute("UPDATE instance SET claude_mode = 'shared'")
+c.commit()
+c.close()
+c = sqlite3.connect(pre10)
+c.executescript("""
+CREATE TABLE instance (id INTEGER PRIMARY KEY CHECK (id = 1), label_prefix TEXT NOT NULL, created_at TEXT NOT NULL);
+INSERT INTO instance VALUES (1, 'drydock', '2026-01-01T00:00:00Z');
+PRAGMA user_version = 9;
+""")
+c.close()
+PY
+# Not install(1) by name: install() is the scenario's own.
+put_db() { command install -o drydock -g drydock -m 0600 "$1" "$DB" && rm -f "$DB-wal" "$DB-shm"; }
+conf_before=$(installed)
+for f in shared pre10; do
+	put_db "/root/fix-$f.db"
+	check "control ($f): the database reads shared" [ "$(runuser -u drydock -- drydock claude-mode --db "$DB")" = shared ]
+	db_before=$(sha256sum "$DB")
+	install v0.0.4
+	check "a database recording shared ($f) is refused" refused_saying \
+		"This database records the shared Claude Code mode, which this Drydock no longer runs. On v0.26.1:"
+	check "naming the database in the switch" grep -qF "run \`drydock claude-mode --db $DB per-workspace\`" <<<"$out"
+	check "and the runbook, and that nothing was changed" grep -qF "upgrading-to-v0270. Nothing was changed." <<<"$out"
+	check "it replaced no file" [ "$(installed)" = "$conf_before" ]
+	check "it left the database as it was" [ "$(sha256sum "$DB")" = "$db_before" ]
+	check "and started nothing" bash -c '! systemctl is-active --quiet drydock'
+done
+put_db /root/drydock.db.real
+install v0.0.4
+check "control: the same upgrade over the per-workspace database succeeds" [ "$rc" = 0 ] || printf '%s\n' "$out"
+check "the binary is v0.0.4" [ "$(drydock version)" = v0.0.4 ]
+check "and it still records per-workspace" [ "$(runuser -u drydock -- drydock claude-mode --db "$DB")" = per-workspace ]
 
 section "the secrets master key from a file (--secrets-key)"
 forget_drydock

@@ -12,46 +12,35 @@ import (
 	"github.com/krelinga/drydock/internal/store"
 )
 
-// claudeMode prints the recorded Claude Code mode, or changes it. The change
-// is the per-workspace-claude design's switch (*Operations*): a clean slate
-// in either direction, so it is refused while any workspace exists, and it
-// holds the instance lock, so it is refused while Drydock runs. Nothing is
-// carried over: the shared volume is left for the operator to remove by hand
-// (decision 8).
+// claudeMode prints the recorded Claude Code mode, and nothing else. The
+// setter the switch between modes used (per-workspace-claude design,
+// *Operations*) is retired with the shared mode: an argument is refused,
+// naming v0.26.1 (lastSharedRelease), whose setter still runs and knows the
+// database's schema. The print may say shared: the installer asks it to
+// refuse such a database before it replaces anything.
 func claudeMode(args []string, stdout, stderr io.Writer) int {
 	dbPath := config.Default().DatabasePath
 	fs := flag.NewFlagSet("claude-mode", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&dbPath, "db", dbPath, "SQLite database path")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: drydock claude-mode [--db path] [shared|per-workspace]")
+		fmt.Fprintln(stderr, "usage: drydock claude-mode [--db path]")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if fs.NArg() > 1 {
-		fs.Usage()
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "drydock claude-mode: %s\n", retiredSharedMode(dbPath))
 		return 2
 	}
-	var want config.ClaudeMode
-	if fs.NArg() == 1 {
-		m, err := config.ParseClaudeMode(fs.Arg(0))
-		if err != nil {
-			fmt.Fprintf(stderr, "drydock claude-mode: %v\n", err)
-			return 2
-		}
-		want = m
-	}
 
-	// Never a new database: store.Open would create, migrate and lock one,
-	// root's when run under sudo, where Drydock's own must be. A mode for
-	// a database no server has started on is the first serve's flag.
-	// Both forms: a mistyped --db must never become a new, empty database
-	// that answers "no mode recorded".
+	// Never a new database: a mistyped --db must never answer "no mode
+	// recorded" (or leave a file, root's under sudo, where Drydock's own
+	// must be).
 	if st, err := os.Stat(dbPath); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintf(stderr, "drydock claude-mode: there is no database at %s: give Drydock's own with --db, or, before the first start, pass --claude-mode to drydock serve instead\n", dbPath)
+			fmt.Fprintf(stderr, "drydock claude-mode: there is no database at %s: give Drydock's own with --db\n", dbPath)
 		} else {
 			fmt.Fprintf(stderr, "drydock claude-mode: %v\n", err)
 		}
@@ -60,44 +49,7 @@ func claudeMode(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "drydock claude-mode: %s is not a database file: give Drydock's own with --db\n", dbPath)
 		return 1
 	}
-
-	ctx := context.Background()
-	if want == "" {
-		return printClaudeMode(ctx, dbPath, stdout, stderr)
-	}
-	// With the instance lock: a running server keeps the mode it booted in.
-	db, err := store.Open(ctx, dbPath)
-	if errors.Is(err, store.ErrLocked) {
-		fmt.Fprintln(stderr, "drydock claude-mode: Drydock is running against this database; stop it first (systemctl stop drydock)")
-		return 1
-	}
-	if err != nil {
-		fmt.Fprintf(stderr, "drydock claude-mode: %v\n", err)
-		return 1
-	}
-	defer db.Close()
-	have, err := db.ClaudeMode(ctx)
-	if err != nil {
-		fmt.Fprintf(stderr, "drydock claude-mode: %v\n", err)
-		return 1
-	}
-	changed, err := db.SetClaudeMode(ctx, string(want))
-	var we *store.WorkspacesExistError
-	switch {
-	case errors.As(err, &we):
-		fmt.Fprintf(stderr, "drydock claude-mode: %d workspace(s) exist. Switching the Claude Code mode is a clean slate: push your work, delete every workspace in Drydock's UI, then run this again.\n", we.Count)
-		return 1
-	case err != nil:
-		fmt.Fprintf(stderr, "drydock claude-mode: %v\n", err)
-		return 1
-	case have == "":
-		fmt.Fprintf(stdout, "No mode is recorded yet: the first drydock serve records its --claude-mode, so start it with --claude-mode %s.\n", want)
-	case !changed:
-		fmt.Fprintf(stdout, "The Claude Code mode is already %s.\n", want)
-	default:
-		fmt.Fprintf(stdout, "The Claude Code mode is now %s. Start Drydock with --claude-mode %s.\n", want, want)
-	}
-	return 0
+	return printClaudeMode(context.Background(), dbPath, stdout, stderr)
 }
 
 // printClaudeMode prints the recorded mode, the one word alone on stdout, so
@@ -118,7 +70,7 @@ func printClaudeMode(ctx context.Context, dbPath string, stdout, stderr io.Write
 		return 1
 	}
 	if have == "" {
-		fmt.Fprintln(stderr, "No mode is recorded yet: the first drydock serve records its --claude-mode.")
+		fmt.Fprintln(stderr, "No mode is recorded yet: the first drydock serve records per-workspace.")
 		return 0
 	}
 	fmt.Fprintln(stdout, have)

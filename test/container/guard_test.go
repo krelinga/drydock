@@ -73,6 +73,9 @@ func TestTheGuardRefusesAMovedTag(t *testing.T) {
 	key := filepath.Join(dir, "app.pem")
 	os.WriteFile(key, githubtest.KeyPEM(t), 0o400)
 	cfg := config.Default()
+	// The shared mode, retired at serve's boundary (cmd/drydock) but still
+	// run by the server package until the flag goes (stage 3's PR 3).
+	cfg.ClaudeMode = config.ClaudeShared
 	cfg.UIOrigin, cfg.UIHost = "https://drydock.test", "drydock.test"
 	cfg.DatabasePath = filepath.Join(dir, "drydock.db")
 	cfg.APISocket, cfg.PreviewSocket = filepath.Join(dir, "http.sock"), filepath.Join(dir, "preview.sock")

@@ -33,7 +33,10 @@ and verifies the release tarball and runs the copy inside; from the tarball it i
 - A `drydock` whose `/proc/<pid>/exe` is not the installed file (`-ef`: an interrupted run) is
   restarted, reported by the version it was really running, and copied as `drydock.previous` for
   the rollback; a run never says *current* unless the process runs the installed file. A rollback
-  restores the previous unit with the previous binary.
+  restores the previous unit with the previous binary — never when the unit being replaced passed
+  `--claude-mode` (v0.26.1 and earlier): that release cannot run a database the new one started
+  on, so the new binary and unit are left, and the run says there is no rollback from this
+  upgrade (runbook *Upgrading to v0.27.0*).
 - It requires Docker and the devcontainer CLI (Node 20+) on the service's `PATH` and installs
   neither. It adds `drydock` to the `docker` group — root by another name, design §13.4 — and
   gives the unit `ReadWritePaths=/srv/drydock/ws` and `RuntimeDirectoryPreserve=yes`, so
@@ -63,13 +66,14 @@ and verifies the release tarball and runs the copy inside; from the tarball it i
   off); `--no-vscode-ssh-host` forgets it. A value serve would refuse is refused before anything is
   installed, by the bundle's own binary (`drydock check-vscode-ssh-host`), never a shell copy of
   the rule.
-- `--claude-mode shared|per-workspace` is kept in `drydock.env` as `DRYDOCK_CLAUDE_MODE` and passed
-  to `drydock serve --claude-mode`; `shared` when neither gives one, which is what every install
-  from before the flag ran, so a no-flag upgrade adds that one line and changes nothing else. With
-  a database already there, the mode it recorded is asked of the staged binary, as `drydock`,
-  read-only (`drydock claude-mode --db …` with no mode: one word on stdout, nothing when none is
-  recorded, an error for anything it cannot read), and a different one is refused with nothing
-  changed, the refusal naming the runbook's switch (§8.10). The installer never runs the switch.
+- There is one Claude Code mode, per-workspace, so there is no mode setting: `--claude-mode` (removed
+  in v0.27.0) is refused, whatever its value, and a `DRYDOCK_CLAUDE_MODE` line an earlier release
+  kept in `drydock.env` is dropped, as is the unit's flag. With a database already there, the mode
+  it recorded is asked of the staged binary, as `drydock`, read-only (`drydock claude-mode --db …`:
+  one word on stdout, nothing when none is recorded, `shared` for a database from before the mode
+  was recorded that has run, an error for anything it cannot read), and `shared` is refused with
+  nothing changed, the refusal naming the switch on v0.26.1 (runbook *Upgrading to v0.27.0*). The
+  installer never switches a database.
 - **The final check** — a `401` from `/api/auth/session` through Caddy, and with previews on a
   `302` from `https://drydock-check.<preview-domain>/` to its own `/.drydock/denied` (curl's
   `%{redirect_url}`), since `drydock-check` is never a slug — verifies TLS against `--ca-cert` (a
