@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.26.1](https://github.com/krelinga/drydock/compare/v0.26.0...v0.26.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* the session wrapper never misses an End that lands as it parks ([#270](https://github.com/krelinga/drydock/issues/270)) ([e75df12](https://github.com/krelinga/drydock/commit/e75df12080dd6241b09decea8799fb074d07fe42))
+
 ## [0.26.0](https://github.com/krelinga/drydock/compare/v0.25.0...v0.26.0) (2026-12-17)
 
 
