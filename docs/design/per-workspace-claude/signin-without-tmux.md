@@ -5,7 +5,7 @@
 choices under it, and bring back for the per-workspace mode what
 [S2](per-workspace-claude-design.md#stage-1-as-decided) decided for stage 1: Drydock's own PTY,
 not tmux, keeps a sign-in alive. *View session*, the session and `drydock attach` are unchanged.
-Decision 19 gains one gate: it presses New only while no sign-in is running.
+Decision 19 gains one best-effort gate: it presses New only while no sign-in is running.
 
 ## The proposal
 
@@ -29,28 +29,46 @@ and apk, `util-linux-core` on dnf, and only when `command -v flock` fails. There
 fallback, because a `mkdir` lock outlives a SIGKILL, and a stale lock is what this design exists to
 avoid.
 
-`drydock signin` works in this order:
+`drydock signin` (bash) works in this order:
 
 1. **Open without truncating.** It opens the lock with `exec 9<>"$lock"`, never `9>`. Nothing is
    ever written into the lock file, so a contender cannot damage anything there.
-2. **Decide "held" by the lock.** A failed `flock -n 9` means a sign-in is running; that is the
-   only test. The holder's details are in a separate file, `.drydock-signin.holder`, which is only
-   ever read for the prompt and checked before any signal.
-3. **Write the holder only after the lock is taken.** The holder file is written to a temporary
-   file and renamed into place, so a reader never sees half a line. It holds:
-   - the **id**: `web-<relay id>` for the web page, `tty-<random>` for a terminal;
+2. **Decide "held" by the lock, and never by a moment's probe.** A failed `flock -n 9` is retried
+   once as `flock -w 1 9`. Only if that fails too is a sign-in running. `--probe` holds the lock
+   for microseconds; a real holder holds it for as long as a login takes, so the retry means a
+   probe never makes a contender prompt over a stale holder or report a spurious *another sign-in
+   started*. `--end`, `--end-web-except` and the takeover's re-read never take the lock at all:
+   they act only on a holder file whose recorded pid and start time match a live process.
+3. **Write the holder in two steps, after the lock is taken.** The holder's details are in a
+   separate file, `.drydock-signin.holder`, always written to a temporary file and renamed into
+   place, so a reader never sees half a line. The first write, before `claude` starts, holds:
+   - the **id**: `web-<boot nonce>-<relay id>` for the web page (see *Boot* below), or
+     `tty-<random>` for a terminal;
    - its origin;
-   - the pid and start time (`/proc/<pid>/stat` field 22) of the wrapper;
-   - the pid and start time of the wrapper's `claude`.
+   - the pid and start time (`/proc/<pid>/stat` field 22) of the wrapper.
+
+   The second write adds the pid and start time of the wrapper's `claude`. The wrapper removes the
+   file before it exits, while it still holds the lock.
 4. **Only the wrapper holds the lock.** The wrapper starts `claude` as a child with
-   `claude 9>&- 0<&0 & wait`, which closes fd 9 for `claude` and everything it starts. A background
-   updater (decision 11), or any other child that outlives `claude`, therefore holds no lock. The
-   wrapper keeps the lock until `claude` has returned and the wrapper has exited. A SIGKILL, a lost
-   `docker exec` client or a crash of the wrapper releases the lock, and nothing ever reaps one.
-5. **Clean up a previous holder's leftovers.** Right after taking the lock, if the holder file
-   names a `claude` that is still alive (same pid *and* start time), it ends that `claude` first.
-   That `claude` is one whose wrapper was killed. It also removes any takeover marker left from
-   before (see below).
+   `claude 9>&- 0<&0 &` and keeps `pid=$!`. `9>&-` closes fd 9 for `claude` and everything it
+   starts, so a background updater (decision 11), or any other child that outlives `claude`,
+   holds no lock. `0<&0` overrides the `/dev/null` stdin that bash gives a background job, and
+   `claude` stays in the wrapper's process group, so it is still the terminal's foreground job.
+5. **Wait until `claude` is reaped, not until `wait` returns.** The wrapper traps HUP, INT and
+   TERM only to note them; a trapped signal makes `wait` return early while `claude` still runs.
+   So it loops `while kill -0 "$pid" 2>/dev/null; do wait "$pid"; done`, then runs one more
+   `wait "$pid"`, which returns the reaped `claude`'s own status (bash keeps it). Only then does it
+   remove the holder file and exit, which releases the lock. So the lock is held exactly as long as
+   `claude` lives, and the wrapper's status is `claude`'s.
+6. **A SIGKILL, a lost `docker exec` client or a crash of the wrapper releases the lock**, and
+   nothing ever reaps one. Right after taking the lock, if a holder file is left and names a
+   `claude` that is still alive (same pid *and* start time), the new holder ends that `claude`
+   first; it is one whose wrapper was killed. It also removes any takeover marker left from before.
+
+A known difference, measured by a container row rather than assumed: with job control off, bash
+starts a background job with SIGINT and SIGQUIT ignored. `claude` runs in raw mode, so `^C` is a
+byte it reads, not a signal, and nothing in this design sends either signal. If the native `claude`
+does not reset them, the only consequence is that a `kill -INT` from outside is ignored.
 
 When the lock is free, `drydock signin` runs `claude` in the workspace folder, as today, and asks
 nothing.
@@ -64,39 +82,58 @@ dead end. `drydock signin` reads the holder file and asks:
 > A sign-in started from Drydock's page is running in this workspace (since 14:02). End it and
 > sign in here? [y/N]
 
-The message says *from a terminal in the container* when a terminal started it.
+The message says *from a terminal in the container* when a terminal started it. If the holder file
+is absent, or names a wrapper that is not alive, or has no `claude` pid yet, the holder is between
+taking the lock and starting `claude`: the reader re-reads for up to 2 s, and if that does not
+settle it, says *"A sign-in is starting in this workspace. Run drydock signin again in a
+moment."* and exits `73`. A sign-in that is starting cannot be signalled yet, so this is the one
+answer that cannot take over, and it lasts a moment.
+
 `drydock signin --takeover` answers yes without asking, for a script. On yes it ends **only the
 sign-in it showed**:
 
-1. It re-reads the holder file. If the id has changed, or the recorded `claude` pid's start time no
-   longer matches, it ends nothing and says another sign-in started. This makes two takeovers at
-   once safe: one wins, and the other never ends the winner. A reused pid is never signalled.
-2. It writes the **takeover marker**, `.drydock-signin.takeover`, naming the victim's id and its
+1. **Takers are serialized.** It takes a second lock, `.drydock-signin.takeover.lock`, with
+   `flock -n` (opened `<>` as well, and closed for `claude` like the first). If another taker holds
+   it, it ends nothing and says *another sign-in is taking over*. So only one marker is ever being
+   written, and it names the one taker that signals. It holds this lock until it has the sign-in
+   lock or has given up.
+2. It re-reads the holder file. If the id has changed, or the recorded `claude` pid's start time no
+   longer matches, it ends nothing and says another sign-in started. A reused pid is never
+   signalled.
+3. It writes the **takeover marker**, `.drydock-signin.takeover`, naming the victim's id and its
    own origin, by temporary file and rename.
-3. It sends SIGTERM to the recorded `claude` pid. It signals **only that pid, never a process
-   group**: the wrapper shares its caller's group when the caller does no job control (a script,
-   `bash -c`, a VS Code task, a `devcontainer exec` with no TTY). Signalling that group would kill
-   the caller, and for the web page that is the exec chain. It also cannot use `setsid`, because
-   `claude` needs the terminal as its controlling terminal. After 5 s it sends SIGKILL to the same
-   pid, after checking its start time again.
-4. It waits up to 10 s for the lock (`flock -w`) and then goes on as above. If someone else got the
+4. It sends SIGTERM to the recorded `claude` pid, after checking its start time once more. It
+   signals **only that pid, never a process group**: the wrapper shares its caller's group when
+   the caller does no job control (a script, `bash -c`, a VS Code task, a `devcontainer exec` with
+   no TTY). Signalling that group would kill the caller, and for the web page that is the exec
+   chain. It also cannot use `setsid`, because `claude` needs the terminal as its controlling
+   terminal. After 5 s it sends SIGKILL to the same pid, after checking its start time again. **A
+   taker that sends no signal** (the start time changed, or `kill` failed) **removes the marker it
+   wrote** before it says so.
+5. It waits up to 10 s for the lock (`flock -w`) and then goes on as above. If someone else got the
    lock first, it says another sign-in started and exits.
 
-When `claude` returns, the victim's wrapper reads the marker. If the marker names **its own id**,
-it exits `75` (*taken over*) and says who took over. Otherwise it exits as an ordinary end: with
-`claude`'s status, or 128 + the signal. A container stop's SIGTERM, a web *End* (`--end`) or a
-stray `kill` therefore never shows as a takeover.
+When `claude` has been reaped, the victim's wrapper exits `75` (*taken over*), naming the taker,
+**only if the marker names its own id and `claude` ended by a signal** (`wait` status above 128).
+Otherwise it exits with `claude`'s own status: 0 for a login that finished, or 128 + the signal for
+a web *End* (`--end`, which writes no marker) or a stray `kill`. This covers three cases:
+- `claude` finishes the login and exits 0 between the taker's re-check and its SIGTERM: not `75`.
+- The taker dies after writing the marker without signalling: not `75`, since there was no signal.
+- A stop of the container: `docker stop` signals only PID 1, then SIGKILLs the rest, so the
+  wrapper sees no marker for itself and the workspace's own end applies.
 
-The web page uses the same prompt. Its launcher runs `drydock signin --web <relay id>`. A held
-lock shows the question in the web terminal, answered by typing `y`, so there is no new UI and no
-new route. `n` ends the relay with exit `73` (*declined*). `drydock signin --end <id>` (step 3,
-with no marker) and `drydock signin --probe` complete the command:
+The web page uses the same prompt. Its launcher runs `drydock signin --web <boot nonce>-<relay
+id>`. A held lock shows the question in the web terminal, answered by typing `y`, so there is no
+new UI and no new route. `n` ends the relay with exit `73` (*declined*). **`--web` never sends
+`SIGNIN-ENDED`**: Drydock's `OnEnd` asks for the check itself. `drydock signin --end <id>` (step
+4, with no marker) and `drydock signin --probe` complete the command:
 
-| `--probe` exit | Meaning |
-|---|---|
-| `0` | No sign-in is running |
-| `1` | A sign-in is running |
-| `64` | Feature 2.0.x, which does not know the flag |
+| `--probe` exit | Meaning | What Drydock does |
+|---|---|---|
+| `0` | No sign-in is running | as below |
+| `1` | A sign-in is running, **or** `drydock` refused (its `die` exits `1`, for example the `-O` check) | treated as running, which fails closed: New is withheld |
+| `64` | Feature 2.0.x, which does not know the flag | the tmux fallback, as below |
+| `127` | No `drydock` in the container: a Feature older than the command | the same as `64` |
 
 Nothing here touches the broker. The lock lives in the container, and only the container's own
 user signals the container's own processes. The broker keeps its two verbs, which carry nothing
@@ -111,39 +148,60 @@ The relay already records a natural end's exit code (`View.ExitCode`). `OnEnd` a
 | Natural end, exit `0` or any code below | `CheckAfterSignIn`, as today | as today |
 | Natural end, exit `75` (taken over) | A plain `Check`, which records the verdict and never presses New. The sign-in that took over asks when it ends | *"This sign-in was ended from a terminal in the workspace's container."* |
 | Natural end, exit `73` (declined) | A plain `Check` | The relay ends with the prompt's answer |
-| Exit `64` | Never seen here: the launcher runs `--probe` before it starts the relay and, on `64`, launches today's tmux `SignInArgv`. A `64` that arrives anyway is a failed launch: a plain `Check`, with *"Rebuild the workspace to update its Drydock Feature."* | — |
+| Exit `64` | Never seen here: the launcher runs `--probe` before it starts the relay and, on `64` or `127`, launches today's tmux `SignInArgv`. A `64` that arrives anyway is a failed launch: a plain `Check`, with *"Rebuild the workspace to update its Drydock Feature."* | — |
 | Web *End*, idle, sign-out of Drydock | `CheckAfterSignIn`, as today (a login finished before an End is a login) | as today |
 | Shutdown, or the workspace stops, rebuilds or is deleted | Nothing, as today | — |
 
-**`Remove` runs `drydock signin --end web-<relay id>` on every end**, not only a killed one. It is
-bounded on the injected clock, and a failure is logged, not retried. It does nothing when that id no
-longer holds the lock, so after a takeover it never ends the taker. It covers a `docker exec`
-client that died while its wrapper did not, which would otherwise leave `claude` running in the
-container.
+**`Remove` runs `drydock signin --end web-<boot nonce>-<relay id>` on every end** of a relay it
+launched with `--web`, not only a killed one. It is bounded on the injected clock, and a failure is
+logged, not retried. It does nothing when that id is not the holder, so after a takeover it never
+ends the taker. It covers a `docker exec` client that died while its wrapper did not, which would
+otherwise leave `claude` running in the container. **`Remove` remembers which argv it launched:** a
+relay that took the `64`/`127` fallback is today's tmux sign-in and is ended as today, by
+`kill-session`, never by `--end`.
 
-In the terminal, `drydock signin` sends `SIGNIN-ENDED` when `claude` returns, unless it exits
+In the terminal, `drydock signin` sends `SIGNIN-ENDED` once `claude` is reaped, unless it exits
 `75` or `73`. There is no longer any waiting for a tmux session to vanish. If the terminal closes,
 SIGHUP reaches `claude` (same foreground group), and the wrapper sends `SIGNIN-ENDED`, best effort.
+Under `--web` it never sends `SIGNIN-ENDED`, since `OnEnd` asks for the check itself.
 
-**Decision 19's New waits for no sign-in to be running.** Relying on every ender to produce the
-right exit code is not enough. Two cases still reach the check after a sign-in:
+**Decision 19's New waits for no sign-in to be running, best effort.** Relying on every ender to
+produce the right exit code is not enough. Two cases still reach the check after a sign-in:
 - A victim that ignores SIGTERM is SIGKILLed: `137`, a natural end, so `CheckAfterSignIn`.
 - A `SIGNIN-ENDED` that decision 20's pacing held can fire after a new sign-in has started.
 
 In either case, if the old login is still good, New would start the session beside the taker's
-`claude` at its login prompt. So `newAfterSignIn` presses New only if both of these hold:
+`claude` at its login prompt. So New is pressed only if both of these hold:
 - no live sign-in relay for that workspace is in `terminal`'s registry;
 - an exec'd `drydock signin --probe`, bounded like the pause probe, exits `0`.
 
-Anything else withholds New, including `1`, a timeout or an exec error, since a probe refuses
-rather than guesses. The verdict is still recorded, and the running sign-in's own end asks again.
-On Feature 2.0.x (`64`) the gate is the relay check alone, as today's tmux sign-in has no lock to
-probe.
+**Where the gate runs.** It is the first thing in the job body `newAfterSignIn` hands
+`SessionJobFrom`, before `writeHow` writes the `StartingAfterSignIn` announcement, so a withheld
+New announces nothing. It does not go in `AfterSignIn`'s `allowed`, which runs under provision's
+lock, where an exec would hold every other workspace's door. A withheld New returns a sentinel,
+`wsclaude.ErrSignInRunning`, without calling `New`. Returning `nil` would not do: `JobEnd` would
+write `ok`, *"Started the Claude Code session after Sign in."* So `workspace.job` gains a fourth
+outcome, `withheld`, at `info`, with the message *"The Claude Code session was not started: a
+sign-in is running."*, written for that sentinel alone. `SessionJobFrom` does not log it, and the
+card shows no error, since the UI treats `withheld` like `ok` and ends the in-flight mark. The
+verdict is still recorded, as the check already did, and the running sign-in's own end asks again.
 
-**Boot ends orphaned web sign-ins.** No relay survives a Drydock restart, so every `web-` holder
-found at boot is an orphan. After reconciliation, and before each running workspace's first check,
-boot runs `drydock signin --end-web` there (`64` ignored), which ends a holder whose id starts
-`web-` and nothing else. A terminal's sign-in is left alone.
+Anything but `0` withholds New, including `1` (which is also `drydock`'s refusal: fail closed), a
+timeout or an exec error, since a probe refuses rather than guesses. On `64` or `127` (an older
+Feature) the gate is the relay check alone, as today's tmux sign-in has no lock to probe.
+
+The gate is best effort, not a lock: a terminal sign-in begun between the probe's `0` and `New`
+still runs beside the new session, as it can today. The gate closes the two cases above, which are
+a sign-in already running, not one that races the press.
+
+**Boot ends orphaned web sign-ins, and only this process's predecessors'.** No relay survives a
+Drydock restart, so a `web-` holder from an earlier process is an orphan. But boot's per-workspace
+resume (`ResumeClaude`) runs beside `api.Serve`, so an operator can press *Sign in* before boot
+reaches that workspace. So each process draws a random **boot nonce** at start, puts it in every
+web id (`web-<boot nonce>-<relay id>`), and boot runs `drydock signin --end-web-except <boot
+nonce>` in each running workspace, after reconciliation and before its first check (`64` and `127`
+ignored). It ends a holder whose id starts `web-` and does not carry this nonce, and nothing else.
+A web sign-in this process started, and a terminal's, are left alone.
 
 **Killed mid-login.** If the login was killed before Claude Code wrote the credential, nothing is
 written. The code in the browser is then useless: it is single-use and bound to the dead process's
@@ -175,9 +233,12 @@ unmeasured (Q3).
 ### Cost
 
 - **Feature 2.1.0:** `drydock signin` rewritten, with `--takeover`, `--web <id>`, `--end <id>`,
-  `--end-web` and `--probe`; `flock` installed; and their tests in `go test ./feature`.
-- **`internal/wsclaude`:** the launcher's probe and its `--web` argv, `Remove` on every end, the
-  per-code mapping above, the New gate in `newAfterSignIn`, boot's `--end-web`, and their tests.
+  `--end-web-except <nonce>` and `--probe`; `flock` installed; and their tests in `go test ./feature`.
+- **`internal/wsclaude`:** the boot nonce, the launcher's probe and its `--web` argv, `Remove` on
+  every end (by the argv it launched), the per-code mapping above, the New gate first in
+  `newAfterSignIn`'s body, boot's `--end-web-except`, and their tests.
+- **`internal/workspace`:** the `withheld` job outcome and its message; **`web/`:** the reducer
+  ending the in-flight mark on it, as on `ok`.
 - **`internal/terminal`:** the ended sentences for `75`, `73` and `64`, and the package comment's
   paragraph on the per-workspace `KindSignIn`.
 - **The design:** decision 20's text and its choices, and *What the operator does*.
@@ -196,17 +257,24 @@ runs a real `claude auth login`.
 | A lingering child holds no lock | `go test ./feature` | A's stand-in starts a `setsid` grandchild that outlives it, then exits: the next `drydock signin` runs at once, with no prompt, while the grandchild lives. **Control:** with A's stand-in alive, it prompts |
 | The lock is never stale | `go test ./feature` | SIGKILL A's wrapper: the next `drydock signin` takes the lock and ends A's orphaned stand-in (pid and start time). SIGKILL both: it runs at once. **Control:** with A alive, it prompts |
 | A takeover signals one pid, never its caller | `go test ./feature` | A is started by a script with no job control (`bash -c`, no TTY). A takeover ends A's stand-in, and the script survives and sees the exit. **Control:** the stand-in records the SIGTERM. A holder file whose pid's start time does not match is never signalled; the control is one that matches |
-| Only a takeover is `75` | `go test ./feature` | SIGTERM to A's stand-in with no marker (a container stop), and `--end <A's id>`: A exits `143`, not `75`, and sends one `SIGNIN-ENDED`. **Control:** a real takeover: `75`, the taker named, no `SIGNIN-ENDED` |
-| Two takeovers at once end only the one shown | `go test ./feature` | A runs; B and C take over concurrently, 20 rounds. Every round: A ended, exactly one of B or C runs, and the other exits saying another sign-in started, **without having signalled the winner** (the stand-in records signals). Control: a single takeover's signal is recorded |
-| A web sign-in is taken over from a terminal, and back | `go test ./feature` | A runs `--web r1`. `drydock signin --takeover` ends it (`75`). Then `--web r2` takes over the terminal's sign-in (`75` on the terminal's side, and its line names Drydock's page) |
-| `--end <id>` ends only its own | `go test ./feature` | A (`web-r1`) taken over by T. `--end web-r1` leaves T running. **Control:** `--end web-r1` while A holds the lock ends A. Likewise `--end-web` ends a `web-` holder and leaves a `tty-` one |
+| Only a takeover is `75` | `go test ./feature` | SIGTERM to A's stand-in with no marker (a stray `kill`), and `--end <A's id>`: A exits `143`, not `75`, and sends one `SIGNIN-ENDED`. **Control:** a real takeover: `75`, the taker named, no `SIGNIN-ENDED` |
+| A marker without a signal is not a takeover | `go test ./feature` | Write a marker naming A's id and send no signal; A's stand-in then exits `0`: A exits `0` and sends one `SIGNIN-ENDED`. A taker whose `kill` fails leaves no marker. **Control:** a real takeover, marker and SIGTERM: `75` |
+| The lock outlives an interrupted `wait` | `go test ./feature` | A's stand-in ignores TERM and HUP and keeps running; send TERM, then HUP, to A's wrapper: the wrapper is still waiting, the lock is still held (B prompts), and once the stand-in exits `3` the wrapper exits `3`. **Control:** with the loop replaced by one bare `wait`, the wrapper exits early and B runs at once beside the stand-in |
+| A probe never makes a contender prompt | `go test ./feature` | `--probe` in a tight loop while B starts on a free lock, 50 rounds: B never prompts. **Control:** with A holding, B prompts every round |
+| A holder that is starting is not offered for takeover | `go test ./feature` | A holder file with no `claude` pid, or naming a dead wrapper, while the lock is held: B says *a sign-in is starting* and signals nothing. **Control:** once A's second write lands, B offers the takeover |
+| Two takeovers at once end only the one shown | `go test ./feature` | A runs; B and C take over concurrently, 20 rounds. Every round: A ended, exactly one of B or C wrote the marker and runs, and the other exits saying another sign-in is taking over or started, **without having signalled** (the stand-in records signals). Control: a single takeover's signal is recorded |
+| Background start's ignored signals | `test/container` (real DinD), measured once and recorded | The Feature's real native `claude`, with no credential, started by the wrapper in the background and left at its first screen (no login is begun, let alone completed), then killed: its `SigIgn` in `/proc/<pid>/status` records whether SIGINT and SIGQUIT stay ignored. **Control:** the same `claude` started in the foreground shows neither ignored. If they stay ignored, the recorded answer is the consequence above: an outside `kill -INT` is ignored, and `^C` is unaffected |
+| A web sign-in is taken over from a terminal, and back | `go test ./feature` | A runs `--web n1-r1`. `drydock signin --takeover` ends it (`75`). Then `--web n1-r2` takes over the terminal's sign-in (`75` on the terminal's side, and its line names Drydock's page). Neither `--web` run sends `SIGNIN-ENDED`; the control is the terminal's own end, which sends one |
+| `--end <id>` ends only its own | `go test ./feature` | A (`web-n1-r1`) taken over by T. `--end web-n1-r1` leaves T running. **Control:** `--end web-n1-r1` while A holds the lock ends A. Likewise `--end-web-except n2` ends a `web-n1-` holder and leaves a `web-n2-` one and a `tty-` one |
 | Exit codes cross the transport | `test/container` (real DinD, real devcontainer CLI) | A stand-in `drydock` exiting `75`, `73`, `64` and `0` in turn, run by the launcher's exact argv through `devcontainer exec`: the relay's `ExitCode` is each code. **Control:** `1` arrives as `1`, so the row cannot pass on a transport that maps everything to one value |
 | `OnEnd` per code | `internal/wsclaude`, `internal/server` | A relay ending `75` or `73` asks a plain `Check` and never `CheckAfterSignIn`; `64` asks a plain `Check` with the rebuild sentence. **Control:** `0` and `137` ask `CheckAfterSignIn` |
-| No New while a sign-in runs | `internal/wsclaude` | A takeover whose victim ignores SIGTERM (exit `137`, `CheckAfterSignIn`, old login `signed_in`), and separately a held `SIGNIN-ENDED` released after a new sign-in started: with the probe answering `1`, or a live relay, New is not pressed and the verdict is recorded. A probe that times out or errors withholds it too. **Control, same function:** the taker's sign-in ends, the probe answers `0`, and New is pressed once |
+| No New while a sign-in runs | `internal/wsclaude` | A takeover whose victim ignores SIGTERM (exit `137`, `CheckAfterSignIn`, old login `signed_in`), and separately a held `SIGNIN-ENDED` released after a new sign-in started: with the probe answering `1`, or a live relay, New is not pressed and the verdict is recorded. A probe that times out, errors or exits `1` from a refusal withholds it too. **Control, same function:** the taker's sign-in ends, the probe answers `0`, and New is pressed once |
+| A withheld New announces nothing and fails nothing | `internal/wsclaude`, `internal/provision` | With the probe answering `1`: no `workspace.claude` carrying `StartingAfterSignIn` is written, no `session_starting` is shown, the probe ran before `writeHow`, the `workspace.job` outcome is `withheld` at `info`, and nothing is logged. **Control:** with the probe answering `0`, the announcement precedes `New` and the outcome is `ok` |
 | Web *End* leaves nothing in the container | `test/container` (real DinD) | A web sign-in with a stand-in `claude`: kill the relay (*End*); the stand-in process is gone from the container's process table. **Control:** before *End* it is present, and a launcher whose `Remove` skips `--end` leaves it running (the reason `--end` exists) |
-| Boot ends a web orphan only | `internal/wsclaude` | Boot runs `--end-web` per running workspace before its first check. **Control:** the stand-in's holder starting `tty-` survives |
+| Boot ends a web orphan only | `internal/wsclaude` | Boot runs `--end-web-except <its nonce>` per running workspace before its first check. **Control:** the stand-in's holder starting `tty-` survives |
+| A web sign-in started during boot's sweep survives it | `internal/wsclaude`, `internal/server` | Hold the sweep of one workspace; press *Sign in* there (the relay's id carries this process's nonce); release the sweep: the new sign-in's stand-in runs on. **Control, same function:** a holder carrying an older nonce is ended by the same sweep |
 | Links arrive whole | `internal/terminal` | A stand-in prints Claude Code's OSC 8 sign-in link through the non-tmux path. `Screen`'s link target is the whole URL **with the bare-URL heuristic switched off**. Control: the same bytes through tmux 3.3a give no OSC 8 target |
-| An older Feature still signs in | `internal/wsclaude` | A fake `drydock` exiting `64` to `--probe`: the launcher runs today's `SignInArgv`. Control: one answering `0` gets the `--web` argv and no tmux |
+| An older Feature still signs in | `internal/wsclaude` | A fake `drydock` exiting `64`, and none at all (`127`), to `--probe`: the launcher runs today's `SignInArgv`, and its `Remove` ends the tmux session with `kill-session` and runs no `--end`. Control: one answering `0` gets the `--web` argv, no tmux, and a `Remove` that runs `--end` |
 | Decision 19 is otherwise unchanged | existing `AfterSignIn` tests | They pass unedited, with the probe answering `0` |
 
 ## Open questions for the owner
@@ -222,5 +290,6 @@ runs a real `claude auth login`.
    design above holds either way, since the classifier refuses a torn file and New waits on the
    probe.
 
-Decided here rather than asked: boot ends orphaned web sign-ins; `Remove` runs `--end` on every
-end; the Feature installs `flock`, with no `mkdir` fallback.
+Decided here rather than asked: boot ends orphaned web sign-ins from earlier processes only;
+`Remove` runs `--end` on every end of a `--web` relay; the Feature installs `flock`, with no
+`mkdir` fallback; takeovers are serialized by a lock of their own rather than last-writer-wins.
