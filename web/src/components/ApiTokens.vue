@@ -30,7 +30,7 @@ useStreamRefetch({ refetch: () => tokens.load() })
 // What each scope lets the token do, in the words of vscode-extension §4.1.
 const SCOPE_TEXT: Record<TokenScope, { name: string; does: string }> = {
   read: { name: 'Read (always)', does: 'Workspaces, repositories, ports, logs and the event stream. Never secrets.' },
-  lifecycle: { name: 'Lifecycle', does: 'Clone, start, stop, rebuild and delete workspaces; restart session servers; ports; the Claude login.' },
+  lifecycle: { name: 'Lifecycle', does: "Clone, start, stop, rebuild and delete workspaces; start, restart and end a workspace's Claude Code session, and check its sign-in; ports." },
   approve: { name: 'Approve host access', does: 'Approve or decline what a dev container asks of this server.' },
 }
 

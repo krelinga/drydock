@@ -905,8 +905,9 @@ function applyEvent(prev: Entities, ev: StreamEvent): Entities {
 
 /**
  * The sub-steps of a stop and a delete, in the order internal/provision runs
- * them. Both begin with the session server, so its `started` is what opens a
- * new run of the same action.
+ * them. Both begin by ending the workspace's Claude Code session (the
+ * `session_server` sub-step, the server's name for it), so its `started` is
+ * what opens a new run of the same action.
  */
 export const ACTION_STEPS: Readonly<Record<string, readonly string[]>> = {
   stop: ['session_server', 'container', 'broker_socket'],

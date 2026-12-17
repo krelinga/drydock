@@ -9,9 +9,10 @@ package stack
 // as Drydock asks: by label and status filters, with docker's own inspect
 // shape (Id, Name, State, Config.Labels, Mounts). Docker
 // volumes are remembered as created, each with its labels (in
-// <state>/volumes), so a workspace's own Claude Code volume is proved by its
-// label as the real daemon would; nothing ever logs in, so the identity
-// helpers find no credential.
+// <state>/volumes), so each workspace's own Claude Code volume is proved by
+// its label as the real daemon would, and removed by `volume rm` when the
+// workspace is deleted; nothing ever signs in, so each workspace's sign-in
+// check finds it signed out.
 //
 // devcontainer answers `read-configuration` from the recorded corpus
 // (test/fixtures/devcontainer), the docker-in-docker recording for a clone
@@ -19,8 +20,8 @@ package stack
 // <state>/dind-variant says `initialize` — and the plain recording otherwise;
 // `up` makes a running container and prints the one JSON object the real CLI
 // prints; `exec` answers the git remote (from the clone itself), the
-// Feature's feature.env (as installed in the per-workspace mode the stack
-// runs) and claude's version.
+// Feature's options (the per-workspace mode), `claude auth status` (signed
+// out) and claude's version.
 
 import (
 	"bytes"
@@ -281,6 +282,13 @@ func fakeVolume(state string, args []string) int {
 		} else {
 			fmt.Printf("[{\"Name\":%q,\"Driver\":\"local\",\"Labels\":%s}]\n", last, lb)
 		}
+	case "rm":
+		// A per-workspace delete removes the workspace's own volume.
+		if os.Remove(filepath.Join(dir, last+".json")) != nil {
+			fmt.Fprintf(os.Stderr, "Error response from daemon: get %s: no such volume\n", last)
+			return 1
+		}
+		fmt.Println(last)
 	}
 	return 0
 }
@@ -420,6 +428,13 @@ func devExec(folder string, args []string) int {
 		// The Feature as Drydock injects it, in the stack's mode.
 		fmt.Println("REQUIRE_BROKER=true\nCLAUDE_MODE=per-workspace")
 		return 0
+	case strings.Contains(joined, " auth status "):
+		// The workspace's own sign-in check: no one has signed in.
+		b, err := os.ReadFile(filepath.Join(repoRoot(), "test", "fixtures", "authstatus", "absent.json"))
+		if err == nil {
+			os.Stdout.Write(b)
+		}
+		return 1
 	case strings.Contains(joined, " claude --version "):
 		fmt.Printf("%s (Claude Code)\n", classify.ClaudeCodeVersion)
 		return 0

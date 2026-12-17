@@ -529,8 +529,13 @@ describe('grants', () => {
     expect(grantPuts(b).map((p) => JSON.parse(p.body))).toEqual([{ repository_ids: [2], all_repos: false }])
     expect(wrapper.find('[data-test="grants-list"]').text()).toBe('krelinga/homelab')
     expect(wrapper.find('[data-test="grants-none"]').exists()).toBe(false)
-    // A grant is not a rotation (§6.4): no stale list, no restart.
-    expect(wrapper.find('[data-test="grants-no-restart"]').text()).toContain('Nothing needs restarting')
+    // A grant is not a rotation (§6.4): no stale list, no restart here. It
+    // reaches a session at its next start, which the help line says, and the
+    // card's restart (secrets_changed) is what applies it to a live one.
+    const help = wrapper.find('[data-test="grants-restart"]').text()
+    expect(help).toContain('when it next starts')
+    expect(help).toContain('Restart to apply secret changes')
+    expect(help).not.toContain('Nothing needs restarting')
     expect(wrapper.find('[data-test="save-result"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="restart-warning"]').exists()).toBe(false)
   })

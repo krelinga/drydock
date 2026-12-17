@@ -18,10 +18,15 @@ const init: HostSettingView = { field: 'initializeCommand', source: 'repository'
 const args: HostSettingView = { field: 'runArgs', source: 'repository', value: ['--network=host'] }
 
 describe('the intro and closing say the exposure is fleet-wide', () => {
-  it('names every other running workspace, hedged', () => {
+  it('names every other running workspace, hedged, for the reason that still holds', () => {
     expect(APPROVAL_INTRO).toContain('every other running workspace')
-    expect(APPROVAL_INTRO).toContain('very likely')
+    expect(APPROVAL_INTRO).toContain('can likely')
     expect(APPROVAL_INTRO).toContain('while this one runs')
+    // The reason is the one account (one trust domain), not a shared
+    // configuration, which the per-workspace mode no longer has.
+    expect(APPROVAL_INTRO).toContain('one trust domain')
+    expect(APPROVAL_INTRO).toContain('the same Claude account')
+    expect(APPROVAL_INTRO).not.toContain('share one Claude Code configuration')
     expect(APPROVAL_CLOSING).toContain('every running workspace')
   })
 })
