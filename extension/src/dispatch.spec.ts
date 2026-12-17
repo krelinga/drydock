@@ -11,6 +11,7 @@ import { Dispatcher, OPEN_IN_DRYDOCK, TOKEN_ENDED, type Handler } from './dispat
 import { openInBrowser, PASTE_TOKEN, signIn, signOut, type SessionDeps } from './session'
 import { cloneCommand, connectCommand, go, refreshRepositories } from './flows'
 import { approve, decline, reviewApproval } from './review'
+import { claudePress } from './claude'
 import { ELSEWHERE } from './windowRule'
 import { LOCAL_NETWORK_HINT } from './failure'
 import { FakeWindow, MemoryLog, ORIGIN, RecordingOpener, ScriptedPrompter, TOKEN2, errorResponse, settingsOf } from '../test/fakes'
@@ -43,6 +44,10 @@ function world(remoteName: string | undefined) {
     'drydock.reviewApproval': (id) => reviewApproval(r, id),
     'drydock.approve': () => approve(r),
     'drydock.decline': () => decline(r),
+    'drydock.checkClaudeSignIn': () => claudePress(f, 'check'),
+    'drydock.newClaudeSession': () => claudePress(f, 'new'),
+    'drydock.endClaudeSession': () => claudePress(f, 'end'),
+    'drydock.restartClaudeSession': () => claudePress(f, 'restart'),
   }
   const d: Dispatcher = new Dispatcher({ prompter, window, opener, settings, log, signIn: async () => void (await d.run('drydock.signIn')()), platform: 'linux' }, handlers)
   return { d, transport: f.server.transport, server: f.server, secrets, prompter, opener, log, live: f.live }
@@ -53,7 +58,9 @@ const MUTATING = COMMANDS.filter((c) => c.mutating).map((c) => c.id)
 describe('rule 1: no mutation outside local and SSH windows', () => {
   it('the registry marks the commands that change anything as mutating', () => {
     // A named list, so marking one of these read-only fails here by name.
-    expect(MUTATING).toEqual(['drydock.clone', 'drydock.refreshRepositories', 'drydock.approve', 'drydock.decline', 'drydock.signIn', 'drydock.signOut'])
+    expect(MUTATING).toEqual(['drydock.clone', 'drydock.refreshRepositories', 'drydock.approve', 'drydock.decline',
+      'drydock.checkClaudeSignIn', 'drydock.newClaudeSession', 'drydock.endClaudeSession', 'drydock.restartClaudeSession',
+      'drydock.signIn', 'drydock.signOut'])
   })
 
   it('every mutating command in an attached-container window sends nothing, stores nothing, and says why', async () => {
@@ -153,6 +160,8 @@ describe('failures are shown, never thrown', () => {
       'drydock.signIn': async () => {}, 'drydock.signOut': async () => {}, 'drydock.showLog': async () => {},
       'drydock.go': async () => {}, 'drydock.clone': async () => {}, 'drydock.connect': async () => {}, 'drydock.refreshRepositories': async () => {},
       'drydock.reviewApproval': async () => {}, 'drydock.approve': async () => {}, 'drydock.decline': async () => {},
+      'drydock.checkClaudeSignIn': async () => {}, 'drydock.newClaudeSession': async () => {},
+      'drydock.endClaudeSession': async () => {}, 'drydock.restartClaudeSession': async () => {},
       'drydock.openInBrowser': async () => { throw e },
     })
     const deps = { prompter, window: new FakeWindow(), opener: new RecordingOpener(), settings: settingsOf(ORIGIN), log, signIn: async () => {}, platform: 'linux' }

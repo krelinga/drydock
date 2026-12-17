@@ -19,6 +19,7 @@ import { cloneCommand, connectCommand, go, openInDrydock, refreshRepositories, t
 import { statusView } from '../status'
 import { offerVersion, type Updater } from '../update'
 import { downloadRelease, removeDownload } from '../node/update'
+import { claudeContext, claudePress } from '../claude'
 import { Reviews, SCHEME, approve, decline, idOfURI, reviewApproval, type DocumentsPort, type ReviewDeps } from '../review'
 import { repositoryNodes, workspaceNodes, type TreeNode } from '../tree'
 import { StaleTokenWatch, openInBrowser, signIn, signOut, type SessionDeps } from '../session'
@@ -222,6 +223,18 @@ export function activate(context: vscode.ExtensionContext): Seam | undefined {
   })
   context.subscriptions.push({ dispose: live.onChange(() => { for (const t of trees) t.refresh() }) })
 
+  // The Claude presses' palette entries (claude.ts claudeContext), set only
+  // when a key changes, so a busy stream is not a stream of setContext.
+  const claudeKeys = new Map<string, boolean>()
+  const claudeKeysNow = () => {
+    for (const [k, v] of Object.entries(claudeContext(live))) {
+      if (claudeKeys.get(k) === v) continue
+      claudeKeys.set(k, v)
+      void vscode.commands.executeCommand('setContext', k, v)
+    }
+  }
+  context.subscriptions.push({ dispose: live.onChange(claudeKeysNow) })
+
   // One quiet notice per window when this Drydock's release is not this
   // extension's, once the handshake says so (§9.1).
   // A version let be is remembered per laptop (globalState), so a new
@@ -281,6 +294,10 @@ export function activate(context: vscode.ExtensionContext): Seam | undefined {
     'drydock.reviewApproval': (id) => reviewApproval(reviewDeps, id),
     'drydock.approve': () => approve(reviewDeps),
     'drydock.decline': () => decline(reviewDeps),
+    'drydock.checkClaudeSignIn': () => claudePress(flows, 'check'),
+    'drydock.newClaudeSession': () => claudePress(flows, 'new'),
+    'drydock.endClaudeSession': () => claudePress(flows, 'end'),
+    'drydock.restartClaudeSession': () => claudePress(flows, 'restart'),
   }
   const dispatcher: Dispatcher = new Dispatcher(
     { prompter, window, opener, settings, log, signIn: async () => void (await dispatcher.run('drydock.signIn')()), platform: process.platform },

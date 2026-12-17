@@ -14,6 +14,7 @@ import type { WorkspaceDetail, WorkspaceList } from '../../../web/src/core/types
 import { DIND, ExtensionStack, PLAIN, UI_HOST } from '../../../test/extension/stack'
 import { SignInNeeded } from '../../src/client'
 import { parseMeta } from '../../src/handshake'
+import { pathFor, routeOf } from '../../src/routes'
 import { remoteURI } from '../../src/link'
 import { nodeTransport } from '../../src/node/transport'
 import { NOT_A_TOKEN } from '../../src/credential'
@@ -357,6 +358,27 @@ describe('host-access approval, as the API does it', () => {
     } finally {
       f.stop()
     }
+  })
+})
+
+describe('the Claude presses, as the real server routes them', () => {
+  it('a read token is forbidden_scope on each; a lifecycle token reaches the handler, which says the stack\'s shared mode (claude_shared)', async () => {
+    const reader = bound(stack.origin, (await stack.mintToken(['read'])).token)
+    const lifecycle = bound(stack.origin, (await stack.mintToken(['read', 'lifecycle'])).token)
+    // The shared mode answers before reading the id, so any workspace id serves.
+    const id = '01JA0000000000000000000010'
+    const presses = [
+      ['POST', 'workspaces.claude.check'], ['POST', 'workspaces.session.new'],
+      ['DELETE', 'workspaces.session.end'], ['POST', 'workspaces.session.restart'],
+    ] as const
+    for (const [method, name] of presses) {
+      const path = pathFor(name, { id })
+      // Through the contract: the client sends it (control for the refusals below being the server's).
+      expect(routeOf(method, path)?.name, name).toBe(name)
+      await expect(reader.client.send(method, path), name).rejects.toMatchObject({ status: 403, code: 'forbidden_scope' })
+      await expect(lifecycle.client.send(method, path), name).rejects.toMatchObject({ status: 409, code: 'claude_shared' })
+    }
+    expect(stack.tap.seen.filter((s) => s.path.endsWith('/session') || s.path.endsWith('/claude/check') || s.path.endsWith('/session/restart'))).toHaveLength(8)
   })
 })
 

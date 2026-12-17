@@ -60,7 +60,7 @@ export interface FlowDeps {
   updater?: Updater
 }
 
-const nameOf = (e: Entities, w: Workspace | null | undefined, fallback = 'The workspace') =>
+export const nameOf = (e: Entities, w: Workspace | null | undefined, fallback = 'The workspace') =>
   w === null || w === undefined ? fallback
     : escapeFormat(w.fullName ?? (w.repositoryId !== null ? e.repos[w.repositoryId]?.fullName : undefined) ?? w.id)
 
@@ -90,7 +90,7 @@ export async function openInDrydock(d: Pick<FlowDeps, 'settings' | 'opener' | 'p
 }
 
 /** `sentence`, with Open in Drydock; pressing it opens `id`'s page (or the home page). */
-async function offerDrydock(d: FlowDeps, level: 'info' | 'warning' | 'error', sentence: string, id?: string): Promise<void> {
+export async function offerDrydock(d: FlowDeps, level: 'info' | 'warning' | 'error', sentence: string, id?: string): Promise<void> {
   if ((await d.prompter.message(level, sentence, [OPEN_IN_DRYDOCK])) === OPEN_IN_DRYDOCK) await openInDrydock(d, id)
 }
 
@@ -99,7 +99,7 @@ async function offerDrydock(d: FlowDeps, level: 'info' | 'warning' | 'error', se
  * api range every mutation is replaced by the skew's sentence, with the
  * matching release to install when the server is the newer one.
  */
-async function skewAllows(d: FlowDeps): Promise<boolean> {
+export async function skewAllows(d: FlowDeps): Promise<boolean> {
   const s = d.live.skew()
   if (s === null || s.kind === 'ok') return true
   const version = d.live.meta?.version
@@ -120,7 +120,7 @@ async function skewAllows(d: FlowDeps): Promise<boolean> {
 }
 
 /** Resolves on the next change to the live state, or after `ms`. */
-function nextChange(d: FlowDeps, ms: number): Promise<void> {
+export function nextChange(d: FlowDeps, ms: number): Promise<void> {
   return new Promise((resolve) => {
     let off = () => {}
     const cancel = d.clock.after(ms, () => {
