@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.24.0](https://github.com/krelinga/drydock/compare/v0.23.1...v0.24.0) (2026-12-16)
+
+
+### Features
+
+* an open tab offers a reload once Drydock is updated under it ([#263](https://github.com/krelinga/drydock/issues/263)) ([da897e3](https://github.com/krelinga/drydock/commit/da897e33f9c0c1b3aefaf23d63c6e29b53bc7902))
+* the sign-in terminal has a one-press /exit ([#261](https://github.com/krelinga/drydock/issues/261)) ([34ac10a](https://github.com/krelinga/drydock/commit/34ac10a6c6bed51f9cc826e92d8a987f66cfedf8))
+
 ## [0.23.1](https://github.com/krelinga/drydock/compare/v0.23.0...v0.23.1) (2026-12-16)
 
 
