@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.26.0](https://github.com/krelinga/drydock/compare/v0.25.0...v0.26.0) (2026-12-17)
+
+
+### Features
+
+* a drydock command in per-workspace containers signs in, shows status and attaches without the web UI ([#268](https://github.com/krelinga/drydock/issues/268)) ([b3e6aa2](https://github.com/krelinga/drydock/commit/b3e6aa226d0d2fb101ead97b0e8925e1c9f361ff))
+
 ## [0.25.0](https://github.com/krelinga/drydock/compare/v0.24.0...v0.25.0) (2026-12-17)
 
 
