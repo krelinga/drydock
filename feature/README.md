@@ -164,8 +164,12 @@ git against the fake's git remote.
   busybox's `flock`, a failed holder write, `claude`'s statuses mapped, the lock
   outliving an interrupted `wait` (with a reused-pid control in a pid namespace of the test's own,
   by `sudo unshare`), the probe, a holder still starting, two takeovers at once, web and terminal
-  taking over each other, `--end`/`--end-web-except`, and the refusals. Run with
+  taking over each other, `--end`/`--end-web-except`, the refusals, and the taker's pid checks: a
+  shown claude's pid reused before the yes or during the marker write (the same namespace), the
+  holder naming another claude, a zombie claude. Run with
   `DRYDOCK_REQUIRE_TMUX=1`, `DRYDOCK_REQUIRE_TRANSPORTS=1` (socat) and `DRYDOCK_REQUIRE_SUDO=1`
-  (the reused-pid row fails, rather than skips, without passwordless sudo) in CI.
+  (the reused-pid rows fail, rather than skip, without passwordless sudo) in CI. `install_test.go`
+  runs `install.sh`'s package step in Alpine, whose busybox `flock` has no `-w` (docker;
+  `DRYDOCK_REQUIRE_DOCKER=1`).
 - `expect-fail/run.sh` — real builds that must fail, by name, beside a baseline that must come up,
   because the harness cannot express a scenario that should fail.

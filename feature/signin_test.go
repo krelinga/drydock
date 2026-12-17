@@ -8,6 +8,7 @@ package feature
 // leaves nothing for Wait to drain.
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -568,14 +569,7 @@ func TestSigninLockOutlivesAnInterruptedWait(t *testing.T) {
 // free. The control is a `kill -0` loop, which spins while the stranger
 // lives.
 func reusedPid(t *testing.T) {
-	if err := exec.Command("sudo", "-n", "true").Run(); err != nil {
-		if os.Getenv("DRYDOCK_REQUIRE_SUDO") != "" {
-			t.Fatalf("DRYDOCK_REQUIRE_SUDO is set and there is no passwordless sudo, for a pid namespace: %v", err)
-		}
-		t.Skip("no passwordless sudo, for a pid namespace")
-	}
-	need(t, "setpriv", "DRYDOCK_REQUIRE_SUDO")
-	need(t, "unshare", "DRYDOCK_REQUIRE_SUDO")
+	needPidNamespace(t)
 	for _, v := range []struct {
 		name string
 		loop string // "" is the real wrapper
@@ -590,11 +584,7 @@ func reusedPid(t *testing.T) {
 		if v.loop != "" {
 			script = interruptedWaitScript(t, e, v.loop)
 		}
-		var envs []string
-		for _, kv := range e.env {
-			envs = append(envs, shq(kv))
-		}
-		as := fmt.Sprintf("setpriv --reuid=%d --regid=%d --clear-groups env -i %s", os.Getuid(), os.Getgid(), strings.Join(envs, " "))
+		as := e.asUser()
 		res := filepath.Join(e.root, "reuse.out")
 		// Run as root in a fresh pid namespace: everything as the test's user
 		// but the ns_last_pid write.
@@ -641,6 +631,32 @@ wait
 }
 
 func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// needPidNamespace skips (fails, with DRYDOCK_REQUIRE_SUDO) without what a
+// pid namespace of the test's own needs: passwordless sudo, setpriv and
+// unshare.
+func needPidNamespace(t *testing.T) {
+	t.Helper()
+	if err := exec.Command("sudo", "-n", "true").Run(); err != nil {
+		if os.Getenv("DRYDOCK_REQUIRE_SUDO") != "" {
+			t.Fatalf("DRYDOCK_REQUIRE_SUDO is set and there is no passwordless sudo, for a pid namespace: %v", err)
+		}
+		t.Skip("no passwordless sudo, for a pid namespace")
+	}
+	need(t, "setpriv", "DRYDOCK_REQUIRE_SUDO")
+	need(t, "unshare", "DRYDOCK_REQUIRE_SUDO")
+}
+
+// asUser is a command prefix, for a script run as root, that runs what
+// follows as the test's user in e's environment, by exec: the pid a
+// background `<asUser> cmd &` gives is cmd's.
+func (e *cmdEnv) asUser() string {
+	var envs []string
+	for _, kv := range e.env {
+		envs = append(envs, shq(kv))
+	}
+	return fmt.Sprintf("setpriv --reuid=%d --regid=%d --clear-groups env -i %s", os.Getuid(), os.Getgid(), strings.Join(envs, " "))
+}
 
 // TestSigninProbeNeverMakesAContenderPrompt: --probe in a tight loop while
 // B starts on a free lock, 50 rounds: B is never asked. The control: with A
@@ -1015,9 +1031,14 @@ for a; do [ "$a" = -w ] && { echo "flock: unrecognized option: w" >&2; exit 1; }
 PATH=/usr/bin:/bin exec flock "$@"
 `)
 	for _, args := range [][]string{{"signin"}, {"signin", "--probe"}} {
-		c := exec.Command(filepath.Join(e.bin, "drydock"), args...)
+		// Bounded: a sign-in that skips the check runs its claude, which
+		// would wait for the test's own timeout.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		c := exec.CommandContext(ctx, filepath.Join(e.bin, "drydock"), args...)
 		c.Env = e.env
+		c.WaitDelay = time.Second
 		out, _ := c.CombinedOutput()
+		cancel()
 		if code := c.ProcessState.ExitCode(); code != 1 || !strings.Contains(string(out), "rebuild the workspace") {
 			t.Errorf("%q with busybox's flock: exit %d %s", args, code, out)
 		}
@@ -1095,5 +1116,230 @@ func TestSigninClaudeStatusIsNotTheWrappers(t *testing.T) {
 				t.Errorf("claude's %d (%q): exit %d, want %d\n%s", c.claude, args, code, c.want, s.output())
 			}
 		}
+	}
+}
+
+// TestSigninTakeoverNeverSignalsAReusedPid: the claude a prompt showed
+// exits, and a stranger of the same user is started at its pid (in a pid
+// namespace of the test's own, as reusedPid). A yes then signals no one: the
+// stranger lives and the sign-in exits 1. Before the yes, step 2 sees it
+// (no marker is written); while the marker is being written (a stand-in mv
+// holds that rename until the stranger is in place), step 4 does. The
+// control: the same holder, its claude never replaced, is taken over. (bash
+// reaps a child it has not waited for, so a process gone is "gone" or Z.)
+func TestSigninTakeoverNeverSignalsAReusedPid(t *testing.T) {
+	needPidNamespace(t)
+	for _, v := range []struct {
+		name, act string
+	}{
+		{"before the yes", "reuse\necho y >&7\n"},
+		{"during the marker write", "touch @PAUSEFLAG@\necho y >&7\nbounded '[ -e @PAUSED@ ]'\nreuse\necho go >&5\n"},
+		{"control: no reuse", "echo y >&7\nbounded '[ \"$(state $c)\" != S ]'\nwait $c; echo \"victim=$?\"\nkill $p; wait $p\n" +
+			"bounded '[ -s @SDIR@/started ]'\necho 0 >@SDIR@/exit\n"},
+	} {
+		t.Run(v.name, func(t *testing.T) {
+			e := newSigninEnv(t)
+			r := func(n string) string { return filepath.Join(e.root, n) }
+			for _, f := range []string{r("answer"), r("go")} {
+				if err := syscall.Mkfifo(f, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The lock file the user's, before root touches it.
+			if err := os.WriteFile(e.lockPath(), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// mv -f <tmp> <marker>: logged, and with pause-flag held until
+			// the script says go.
+			writeExec(t, filepath.Join(e.bin, "mv"), `#!/bin/sh
+if [ "$3" = `+shq(e.markerPath())+` ]; then
+	echo marker >>`+shq(r("mv.log"))+`
+	if [ -e `+shq(r("pause-flag"))+` ]; then
+		: >`+shq(r("paused"))+`
+		read _ <`+shq(r("go"))+`
+	fi
+fi
+PATH=/usr/bin:/bin exec mv "$@"
+`)
+			// Run as root in a fresh pid namespace: everything as the
+			// test's user but the ns_last_pid write. P holds the lock as a
+			// settled holder's wrapper, C is its claude, S the stranger.
+			body := `set -u
+st() { local s; read -r s </proc/$1/stat; s=${s##*) }; set -- $s; echo "${20}"; }
+state() { local s; read -r s 2>/dev/null </proc/$1/stat || { echo gone; return; }; s=${s##*) }; echo "${s%% *}"; }
+bounded() { local i; for ((i = 0; i < 400; i++)); do eval "$1" && return 0; sleep 0.05; done; echo "timed out: $1"; exit 1; }
+reuse() {
+	kill $c; wait $c 2>/dev/null
+	local i
+	for i in $(seq 100); do
+		echo $((c - 1)) >/proc/sys/kernel/ns_last_pid
+		@AS@ sleep 1000 &
+		s=$!
+		[ "$s" = "$c" ] && break
+		kill $s; wait $s 2>/dev/null
+	done
+	[ "$s" = "$c" ] && echo reused || echo "not reused: $s for $c"
+}
+cd @HOME@
+exec 7<>@ANSWER@ 5<>@GO@
+@AS@ bash -c 'exec 9<>"$1" && flock 9 && exec sleep 1000' bash @LOCK@ &
+p=$!
+@AS@ sleep 1000 &
+c=$!
+s=
+bounded '! flock -n @LOCK@ true'
+printf 'id=tty-victim\norigin=tty\nsince=10:00\nwpid=%s\nwstart=%s\ncpid=%s\ncstart=%s\n' $p "$(st $p)" $c "$(st $c)" >@HOLDER@
+chown @UID@:@GID@ @HOLDER@
+@AS@ @DRYDOCK@ signin <@ANSWER@ >@BOUT@ 2>&1 &
+b=$!
+bounded 'grep -q "sign in here?" @BOUT@'
+@ACT@
+wait $b; echo "exit=$?"
+[ -n "$s" ] && echo "stranger=$(state $s)"
+exit 0
+`
+			body = strings.NewReplacer("@ACT@", v.act).Replace(body)
+			body = strings.NewReplacer(
+				"@AS@", e.asUser(), "@HOME@", shq(e.home), "@ANSWER@", shq(r("answer")), "@GO@", shq(r("go")),
+				"@LOCK@", shq(e.lockPath()), "@HOLDER@", shq(e.holderPath()), "@DRYDOCK@", shq(filepath.Join(e.bin, "drydock")),
+				"@BOUT@", shq(r("b.out")), "@SDIR@", shq(e.sdir), "@PAUSEFLAG@", shq(r("pause-flag")), "@PAUSED@", shq(r("paused")),
+				"@UID@", strconv.Itoa(os.Getuid()), "@GID@", strconv.Itoa(os.Getgid()),
+			).Replace(body)
+			sh := r("takeover.sh")
+			if err := os.WriteFile(sh, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			c := exec.Command("sudo", "-n", "unshare", "--pid", "--fork", "--mount-proc", "bash", sh)
+			c.WaitDelay = 5 * time.Second
+			// sudo relays the TERM; the namespace ends with its pid 1.
+			timer := time.AfterFunc(90*time.Second, func() { c.Process.Signal(syscall.SIGTERM) })
+			defer timer.Stop()
+			out, err := c.CombinedOutput()
+			o, bo, mv := string(out), read(r("b.out")), read(r("mv.log"))
+			dump := fmt.Sprintf("%s\n--- the sign-in:\n%s\n--- mv.log:\n%s", o, bo, mv)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, dump)
+			}
+			if _, err := os.Stat(e.markerPath()); !os.IsNotExist(err) {
+				t.Errorf("a marker was left: %v", err)
+			}
+			switch v.name {
+			case "before the yes":
+				if !strings.Contains(o, "reused\nexit=1\nstranger=S\n") || !strings.Contains(bo, "another sign-in started meanwhile") || mv != "" {
+					t.Errorf("a yes over a reused pid:\n%s", dump)
+				}
+			case "during the marker write":
+				if !strings.Contains(o, "reused\nexit=1\nstranger=S\n") || !strings.Contains(bo, "could not be signalled") || mv != "marker\n" {
+					t.Errorf("a pid reused while the marker was written:\n%s", dump)
+				}
+			default:
+				if !strings.Contains(o, "victim=143\nexit=0\n") || mv != "marker\n" || !strings.Contains(bo, "Drydock is checking it") {
+					t.Errorf("control: the takeover:\n%s", dump)
+				}
+			}
+		})
+	}
+}
+
+// TestSigninTakeoverChecksTheClaudeShown: B's prompt shows A's claude C1;
+// before the yes the holder, its id unchanged, comes to name C2, both live.
+// The yes signals neither and says another sign-in started. The control: a
+// yes over the holder as shown ends C1 and takes the lock.
+func TestSigninTakeoverChecksTheClaudeShown(t *testing.T) {
+	e := newSigninEnv(t)
+	sleeper := func() int {
+		c := exec.Command("sleep", "60")
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Process.Kill(); c.Wait() })
+		return c.Process.Pid
+	}
+	c1, c2 := sleeper(), sleeper()
+	held := exec.Command("bash", "-c", `exec 9<>"$1" && flock 9 && exec sleep 60`, "bash", e.lockPath())
+	if err := held.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { held.Process.Kill(); held.Wait() })
+	hp := held.Process.Pid
+	until(t, "the lock held", func() bool { return exec.Command("flock", "-n", e.lockPath(), "true").Run() != nil }, func() string { return "" })
+	holder := func(cp int) []byte {
+		return []byte(fmt.Sprintf("id=tty-held\norigin=tty\nsince=10:00\nwpid=%d\nwstart=%s\ncpid=%d\ncstart=%s\n",
+			hp, startTime(t, hp), cp, startTime(t, cp)))
+	}
+	os.WriteFile(e.holderPath(), holder(c1), 0o600)
+
+	b := e.signin("")
+	until(t, "B asked", func() bool { return strings.Contains(b.output(), prompt) }, b.output)
+	os.WriteFile(e.holderPath(), holder(c2), 0o600)
+	b.in.WriteString("y\n")
+	if code := b.wait(); code != 1 || !strings.Contains(b.output(), "another sign-in started meanwhile") || !live(c1) || !live(c2) {
+		t.Errorf("a yes after the claude changed: exit %d, C1 live %v, C2 live %v\n%s", code, live(c1), live(c2), b.output())
+	}
+	if _, err := os.Stat(e.markerPath()); !os.IsNotExist(err) {
+		t.Errorf("a marker was left: %v", err)
+	}
+
+	// Control: the holder as shown.
+	os.WriteFile(e.holderPath(), holder(c1), 0o600)
+	b2 := e.signin("y\n")
+	until(t, "C1 ended", func() bool { return !live(c1) }, b2.output)
+	held.Process.Kill()
+	held.Wait()
+	e.finish(e.settledOn(b2), 0)
+	if code := b2.wait(); code != 0 || !live(c2) {
+		t.Errorf("control: exit %d, C2 live %v\n%s", code, live(c2), b2.output())
+	}
+}
+
+// TestSigninZombieClaudeIsNotOffered: the lock held and the holder naming a
+// claude that is a zombie (exited, its parent not reaping it), its start
+// time as recorded: B says a sign-in is starting and is not asked. The
+// control: the same holder naming a live claude is offered.
+func TestSigninZombieClaudeIsNotOffered(t *testing.T) {
+	e := newSigninEnv(t)
+	zf := filepath.Join(e.root, "zombie.pid")
+	parent := exec.Command("sh", "-c", `sleep 0.1 & echo $! >"$1"; exec sleep 60`, "sh", zf)
+	if err := parent.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { parent.Process.Kill(); parent.Wait() })
+	var zp int
+	until(t, "a zombie", func() bool {
+		zp, _ = strconv.Atoi(strings.TrimSpace(read(zf)))
+		b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", zp))
+		s := string(b)
+		return zp > 0 && err == nil && strings.HasPrefix(s[strings.LastIndex(s, ") ")+2:], "Z")
+	}, func() string { return read(zf) })
+	victim := exec.Command("sleep", "60")
+	if err := victim.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { victim.Process.Kill(); victim.Wait() })
+	vp := victim.Process.Pid
+
+	held := exec.Command("bash", "-c", `exec 9<>"$1" && flock 9 && exec sleep 60`, "bash", e.lockPath())
+	if err := held.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { held.Process.Kill(); held.Wait() })
+	hp := held.Process.Pid
+	until(t, "the lock held", func() bool { return exec.Command("flock", "-n", e.lockPath(), "true").Run() != nil }, func() string { return "" })
+	holder := func(cp int) []byte {
+		return []byte(fmt.Sprintf("id=tty-aa\norigin=tty\nsince=10:00\nwpid=%d\nwstart=%s\ncpid=%d\ncstart=%s\n",
+			hp, startTime(t, hp), cp, startTime(t, cp)))
+	}
+
+	os.WriteFile(e.holderPath(), holder(zp), 0o600)
+	b := e.signin("n\n")
+	if code := b.wait(); code != 73 || !strings.Contains(b.output(), "A sign-in is starting") || strings.Contains(b.output(), prompt) {
+		t.Errorf("a zombie claude: exit %d\n%s", code, b.output())
+	}
+
+	// Control.
+	os.WriteFile(e.holderPath(), holder(vp), 0o600)
+	b2 := e.signin("n\n")
+	if code := b2.wait(); code != 73 || !strings.Contains(b2.output(), prompt) || !live(vp) {
+		t.Errorf("control: a live claude was not offered: exit %d\n%s", code, b2.output())
 	}
 }
