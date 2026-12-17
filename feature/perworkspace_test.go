@@ -1,9 +1,9 @@
-// Package feature holds the Go tests of the Feature's per-workspace scripts
+// Package feature holds the Go tests of the Feature's Claude Code scripts
 // (per-workspace-claude design, stage 2): the claude shim and the
 // drydock-session wrapper, run on the host against stand-ins — never a real
 // Claude Code, never a login — and, where tmux is installed, the wrapper in a
-// real tmux session the way Drydock will start it. The shared mode's clients
-// are tested from internal/broker and by the Feature's own scenarios.
+// real tmux session the way Drydock will start it. The Feature's other
+// clients are tested from internal/broker and by the Feature's own scenarios.
 package feature
 
 import (
@@ -341,11 +341,11 @@ func TestShimRace(t *testing.T) {
 }
 
 // The shim runs claude with DISABLE_AUTOUPDATER and CLAUDE_ENV_FILE unset,
-// whatever containerEnv set (decision 6, decision 11): asserted on the
-// running process's /proc/<pid>/environ, for the fallback and for the
-// volume's install alike. The control is the shim's other variables, which
-// reach the same process unchanged.
-func TestShimUnsetsTheSharedModesVariables(t *testing.T) {
+// whatever the image or the Feature's major 1 set (decision 6, decision 11):
+// asserted on the running process's /proc/<pid>/environ, for the fallback
+// and for the volume's install alike. The control is the shim's other
+// variables, which reach the same process unchanged.
+func TestShimUnsetsTheUpdaterVariables(t *testing.T) {
 	s := newShim(t)
 	for _, volume := range []bool{false, true} {
 		if volume {
@@ -528,8 +528,9 @@ func (w *wrapperRun) transcript(dir, id string) {
 
 // New session: --session-id with the name, the version file holds claude
 // --version and which, a /exit (0) ends it; the child has the secrets in its
-// environment, quoted values intact, and the shared mode's two variables
-// unset by the wrapper itself (the stand-in is claude here, not the shim).
+// environment, quoted values intact, and DISABLE_AUTOUPDATER and
+// CLAUDE_ENV_FILE unset by the wrapper itself (the stand-in is claude here,
+// not the shim).
 func TestWrapperNewSessionRecordsAndPassesSecrets(t *testing.T) {
 	w := startWrapper(t, false, nil, "STANDIN_PLAN=3:0", "DISABLE_AUTOUPDATER=1", "CLAUDE_ENV_FILE=/x")
 	w.until("the stand-in", func() bool { return read(filepath.Join(w.standin, "pid.1")) != "" })
@@ -581,7 +582,7 @@ func TestWrapperChoosesByTranscript(t *testing.T) {
 	}
 }
 
-// Decision 14: a broker outage parks, open, with the prelude's line and the
+// Decision 14: a broker outage parks, open, with the secrets line's and the
 // wrapper's sentence; claude never starts; End ends it.
 func TestWrapperOutageParksOpen(t *testing.T) {
 	w := startWrapper(t, true, nil)
@@ -825,7 +826,8 @@ func TestCtrlCKeepsAParkedSessionOpen(t *testing.T) {
 // TestSessionInTmux starts the wrapper as Drydock will — tmux new-session by
 // argv, no shell string, no secret in argv or -e — with the shim as claude
 // and the stand-in as its pinned build, from a tmux server whose environment
-// carries the shared mode's two variables (containerEnv sets them). Then:
+// carries DISABLE_AUTOUPDATER and CLAUDE_ENV_FILE (an image, or the
+// Feature's major 1, may set them). Then:
 //
 //   - the running claude's /proc/<pid>/environ holds the secrets (the
 //     positive control) and neither DISABLE_AUTOUPDATER nor CLAUDE_ENV_FILE,
@@ -862,7 +864,7 @@ func TestSessionInTmux(t *testing.T) {
 		"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + home, "CLAUDE_CONFIG_DIR=" + cfg, "TERM=xterm",
 		"DRYDOCK_CLAUDE_PINNED=" + pinned, "DRYDOCK_SESSION_DIR=" + stateDir, "STANDIN_DIR=" + standinDir,
 		"STANDIN_PLAN=60:0",
-		// containerEnv's, in the shared mode's Feature manifest.
+		// The Feature's major 1 set these in containerEnv; 2 sets neither.
 		"DISABLE_AUTOUPDATER=1", "CLAUDE_ENV_FILE=/usr/local/drydock/etc/claude-env.sh",
 	}
 	tm := func(args ...string) (string, error) {

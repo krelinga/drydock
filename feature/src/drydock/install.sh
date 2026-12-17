@@ -10,31 +10,17 @@ BOTNAME=${BOTNAME:-}
 BOTEMAIL=${BOTEMAIL:-}
 BRANCHPREFIX=${BRANCHPREFIX-drydock/}
 REQUIREBROKER=${REQUIREBROKER:-true}
-# Drydock's Claude Code mode (per-workspace-claude design). shared is
-# everything below as it has always been; per-workspace differs in three
-# places, each marked: the pinned build goes out of PATH behind the claude
-# shim, the session wrapper and tmux are installed, and nothing seeds the
-# config (drydock-claude-config reads the mode and writes nothing).
-CLAUDEMODE=${CLAUDEMODE:-shared}
-case $CLAUDEMODE in
-shared | per-workspace) ;;
-*)
-	echo "drydock feature: claudeMode '$CLAUDEMODE' is neither shared nor per-workspace." >&2
-	exit 1
-	;;
-esac
 
-# Claude Code, pinned (design §11, "Pin the version"; CLAUDE.md). Drydock
-# scrapes Claude Code's terminal output in two places and every spike measured
-# undocumented internals of one version — including the refresh lock the
-# shared credential volume's safety rests on (Spike 00) — so a version is
-# installed exactly, never "latest" or "stable", and DISABLE_AUTOUPDATER=1 in
-# containerEnv keeps it there. The default is the version internal/classify
-# was recorded against (classify.ClaudeCodeVersion; a Go test asserts the two
-# agree), and Drydock passes that same constant as this option, so a Feature
-# release can never move a running Drydock's Claude Code. Bump it only through
-# the §11.1 ritual: re-run the four Claude Code harnesses, re-record the
-# corpus, then change the default, the checksums below and the constant.
+# Claude Code's pinned build (per-workspace-claude design, decision 11). The
+# session runs the workspace's own install, which Claude Code's updater keeps
+# on the workspace's config volume, behind the claude shim; this build, out of
+# PATH, is only what the shim runs until that install exists — a workspace's
+# first boot. It is still installed exactly, never "latest" or "stable", so a
+# first boot runs bytes this Feature checked. The default is the version
+# Drydock pins (claudeimage.ClaudeCodeVersion, which internal/classify was
+# recorded against; a Go test asserts the two agree), and Drydock passes that
+# same constant as this option. Bump it with the constant: change the
+# default, the checksums below and claudeimage.ClaudeCodeVersion together.
 CLAUDE_PIN=2.1.289
 # SHA-256 of each Linux build at CLAUDE_PIN, from Anthropic's release manifest
 # (downloads.claude.ai/claude-code-releases/<version>/manifest.json) when it
@@ -51,13 +37,14 @@ claude_pinned_sha256() {
 CLAUDECODEVERSION=${CLAUDECODEVERSION:-$CLAUDE_PIN}
 CLAUDE_DOWNLOADS=https://downloads.claude.ai/claude-code-releases
 # The Feature's CLAUDE_CONFIG_DIR (containerEnv), where Drydock mounts the
-# shared credential volume (design §7.1).
+# workspace's own config volume (per-workspace-claude design).
 CLAUDE_DIR=/home/vscode/.claude
 
 say() { echo "drydock feature: $*"; }
 
 # git; socat for the broker client (nc -U is the client's fallback); jq to
-# merge .claude.json; curl and CA certificates to fetch gh and Claude Code.
+# read Claude Code's release manifest; curl and CA certificates to fetch gh
+# and Claude Code; tmux, which the session runs in.
 install_packages() {
 	if command -v apt-get >/dev/null 2>&1; then
 		apt-get update -q
@@ -80,8 +67,7 @@ command -v curl >/dev/null 2>&1 || need="$need curl"
 [ -e /etc/ssl/certs/ca-certificates.crt ] || need="$need ca-certificates"
 # Claude Code's musl build needs the C++ runtime Alpine leaves out.
 if command -v apk >/dev/null 2>&1; then need="$need libgcc libstdc++"; fi
-# per-workspace: the session runs in tmux (design, "What the operator does").
-if [ "$CLAUDEMODE" = per-workspace ]; then command -v tmux >/dev/null 2>&1 || need="$need tmux"; fi
+command -v tmux >/dev/null 2>&1 || need="$need tmux"
 # shellcheck disable=SC2086 # word splitting is the point
 [ -z "$need" ] || install_packages $need
 
@@ -167,8 +153,8 @@ gh_from=image
 have_real_gh || install_gh
 
 # The clients, in their own directory and — because Debian's /etc/profile
-# replaces PATH in login shells, and the supervisor's command is one (§10.3)
-# — linked from /usr/local/bin, which precedes /usr/bin everywhere.
+# replaces PATH in login shells, and a terminal's shell may be one — linked
+# from /usr/local/bin, which precedes /usr/bin everywhere.
 mkdir -p "$PREFIX/bin" "$PREFIX/hooks" "$PREFIX/etc" "$PREFIX/real"
 for f in "$here"/bin/*; do
 	install -m 0755 "$f" "$PREFIX/bin/"
@@ -177,7 +163,7 @@ if [ -e /usr/local/bin/gh ] && [ "$(readlink /usr/local/bin/gh || true)" != "$PR
 	# A real gh where the shim must go: keep it, where the shim looks last.
 	mv /usr/local/bin/gh "$PREFIX/real/gh"
 fi
-for t in drydock-broker drydock-credential drydock-probe drydock-secrets drydock-preflight drydock-claude-config gh; do
+for t in drydock-broker drydock-credential drydock-probe drydock-secrets drydock-preflight gh; do
 	ln -sf "$PREFIX/bin/$t" "/usr/local/bin/$t"
 done
 
@@ -185,9 +171,9 @@ done
 # downloads and checked against its SHA-256 — the artifacts and the check
 # claude.ai/install.sh uses. Not that script itself: it always downloads and
 # runs the *latest* binary to perform an install, and installs into the
-# installing user's home (root's, here). This is installed system-wide and,
-# like the clients, linked from both PATH directories, so a login shell finds
-# it too.
+# installing user's home (root's, here). This is installed system-wide, out
+# of PATH; the claude shim takes its place, linked like the clients from both
+# PATH directories, so a login shell finds it too.
 install_claude() {
 	v=$CLAUDECODEVERSION
 	echo "$v" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || {
@@ -248,23 +234,18 @@ install_claude() {
 		# The image's own Claude Code: kept, but never found first.
 		mv /usr/local/bin/claude "$PREFIX/real/claude"
 	fi
-	if [ "$CLAUDEMODE" = per-workspace ]; then
-		# per-workspace: the pinned build is only the first boot's fallback
-		# (decision 11), out of PATH; the shim takes its place at both links
-		# and runs the workspace's own updating install when there is one.
-		echo "$dest/claude" >"$PREFIX/etc/claude-pinned"
-		chmod 0644 "$PREFIX/etc/claude-pinned"
-		rm -f "$PREFIX/bin/claude"
-		install -m 0755 "$here/per-workspace/claude-shim" "$PREFIX/bin/claude"
-		install -m 0755 "$here/per-workspace/drydock-session" "$PREFIX/bin/drydock-session"
-		ln -sf "$PREFIX/bin/claude" "$PREFIX/bin/drydock-claude-which"
-		for t in claude drydock-claude-which drydock-session; do
-			ln -sf "$PREFIX/bin/$t" "/usr/local/bin/$t"
-		done
-	else
-		ln -sf "$dest/claude" "$PREFIX/bin/claude"
-		ln -sf "$dest/claude" /usr/local/bin/claude
-	fi
+	# The pinned build is only the first boot's fallback (decision 11), out
+	# of PATH; the shim takes its place at both links and runs the
+	# workspace's own updating install when there is one.
+	echo "$dest/claude" >"$PREFIX/etc/claude-pinned"
+	chmod 0644 "$PREFIX/etc/claude-pinned"
+	rm -f "$PREFIX/bin/claude"
+	install -m 0755 "$here/per-workspace/claude-shim" "$PREFIX/bin/claude"
+	install -m 0755 "$here/per-workspace/drydock-session" "$PREFIX/bin/drydock-session"
+	ln -sf "$PREFIX/bin/claude" "$PREFIX/bin/drydock-claude-which"
+	for t in claude drydock-claude-which drydock-session; do
+		ln -sf "$PREFIX/bin/$t" "/usr/local/bin/$t"
+	done
 
 	# Run it once, in a throwaway home, so a binary that does not run on this
 	# image — or is not the version asked for — fails the build rather than
@@ -282,31 +263,28 @@ install_claude() {
 }
 install_claude
 
-# per-workspace: the `drydock` command (signin, status, attach) and the
-# interactive shells' sign-in reminder (per-workspace-claude design, decision
-# 20). The reminder is sourced by an interactive shell's startup files — a
-# login shell's /etc/profile.d, and the system bashrc and zshrc where the
-# image has them — and returns at once in any other shell, so the agent's
-# commands and the CLAUDE_ENV_FILE prelude never see it. The shared mode
-# installs neither.
-if [ "$CLAUDEMODE" = per-workspace ]; then
-	install -m 0755 "$here/per-workspace/drydock" "$PREFIX/bin/drydock"
-	ln -sf "$PREFIX/bin/drydock" /usr/local/bin/drydock
-	install -m 0644 "$here/per-workspace/signin-reminder.sh" "$PREFIX/etc/signin-reminder.sh"
-	reminder_mark="# drydock: the per-workspace sign-in reminder"
-	reminder_line="if [ -r $PREFIX/etc/signin-reminder.sh ]; then . $PREFIX/etc/signin-reminder.sh; fi $reminder_mark"
-	if [ -d /etc/profile.d ]; then
-		printf '%s\n' "$reminder_line" >/etc/profile.d/drydock-signin-reminder.sh
-		chmod 0644 /etc/profile.d/drydock-signin-reminder.sh
-	fi
-	for rc in /etc/bash.bashrc /etc/bashrc /etc/zsh/zshrc /etc/zshrc; do
-		if [ -f "$rc" ] && [ ! -L "$rc" ] && ! grep -qF "$reminder_mark" "$rc"; then
-			printf '\n%s\n' "$reminder_line" >>"$rc"
-		fi
-	done
+# The `drydock` command (signin, status, attach) and the interactive shells'
+# sign-in reminder (per-workspace-claude design, decision 20). The reminder is
+# sourced by an interactive shell's startup files — a login shell's
+# /etc/profile.d, and the system bashrc and zshrc where the image has them —
+# and returns at once in any other shell, so the agent's commands and the
+# wrapper's secrets line never see it.
+install -m 0755 "$here/per-workspace/drydock" "$PREFIX/bin/drydock"
+ln -sf "$PREFIX/bin/drydock" /usr/local/bin/drydock
+install -m 0644 "$here/per-workspace/signin-reminder.sh" "$PREFIX/etc/signin-reminder.sh"
+reminder_mark="# drydock: the per-workspace sign-in reminder"
+reminder_line="if [ -r $PREFIX/etc/signin-reminder.sh ]; then . $PREFIX/etc/signin-reminder.sh; fi $reminder_mark"
+if [ -d /etc/profile.d ]; then
+	printf '%s\n' "$reminder_line" >/etc/profile.d/drydock-signin-reminder.sh
+	chmod 0644 /etc/profile.d/drydock-signin-reminder.sh
 fi
+for rc in /etc/bash.bashrc /etc/bashrc /etc/zsh/zshrc /etc/zshrc; do
+	if [ -f "$rc" ] && [ ! -L "$rc" ] && ! grep -qF "$reminder_mark" "$rc"; then
+		printf '\n%s\n' "$reminder_line" >>"$rc"
+	fi
+done
 
-# The shared credential volume's mount point, made in the image, owned by
+# The workspace config volume's mount point, made in the image, owned by
 # the remote user, mode 0700. It no longer decides the volume's owner:
 # Docker copies a directory's owner into a volume only while the volume is
 # empty, and Drydock gives a new volume to its own uid and leaves a marker in
@@ -324,13 +302,6 @@ if id "$remote_user" >/dev/null 2>&1; then
 	chown "$(id -u "$remote_user"):$(id -g "$remote_user")" "$CLAUDE_DIR"
 fi
 
-# CLAUDE_ENV_FILE's script (design §10.3, Spike 03): one constant line that
-# delegates to the helper. Claude Code reads its text once per session and
-# passes it as argv to every command, so it must never hold a value and never
-# need rewriting — which is why it is a file shipped with the Feature rather
-# than anything generated here.
-install -m 0644 "$here/etc/claude-env.sh" "$PREFIX/etc/claude-env.sh"
-
 # Hooks: a pre-push guard, and pass-throughs so core.hooksPath does not
 # silence the repository's own hooks.
 for h in applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit \
@@ -345,7 +316,7 @@ BRANCH_PREFIX=$BRANCHPREFIX
 REQUIRE_BROKER=$REQUIREBROKER
 GH_INSTALLED_BY=$gh_from
 CLAUDE_CODE_VERSION=$CLAUDECODEVERSION
-CLAUDE_MODE=$CLAUDEMODE
+CLAUDE_MODE=per-workspace
 CONF
 
 # System-wide git config: the install does not know the remote user's home.
@@ -355,4 +326,4 @@ git config --system core.hooksPath "$PREFIX/hooks"
 [ -z "$BOTNAME" ] || git config --system user.name "$BOTNAME"
 [ -z "$BOTEMAIL" ] || git config --system user.email "$BOTEMAIL"
 
-say "installed (Claude Code $CLAUDECODEVERSION, Claude mode $CLAUDEMODE, branch prefix '${BRANCHPREFIX}', broker required: $REQUIREBROKER, gh from: $gh_from)"
+say "installed (Claude Code $CLAUDECODEVERSION as the fallback, branch prefix '${BRANCHPREFIX}', broker required: $REQUIREBROKER, gh from: $gh_from)"

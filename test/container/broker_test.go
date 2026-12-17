@@ -278,8 +278,8 @@ func brokerRestart(t *testing.T, ctx context.Context, b *broker.Broker, ws strin
 		!strings.Contains(out, "refs/heads/drydock/after-restart") {
 		t.Errorf("git through the helper after a restart (exit %d):\n%s", code, out)
 	}
-	if out, code := run(`bash -c "$(cat "$CLAUDE_ENV_FILE") && echo ran"`); code != 0 || out != "ran\n" {
-		t.Errorf("the secrets prelude after a restart: exit %d, %q", code, out)
+	if out, code := run(secretsLine + ` && echo ran`); code != 0 || out != "ran\n" {
+		t.Errorf("the secrets line after a restart: exit %d, %q", code, out)
 	}
 
 	// Root in the container plants a symlink at the socket's name — a path
@@ -295,7 +295,7 @@ func brokerRestart(t *testing.T, ctx context.Context, b *broker.Broker, ws strin
 
 // secretsInContainer is Phase 4's deliverable in the container tier (design
 // §14, testing §8.2): a granted secret reaches a command through the
-// Feature's CLAUDE_ENV_FILE exactly as Claude Code runs it, so a "test
+// Feature's secrets line exactly as the session wrapper runs it, so a "test
 // suite" that needs it passes — and fails once the grant is taken away, with
 // nothing restarted. A hostile value is held verbatim and runs nothing, and
 // no value is in argv or in docker inspect.
@@ -313,24 +313,26 @@ func secretsInContainer(t *testing.T, ctx context.Context, sec *secrets.Store, c
 		}
 	}
 
-	if out, code := run(`cat "$CLAUDE_ENV_FILE"`); code != 0 || out != "eval \"$(drydock-secrets export || echo exit 69)\"\n" {
-		t.Fatalf("CLAUDE_ENV_FILE (exit %d) holds %q", code, out)
+	// The installed wrapper runs exactly this line, once (its header comment
+	// quotes it too, so comment lines are left out of the count).
+	if out, code := run(`grep -v '^[[:space:]]*#' "$(command -v drydock-session)" | grep -cF '` + secretsLine + `'`); code != 0 || out != "1\n" {
+		t.Fatalf("the installed drydock-session runs %q on %q lines (exit %d); want 1", secretsLine, out, code)
 	}
-	// A command as Claude Code issues it: the env file's text, trimmed, then
-	// the command (Spike 03) — here a one-line test suite that needs the
-	// secret, followed by a sweep of every process's argv while it runs. The
-	// suite compares a digest, so the value is not in its own command line.
+	// A command as the wrapper runs claude: the secrets line, then the
+	// command — here a one-line test suite that needs the secret, followed by
+	// a sweep of every process's argv while it runs. The suite compares a
+	// digest, so the value is not in its own command line.
 	sum := sha256.Sum256([]byte(dbURL))
-	suite := `bash -c "$(cat "$CLAUDE_ENV_FILE") && ` +
-		`test \"\$(printf %s \"\$TEST_DATABASE_URL\" | sha256sum | cut -d' ' -f1)\" = ` + hex.EncodeToString(sum[:]) + ` && ` +
-		`for p in /proc/[0-9]*; do tr '\0' ' ' <\$p/cmdline; echo; done >/tmp/argv"`
+	suite := secretsLine + ` && ` +
+		`test "$(printf %s "$TEST_DATABASE_URL" | sha256sum | cut -d' ' -f1)" = ` + hex.EncodeToString(sum[:]) + ` && ` +
+		`for p in /proc/[0-9]*; do tr '\0' ' ' <$p/cmdline; echo; done >/tmp/argv`
 	if out, code := run(suite); code != 0 {
 		t.Fatalf("the granted workspace's suite failed (exit %d):\n%s", code, out)
 	}
 	if out, _ := run("cat /tmp/argv"); strings.Contains(out, canary) || !strings.Contains(out, "drydock-secrets export") {
-		t.Errorf("argv sweep: the canary is there (%v), or the sweep missed the prelude's own text:\n%s", strings.Contains(out, canary), out)
+		t.Errorf("argv sweep: the canary is there (%v), or the sweep missed the secrets line's own text:\n%s", strings.Contains(out, canary), out)
 	}
-	if out, code := run(`bash -c "$(cat "$CLAUDE_ENV_FILE") && printf %s \"\$HOSTILE\"; test ! -e /tmp/pwned"`); code != 0 || out != hostile {
+	if out, code := run(secretsLine + ` && printf %s "$HOSTILE"; test ! -e /tmp/pwned`); code != 0 || out != hostile {
 		t.Errorf("the hostile value: exit %d, held %q", code, out)
 	}
 	// Not in the container's configuration either. Control: inspect does
@@ -339,23 +341,28 @@ func secretsInContainer(t *testing.T, ctx context.Context, sec *secrets.Store, c
 	if err != nil {
 		t.Fatalf("docker inspect: %v", err)
 	}
-	if strings.Contains(string(b), canary) || !strings.Contains(string(b), "CLAUDE_ENV_FILE") {
-		t.Errorf("docker inspect: holds the canary (%v), or lacks CLAUDE_ENV_FILE", strings.Contains(string(b), canary))
+	if strings.Contains(string(b), canary) || !strings.Contains(string(b), "DRYDOCK_BROKER_SOCK") {
+		t.Errorf("docker inspect: holds the canary (%v), or lacks DRYDOCK_BROKER_SOCK", strings.Contains(string(b), canary))
 	}
 
 	// Take the grant away: the same suite fails on its next run, with
-	// nothing restarted — and the prelude still runs cleanly, because an
-	// empty grant set is an answer, not an outage.
+	// nothing restarted — and the line still runs cleanly, because an empty
+	// grant set is an answer, not an outage.
 	for _, name := range []string{"TEST_DATABASE_URL", "HOSTILE"} {
 		sec.SetGrants(ctx, name, nil, false)
 	}
 	if out, code := run(suite); code == 0 {
 		t.Errorf("the suite passed with the secret ungranted:\n%s", out)
 	}
-	if out, code := run(`bash -c "$(cat "$CLAUDE_ENV_FILE") && echo ran"`); code != 0 || out != "ran\n" {
-		t.Errorf("with nothing granted the prelude should be silent and succeed: exit %d, %q", code, out)
+	if out, code := run(secretsLine + ` && echo ran`); code != 0 || out != "ran\n" {
+		t.Errorf("with nothing granted the secrets line should be silent and succeed: exit %d, %q", code, out)
 	}
 }
+
+// secretsLine is the line the Feature's session wrapper runs before each
+// start of claude (secretsInContainer checks the installed wrapper carries
+// it).
+const secretsLine = `eval "$(drydock-secrets export || echo exit 69)"`
 
 func tail(b []byte) string {
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")

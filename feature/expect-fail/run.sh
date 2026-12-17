@@ -46,14 +46,14 @@ mount() { printf '{"type":"volume","source":"%s","target":"%s"}' "$1" "$2"; }
 
 # name | expected ("ok" for success) | extra devcontainer.json members.
 #
-# The shared volume is passed as Drydock passes it — `up --mount`, not the
-# configuration's "mounts" — in every case but "no shared volume". That
+# The config volume is passed as Drydock passes it — `up --mount`, not the
+# configuration's "mounts" — in every case but "no config volume". That
 # matters for the same-path case. Measured on CLI 0.89.0: two entries at one
 # target inside the configuration's own "mounts" are merged by the CLI and one
 # silently wins, with no error at all; but a --mount from the command line is
 # never merged with them, so Docker gets both and refuses the container
 # ("Duplicate mount point"). So under Drydock a repository cannot displace the
-# shared volume at its path, and a container that has some other volume there
+# config volume at its path, and a container that has some other volume there
 # is one Drydock did not make.
 cases=(
 	"baseline|ok|"
@@ -64,16 +64,19 @@ cases=(
 	"DISABLE_GROWTHBOOK|drydock feature: DISABLE_GROWTHBOOK is set|\"containerEnv\":{\"DISABLE_GROWTHBOOK\":\"1\"}"
 	# The same variable through remoteEnv, which lifecycle commands get too.
 	"remoteEnv DO_NOT_TRACK|drydock feature: DO_NOT_TRACK is set|\"remoteEnv\":{\"DO_NOT_TRACK\":\"1\"}"
-	# The shared volume missing: this container would sign in on its own.
-	"no shared volume|drydock feature: nothing is mounted at /home/vscode/.claude|\"mounts\":[]"
+	# The config volume missing: the container's login and Claude Code
+	# install would be lost with it.
+	"no config volume|drydock feature: nothing is mounted at /home/vscode/.claude|\"mounts\":[]"
 	# The VS Code default-features shape (design §11, "Relationship to the
 	# existing setup"): a per-container volume of its own, and
 	# CLAUDE_CONFIG_DIR pointed at it. Drydock's mount is there too; nothing
-	# fails without the check, and the login is simply not shared.
+	# fails without the check, and the login and install simply land on a
+	# volume Drydock neither prepared nor will remove.
 	"competing CLAUDE_CONFIG_DIR|drydock feature: CLAUDE_CONFIG_DIR is '/home/vscode/.claude-vscode'|\"mounts\":[$(mount "$vol2" /home/vscode/.claude-vscode)],\"containerEnv\":{\"CLAUDE_CONFIG_DIR\":\"/home/vscode/.claude-vscode\"}"
-	# A second volume inside the shared one splits what is shared.
+	# A second volume inside the config volume splits what Drydock prepared
+	# and a delete removes.
 	"competing mount inside|drydock feature: /home/vscode/.claude/projects is a separate mount inside /home/vscode/.claude|\"mounts\":[$(mount "$vol2" /home/vscode/.claude/projects)]"
-	# A second volume at exactly the shared volume's path: Docker refuses the
+	# A second volume at exactly the config volume's path: Docker refuses the
 	# container before the Feature runs (above). Kept as a case so that if the
 	# CLI ever merged the two, the run would come up and this would fail.
 	"competing mount at the same path|Duplicate mount point: /home/vscode/.claude;;filesystems are mounted at /home/vscode/.claude|\"mounts\":[$(mount "$vol2" /home/vscode/.claude)]"
@@ -90,7 +93,7 @@ for c in "${cases[@]}"; do
 	cp -r "$src" "$ws/.devcontainer/drydock"
 	printf '{"image":"%s","features":{"./drydock":{"requireBroker":false}}%s}\n' "$image" "${extra:+,$extra}" >"$ws/.devcontainer/devcontainer.json"
 	mount_flag=(--mount "type=volume,source=$vol,target=/home/vscode/.claude")
-	[ "$name" != "no shared volume" ] || mount_flag=()
+	[ "$name" != "no config volume" ] || mount_flag=()
 	set +e
 	out=$(devcontainer up --workspace-folder "$ws" --id-label "$label" --id-label "drydock-expect-fail.case=$name" \
 		"${mount_flag[@]}" 2>"$ws/log")

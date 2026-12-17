@@ -39,7 +39,7 @@ const (
 	gone  = 103 // removed from the installation
 )
 
-const feature = "ghcr.io/krelinga/drydock/drydock:1"
+const feature = "ghcr.io/krelinga/drydock/drydock:2"
 
 // sharedVolume is the shared mode's volume, as a host that ran it keeps it.
 const sharedVolume = "drydock-test-claude-config"

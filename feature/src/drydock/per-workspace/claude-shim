@@ -1,9 +1,8 @@
 #!/bin/sh
-# claude — the per-workspace mode's one `claude` (per-workspace-claude design,
-# "The updater", decision 11), installed by the Feature at both PATH links
-# (/usr/local/drydock/bin/claude, /usr/local/bin/claude) when claudeMode is
-# per-workspace, and as drydock-claude-which. The shared mode installs none of
-# this: its `claude` is the pinned build itself.
+# claude — the workspace's one `claude` (per-workspace-claude design, "The
+# updater", decision 11), installed by the Feature at both PATH links
+# (/usr/local/drydock/bin/claude, /usr/local/bin/claude) and as
+# drydock-claude-which.
 #
 #   claude …                runs the volume's install, or the pinned build
 #   drydock-claude-which    prints which it would run, one line, and runs nothing:
@@ -17,10 +16,10 @@
 # offline and owner runs measured; this is it, built:
 #
 #   * It unsets DISABLE_AUTOUPDATER and CLAUDE_ENV_FILE before it runs
-#     anything. A Feature's containerEnv is static and sets both for the
-#     shared mode; in this mode Claude Code updates itself (decision 6), and
-#     secrets reach the session through its environment, not the per-command
-#     prelude.
+#     anything. The Feature no longer sets either, but an image, or a
+#     container built from the Feature's major 1, still may; Claude Code
+#     updates itself (decision 6), and secrets reach the session through its
+#     environment, not a per-command prelude.
 #   * It acts on the volume only when its uid owns it ($CLAUDE_CONFIG_DIR,
 #     Drydock's uid). Any other uid, root included, runs the pinned build,
 #     makes no link and writes nothing on the volume.

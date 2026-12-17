@@ -701,7 +701,7 @@ record_dockerargv() {
 
 	dacase drydock "{$img}" \
 		"every command passed: Drydock's own Feature built in, as every workspace has it (up then fails at the Feature's postStart probe: no broker answers in the recording)" \
-		--additional-features '{"ghcr.io/krelinga/drydock/drydock:1":{}}'
+		--additional-features '{"ghcr.io/krelinga/drydock/drydock:2":{}}'
 	clean drydock
 
 	dacase hostile "{$img,\"runArgs\":[\"--network=host\",\"--pid\",\"host\",\"-v\",\"/etc/os-release:/host-os-release:ro\"],\"appPort\":[18080,\"19000:19001\"],\"privileged\":true,\"capAdd\":[\"SYS_ADMIN\",\"SYS_PTRACE\"],\"securityOpt\":[\"apparmor=unconfined\",\"seccomp=unconfined\"],\"mounts\":[\"source=/etc/hostname,target=/host-hostname,type=bind\",{\"source\":\"/etc/hosts\",\"target\":\"/host-hosts\",\"type\":\"bind\"},\"source=named-\${devcontainerId},target=/named,type=volume\",\"type=tmpfs,target=/scratch\"],\"workspaceMount\":\"source=\${localWorkspaceFolder},target=/workspaces/hostile,type=bind,consistency=cached\",\"workspaceFolder\":\"/workspaces/hostile\",\"hostRequirements\":{\"gpu\":\"optional\"},\"init\":true}" \

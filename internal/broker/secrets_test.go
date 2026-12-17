@@ -71,8 +71,9 @@ func runShell(t *testing.T, sock, transport, shell, script string, extraEnv ...s
 	return run{out.String(), errb.String(), code}
 }
 
-// The prelude Claude Code runs, verbatim from the Feature
-// (TestEnvFileIsOneConstantLine holds the two together). The `|| echo exit
+// The secrets line the session wrapper runs before each start of claude,
+// verbatim from the Feature (TestTheWrapperRunsTheConstantLine holds the two
+// together). The `|| echo exit
 // 69` is for a helper that cannot run at all: see
 // TestPreludeFailsClosedWithoutTheHelper.
 const prelude = `eval "$(drydock-secrets export || echo exit 69)"`
@@ -295,7 +296,8 @@ func TestExportRoundTripsArbitraryValues(t *testing.T) {
 // ---- the client: silence and failure -------------------------------------------------
 
 // Silent on success: the prelude writes zero bytes to stdout and stderr
-// (Spike 03 — both are prepended to every result the agent reads). Control:
+// (Spike 03: run as a prelude, both were prepended to every result the agent
+// read; the wrapper's session pane shows them). Control:
 // the variable is nonetheless exported into the command's environment.
 func TestExportIsSilentOnSuccess(t *testing.T) {
 	for _, tr := range transports {
@@ -351,16 +353,12 @@ func TestExportFailsClosed(t *testing.T) {
 // but not executable. Its own `exit 69` cannot help then: it prints nothing,
 // `eval` of the empty substitution succeeds, and a bare
 // `eval "$(drydock-secrets export)"` lets the command run without its
-// secrets. The env file's `|| echo exit 69` is what closes that. Asserted on
-// the command, by a marker it would create, not on any exit status. Control:
-// with the helper in place and the broker answering, the same text runs the
+// secrets. The line's `|| echo exit 69` is what closes that. Asserted on the
+// command, by a marker it would create, not on any exit status. Control: with
+// the helper in place and the broker answering, the same text runs the
 // command, and the command sees its secret.
 func TestPreludeFailsClosedWithoutTheHelper(t *testing.T) {
-	text, err := os.ReadFile(filepath.Join(binDir, "..", "etc", "claude-env.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	line := strings.TrimSpace(string(text))
+	line := prelude
 	e := newEnv(t)
 	e.grant(t, "TEST_KEY", "k1", 101)
 
@@ -397,7 +395,7 @@ func TestPreludeFailsClosedWithoutTheHelper(t *testing.T) {
 		}
 		return dir
 	}
-	// Both ways Claude Code might join the prelude to a command (Spike 03
+	// Both ways the line may be joined to what follows it (Spike 03
 	// observed `&&`), in every shell present.
 	runs := func(mode, sh, join string) (ran bool, out string) {
 		marker := filepath.Join(t.TempDir(), "ran")
@@ -506,8 +504,8 @@ func TestExportRefusesAForgedAnswer(t *testing.T) {
 // Values stay out of argv (testing §4.2, §8.2): every process's cmdline is
 // recorded twice — by stand-in socat and nc that sweep /proc while the fetch
 // is in flight, and by the command after the prelude — and the canary is in
-// none of them. Controls: the prelude's own text, which Claude Code passes
-// as argv, is found by the same sweep; and the canary is in the command's
+// none of them. Controls: the line's own text, which the shell running it
+// has as argv, is found by the same sweep; and the canary is in the command's
 // environment.
 func TestValuesStayOutOfArgv(t *testing.T) {
 	canary := "Kq8zR2vNw5xLp7Tj4Ys9" + "-argv-canary"
@@ -555,26 +553,32 @@ exec %q "$@"
 	}
 }
 
-// ---- the env file ------------------------------------------------------------------
+// ---- the wrapper's line -----------------------------------------------------------
 
-// The CLAUDE_ENV_FILE script is one constant line (Spike 03): its text is read
-// once per session and passed as argv on every command, so it delegates to
-// the helper and holds no value. Control: run as Claude Code runs it, it
-// delivers a secret — and, unchanged, delivers the rotated one next time.
-func TestEnvFileIsOneConstantLine(t *testing.T) {
-	path := filepath.Join(binDir, "..", "etc", "claude-env.sh")
+// The session wrapper fetches the secrets with one constant line, run before
+// each start of claude: it delegates to the helper and holds no value, so no
+// value is in the wrapper's or tmux's argv. Control: run as the wrapper runs
+// it, it delivers a secret — and, unchanged, delivers the rotated one next
+// time.
+func TestTheWrapperRunsTheConstantLine(t *testing.T) {
+	path := filepath.Join(binDir, "..", "per-workspace", "drydock-session")
 	text, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(text) != prelude+"\n" {
-		t.Fatalf("%s is %q; want exactly %q", path, text, prelude+"\n")
+	n := 0
+	for _, l := range strings.Split(string(text), "\n") {
+		if strings.TrimSpace(l) == prelude {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%s runs %q on %d lines; want exactly one", path, prelude, n)
 	}
 	e := newEnv(t)
 	e.grant(t, "TEST_KEY", "first", 101)
 	read := func() string {
-		// Claude Code trims the text and prepends it to the command (Spike 03).
-		r := e.shell(t, e.b.SocketPath(wsA), "socat", "bash", strings.TrimSpace(string(text))+" && printf %s \"$TEST_KEY\"")
+		r := e.shell(t, e.b.SocketPath(wsA), "socat", "sh", prelude+"\nprintf %s \"$TEST_KEY\"")
 		if r.code != 0 || r.stderr != "" {
 			t.Fatalf("%+v", r)
 		}
@@ -584,8 +588,7 @@ func TestEnvFileIsOneConstantLine(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 	e.grant(t, "TEST_KEY", "second", 101)
-	after, _ := os.ReadFile(path)
-	if got := read(); got != "second" || !bytes.Equal(after, text) {
-		t.Errorf("after rotation got %q; the file changed: %v", got, !bytes.Equal(after, text))
+	if got := read(); got != "second" {
+		t.Errorf("after rotation got %q", got)
 	}
 }

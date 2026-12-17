@@ -1,6 +1,6 @@
 package feature
 
-// The per-workspace mode's `drydock` command and the interactive shells'
+// The Feature's `drydock` command and the interactive shells'
 // sign-in reminder (per-workspace-claude design, decision 20), run on the
 // host: the real scripts, the real drydock-broker client over a stand-in
 // broker socket, and — where tmux is installed — a real tmux server of the
@@ -420,8 +420,8 @@ func TestDrydockAttach(t *testing.T) {
 }
 
 // TestDrydockStatus: the recorded state, read with one GET-CLAUDE, said
-// plainly; a refusal (the shared mode) or no socket is exit 69 with the
-// client's one line.
+// plainly; a refusal (an old Drydock still in the shared mode) or no socket
+// is exit 69 with the client's one line.
 func TestDrydockStatus(t *testing.T) {
 	need(t, "socat", "DRYDOCK_REQUIRE_TRANSPORTS")
 	e := newCmdEnv(t)
@@ -454,7 +454,7 @@ func TestDrydockStatus(t *testing.T) {
 	}
 	e.broker.set("GET-CLAUDE", "ERR reason=shared_mode\n")
 	if out, se, code := run(e.env); out != "" || code != 69 || !strings.Contains(se, "shared_mode") {
-		t.Errorf("the shared mode: %q %q exit %d", out, se, code)
+		t.Errorf("an old Drydock in the shared mode: %q %q exit %d", out, se, code)
 	}
 	if out, se, code := run(append(slices.Clone(e.env), "DRYDOCK_BROKER_SOCK="+filepath.Join(e.root, "none.sock"))); out != "" || code != 69 || !strings.Contains(se, "no broker socket") {
 		t.Errorf("no socket: %q %q exit %d", out, se, code)
@@ -464,29 +464,32 @@ func TestDrydockStatus(t *testing.T) {
 	}
 }
 
-// TestProbeRecordsTheWorkspaceFolder: in the per-workspace mode the
-// postStartCommand records the folder it runs in for drydock signin; the
-// shared mode records nothing.
+// TestProbeRecordsTheWorkspaceFolder: the postStartCommand records the
+// folder it runs in for drydock signin, whatever feature.env says: with
+// Feature 2's CLAUDE_MODE line and with none (the probe no longer reads it).
+// The control is the file absent before each run.
 func TestProbeRecordsTheWorkspaceFolder(t *testing.T) {
 	need(t, "socat", "DRYDOCK_REQUIRE_TRANSPORTS")
-	for _, mode := range []string{"per-workspace", "shared"} {
+	for name, conf := range map[string]string{
+		"CLAUDE_MODE=per-workspace": "REQUIRE_BROKER=false\nCLAUDE_MODE=per-workspace\n",
+		"no CLAUDE_MODE line":       "REQUIRE_BROKER=false\n",
+	} {
 		e := newCmdEnv(t)
 		file := filepath.Join(e.home, ".local", "state", "drydock", "workspace-folder")
 		os.Remove(file)
-		conf := filepath.Join(e.root, "feature.env")
-		os.WriteFile(conf, []byte("REQUIRE_BROKER=false\nCLAUDE_MODE="+mode+"\n"), 0o644)
+		if _, err := os.Stat(file); !os.IsNotExist(err) {
+			t.Fatalf("%s: control: %s is there before the probe: %v", name, file, err)
+		}
+		path := filepath.Join(e.root, "feature.env")
+		os.WriteFile(path, []byte(conf), 0o644)
 		cmd := exec.Command(filepath.Join(e.bin, "drydock-probe"))
-		cmd.Env = append(slices.Clone(e.env), "DRYDOCK_FEATURE_ENV="+conf)
+		cmd.Env = append(slices.Clone(e.env), "DRYDOCK_FEATURE_ENV="+path)
 		cmd.Dir = e.folder
 		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%s: probe: %v %s", mode, err, out)
+			t.Fatalf("%s: probe: %v %s", name, err, out)
 		}
-		got := strings.TrimSpace(read(file))
-		if mode == "per-workspace" && got != e.folder {
-			t.Errorf("per-workspace: recorded %q, want %q", got, e.folder)
-		}
-		if mode == "shared" && got != "" {
-			t.Errorf("shared: recorded %q", got)
+		if got := strings.TrimSpace(read(file)); got != e.folder {
+			t.Errorf("%s: recorded %q, want %q", name, got, e.folder)
 		}
 	}
 }
@@ -525,9 +528,9 @@ func interactive(t *testing.T, e *cmdEnv, env []string, rc string) (string, time
 // no-organization line for no_organization), and nothing when signed in.
 // In the same function, the silences: a non-interactive shell; an
 // interactive one with no terminal; and the agent's command shape — the
-// CLAUDE_ENV_FILE prelude then a command, in a shell whose startup sources
+// wrapper's secrets line then a command, in a shell whose startup sources
 // the reminder — where the command still runs with nothing prepended and the
-// reminder never even asks (the prelude's GET-SECRETS is the only request).
+// reminder never even asks (the line's GET-SECRETS is the only request).
 func TestReminderOnlyInAnInteractiveTerminalShell(t *testing.T) {
 	need(t, "bash", "")
 	need(t, "socat", "DRYDOCK_REQUIRE_TRANSPORTS")
@@ -551,14 +554,14 @@ func TestReminderOnlyInAnInteractiveTerminalShell(t *testing.T) {
 	e.broker.set("GET-CLAUDE", "OK signin=signed_out session=none checked_at=none\n")
 	asked := len(e.broker.lines())
 
-	envFile := read(filepath.Join(src, "etc", "claude-env.sh"))
+	line := secretsLine(t)
 	for name, argv := range map[string][]string{
 		// BASH_ENV: the reminder sourced by a non-interactive shell's
 		// startup, the worst place it could be.
-		"non-interactive":            {"bash", "-c", "echo after"},
-		"interactive, no terminal":   {"bash", "--rcfile", rc, "-i", "-c", "echo after"},
-		"the prelude then a command": {"bash", "-c", envFile + "\necho after"},
-		"a login shell, the prelude": {"bash", "-l", "-c", envFile + "\necho after"},
+		"non-interactive":                 {"bash", "-c", "echo after"},
+		"interactive, no terminal":        {"bash", "--rcfile", rc, "-i", "-c", "echo after"},
+		"the secrets line then a command": {"bash", "-c", line + "\necho after"},
+		"a login shell, the secrets line": {"bash", "-l", "-c", line + "\necho after"},
 	} {
 		cmd := exec.Command(argv[0], argv[1:]...)
 		cmd.Env = append(slices.Clone(e.env), "BASH_ENV="+rc)
@@ -576,11 +579,11 @@ func TestReminderOnlyInAnInteractiveTerminalShell(t *testing.T) {
 		}
 	}
 	// On a terminal, but not interactive: a script run from a terminal, and
-	// the prelude then a command run there, whose startup sources the
+	// the secrets line then a command run there, whose startup sources the
 	// reminder (a login shell's /etc/profile.d does).
 	for name, script := range map[string]string{
-		"a script on a terminal":                    "echo after",
-		"the prelude then a command, on a terminal": envFile + "\necho after",
+		"a script on a terminal":                         "echo after",
+		"the secrets line then a command, on a terminal": line + "\necho after",
 	} {
 		p := e.onPTY(append(slices.Clone(e.env), "BASH_ENV="+rc), "bash", "-c", script)
 		if err := p.wait(t); err != nil {
@@ -597,12 +600,30 @@ func TestReminderOnlyInAnInteractiveTerminalShell(t *testing.T) {
 		}
 	}
 	if n := len(e.broker.lines()) - asked; n != 3 {
-		t.Errorf("control: the prelude asked %d times, want three (it ran)", n)
+		t.Errorf("control: the secrets line asked %d times, want three (it ran)", n)
 	}
 }
 
+// secretsLine is the one line drydock-session runs before each start of
+// claude to fetch the session's secrets, read from the wrapper itself so the
+// tests above run the text the wrapper does.
+func secretsLine(t *testing.T) string {
+	t.Helper()
+	const want = `eval "$(drydock-secrets export || echo exit 69)"`
+	n := 0
+	for _, l := range strings.Split(read(filepath.Join(src, "per-workspace", "drydock-session")), "\n") {
+		if strings.TrimSpace(l) == want {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("drydock-session runs %q %d times, want once", want, n)
+	}
+	return want
+}
+
 // TestReminderIsSilentOnAnyFailure: no socket, a socket that never answers,
-// an old Drydock (bad_request) and the shared mode (shared_mode) each print
+// an old Drydock (bad_request) and one in the shared mode (shared_mode) print
 // nothing, and the slow socket costs the shell well under a second even
 // though the broker holds the connection. The control is the signed_out
 // answer printing the line through the same shell.

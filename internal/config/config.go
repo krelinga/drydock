@@ -258,11 +258,11 @@ const DefaultCleanupImage = "busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4
 
 var cleanupImagePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9./_:-]*@sha256:[0-9a-f]{64}$`)
 
-// DefaultFeature is the published Feature, by major tag. Major 1 is the
-// Feature with Claude Code (§11): it refuses a container without the shared
-// credential volume this Drydock mounts, so a Drydock from before it, which
-// mounts none, stays on :0.
-const DefaultFeature = "ghcr.io/krelinga/drydock/drydock:1"
+// DefaultFeature is the published Feature, by major tag. Major 2 has one
+// Claude Code mode, each workspace on a config volume of its own
+// (per-workspace-claude design, stage 3), and no claudeMode option; :1 keeps
+// the shared mode for a Drydock from before it, and :0 predates Claude Code.
+const DefaultFeature = "ghcr.io/krelinga/drydock/drydock:2"
 
 // WorkspaceLabel is the full label key used for adoption and deletion.
 func (c Config) WorkspaceLabel() string { return c.LabelPrefix + ".workspace" }

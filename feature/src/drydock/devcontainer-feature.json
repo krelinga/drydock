@@ -1,20 +1,14 @@
 {
   "id": "drydock",
-  "version": "1.2.1",
+  "version": "2.0.0",
   "name": "Drydock",
-  "description": "What a Drydock workspace needs inside its container: Claude Code at a pinned version, configured on Drydock's shared credential volume and checked fit for a headless Remote Control session; GitHub access through the per-workspace token broker (a git credential helper and a gh shim), the agent's commit identity, and the drydock/ branch guard; and the repository secrets granted to it, delivered before every command through CLAUDE_ENV_FILE.",
+  "description": "What a Drydock workspace needs inside its container: Claude Code on the workspace's own config volume (a claude shim that runs the workspace's own updating install, with a pinned build as the first boot's fallback), checked fit for Remote Control, with the drydock-session wrapper, tmux and the drydock command (signin, status, attach); GitHub access through the per-workspace token broker (a git credential helper and a gh shim), the agent's commit identity, and the drydock/ branch guard; and the repository secrets granted to it, delivered by the wrapper at each session start.",
   "documentationURL": "https://github.com/krelinga/drydock/blob/main/docs/design/overall/drydock-design.md#11-the-devcontainer-feature",
   "options": {
     "claudeCodeVersion": {
       "type": "string",
       "default": "2.1.289",
-      "description": "The exact Claude Code version to install, X.Y.Z — never latest or stable. Pinned because Drydock scrapes its terminal output and depends on undocumented internals of one version (design §11); Drydock passes the version it was built against."
-    },
-    "claudeMode": {
-      "type": "string",
-      "enum": ["shared", "per-workspace"],
-      "default": "shared",
-      "description": "Drydock's Claude Code mode (per-workspace-claude design). shared: the pinned build on PATH with the autoupdater off, one login on Drydock's shared volume, and the Remote Control keys written at create. per-workspace: a claude shim on PATH that runs the workspace's own updating install, kept on its config volume, with the pinned build as the first boot's fallback; the drydock-session wrapper and tmux; the drydock command (signin, status, attach) and an interactive shell's sign-in reminder; nothing written into the config. Drydock passes its own mode."
+      "description": "The exact Claude Code version of the pinned build, X.Y.Z — never latest or stable. It is what claude runs until the workspace's own install is on its volume (per-workspace-claude design, decision 11); Drydock passes the version it was built against."
     },
     "botName": {
       "type": "string",
@@ -42,11 +36,9 @@
   ],
   "containerEnv": {
     "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
-    "DISABLE_AUTOUPDATER": "1",
     "DRYDOCK_BROKER_SOCK": "/run/drydock/broker.sock",
-    "CLAUDE_ENV_FILE": "/usr/local/drydock/etc/claude-env.sh",
     "PATH": "/usr/local/drydock/bin:${PATH}"
   },
-  "postCreateCommand": "/usr/local/drydock/bin/drydock-preflight && /usr/local/drydock/bin/drydock-claude-config",
+  "postCreateCommand": "/usr/local/drydock/bin/drydock-preflight",
   "postStartCommand": "/usr/local/drydock/bin/drydock-probe"
 }

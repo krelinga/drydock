@@ -1,5 +1,5 @@
 # shellcheck shell=sh
-# The per-workspace mode's sign-in reminder (per-workspace-claude design,
+# The workspace's sign-in reminder (per-workspace-claude design,
 # decision 20), sourced by interactive shells' startup files (the Feature's
 # /etc/profile.d entry and its line in the system bashrc and zshrc). When
 # Drydock, asked over this workspace's broker socket, says Claude Code is not
@@ -7,13 +7,12 @@
 #
 # It must never print anywhere but an interactive shell on a terminal: never
 # in a non-interactive shell, never in the agent's Bash commands, and never
-# beside the CLAUDE_ENV_FILE prelude, whose one constant line it neither is
-# nor touches — anything printed there is prepended to every tool result. So
-# it returns at once unless the shell is interactive and stdin, stdout and
-# stderr are all terminals. And it is silent on any failure — no socket,
-# no socat or timeout, an old Drydock (bad_request), the shared mode
-# (shared_mode) — within a hard bound of half a second, socat's own -t and
-# -T besides: socat is timeout's own child, so even a busybox timeout, which
+# in the shell where the wrapper fetches the session's secrets. So it
+# returns at once unless the shell is interactive and stdin, stdout and
+# stderr are all terminals. And it is silent on any failure — no socket, no
+# socat or timeout, an old Drydock (bad_request), an old Drydock in the
+# shared mode (shared_mode) — within a hard bound of half a second, socat's
+# own -t and -T besides: socat is timeout's own child, so even a busybox timeout, which
 # signals only its child, ends it. Once per shell, however many startup
 # files source it.
 _drydock_signin_reminder() {

@@ -1046,8 +1046,9 @@ sudo docker exec -u vscode -w "/workspaces/$REPO" "$CID" git push origin --delet
 ### 8.3 A secret (Phase 4)
 
 There is no Claude session yet ([step 9](#9-what-does-not-work-yet)), so prove delivery the way a
-session would get it. Run the same one-line prelude, `CLAUDE_ENV_FILE`, that Claude Code runs
-before every command ([§10.3](../design/overall/drydock-design.md#103--delivery)).
+session would get it. Run the same one line, `eval "$(drydock-secrets export || echo exit 69)"`,
+that the session wrapper runs before each start of `claude`
+([§10.3](../design/overall/drydock-design.md#103--delivery)).
 
 - [ ] **Secrets → New secret.** Fill in:
   - Name: `SMOKE_TEST_VALUE`. Names are `[A-Z_][A-Z0-9_]*`. Prefixes such as `DRYDOCK_`, `GH_`,
@@ -1058,13 +1059,13 @@ before every command ([§10.3](../design/overall/drydock-design.md#103--delivery
   - Save. It is **granted to nothing** yet: secrets are default-deny.
 - [ ] **Before granting**, check that the workspace receives nothing:
   ```sh
-  sudo docker exec -u vscode "$CID" sh -c '. "$CLAUDE_ENV_FILE"; echo "value=${SMOKE_TEST_VALUE:-<unset>}"'; echo "exit=$?"
+  sudo docker exec -u vscode "$CID" sh -c 'eval "$(drydock-secrets export || echo exit 69)"; echo "value=${SMOKE_TEST_VALUE:-<unset>}"'; echo "exit=$?"
   ```
   Expect `value=<unset>` and `exit=0`. This is the control: the fetch succeeded and carried
   nothing.
 - [ ] On the secret's page, under **Granted to**, choose B's repository and **Save grants**.
 - [ ] **Run the same command again.** Expect `value=hello-from-drydock` and `exit=0`. Nothing was
-  restarted: the grant set is resolved per command.
+  restarted: the grant set is resolved on each fetch (a running session sees it at its next restart).
 - [ ] Grant it **away** again (or delete the secret), and the next run is back to `<unset>`.
 - [ ] Reload **Secrets**. The secret shows *Last fetched … by* this workspace, and its page has a
   **Fetched by** section. The value itself never appears in any event, list or form. That is by
@@ -1706,6 +1707,8 @@ nothing when it does. Do these in order, on the server:
   sudo docker volume rm drydock-claude-config
   ```
   An install that never signed in to the shared mode gets `no such volume`, which is fine.
+- [ ] **7. Rebuild a workspace** to move it to Feature 2 (optional: `:1`'s per-workspace path is
+  the same).
 
 ### 10.2 Roll back
 
