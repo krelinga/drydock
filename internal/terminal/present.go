@@ -17,25 +17,84 @@ const maxLinkRows = 64
 // maxLinkLen is the longest bare URL made a link; a longer one stays text.
 const maxLinkLen = 8 << 10
 
+// urlChars are RFC 3986's characters: what a bare URL is made of.
+const urlChars = `A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%`
+
 // bareURL is an absolute http(s) URL as a terminal prints one: RFC 3986's
 // characters only, so a URL ends at a space, a quote mark or a box edge. The
 // page takes only http(s) targets too (web/src/lib/terminal.ts safeHref).
-var bareURL = regexp.MustCompile(`https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+`)
+var bareURL = regexp.MustCompile(`https?://[` + urlChars + `]+`)
+
+var urlChar = regexp.MustCompile(`^[` + urlChars + `]$`)
 
 // wrapped reports whether a line continues on the next (a soft wrap).
 func wrapped(l []cell) bool { return len(l) > 0 && l[len(l)-1].wrap }
 
+// joins reports whether line a runs on into line b, the line after it: a
+// soft wrap, or a hard break inside a styled URL (hardBroken).
+func joins(a, b []cell) bool { return wrapped(a) || hardBroken(a, b) }
+
+// hardBroken reports whether a is one row of a URL a program broke at the
+// row's edge itself, and b the rest of it: every cell of a, to its last
+// column, is a URL character in one style that is not the default (neither
+// an OSC 8 link nor hidden), b's first cell is a URL character in that same
+// style, and b does not itself start a URL (http:// or https://).
+//
+// It is a heuristic resting on Claude Code's output, a stopgap for tmux
+// older than 3.4; the cleaner fix is OSC 8 reaching the screen. Claude Code
+// (Ink) breaks a long line itself, so its sign-in URL reaches the terminal
+// as rows of exactly the terminal's width, each starting at the first
+// column and ended by a newline of its own, in its subdued colour (38;5;246
+// on 2.1.289), each row in an OSC 8 link to the whole URL. tmux older than
+// 3.4 (Debian bookworm's 3.3a, measured) drops the OSC 8 and draws each row
+// by cursor position, so no soft wrap is left to find the whole URL by.
+// Requiring the whole row to be one styled run of URL characters keeps a
+// program's own word wrap (which drops the space at the break) from joining
+// prose onto a URL, the default style keeps an unstyled URL that ends at a
+// row's edge from running on into the next row's text, and refusing a b
+// that starts a URL keeps two full-width URLs on consecutive rows apart.
+func hardBroken(a, b []cell) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	st := a[0].a
+	if st.fg == colDefault && st.bg == colDefault && st.flags == 0 {
+		return false
+	}
+	plain := func(c cell) bool {
+		return c.w == 1 && c.link == 0 && c.a == st && c.a.flags&attrHidden == 0 && urlChar.MatchString(c.ch)
+	}
+	for _, c := range a {
+		if !plain(c) {
+			return false
+		}
+	}
+	if !plain(b[0]) {
+		return false
+	}
+	var head strings.Builder
+	for _, c := range b {
+		if head.Len() >= len("https://") {
+			break
+		}
+		head.WriteString(c.ch)
+	}
+	h := head.String()
+	return !strings.HasPrefix(h, "http://") && !strings.HasPrefix(h, "https://")
+}
+
 // bareLinks finds the bare URLs in rows — text that is not already an OSC 8
-// link and not hidden — across soft wraps (cell.wrap), so a URL longer than
-// a row is one link on every row it spans. It returns a link per cell for
-// each row with one, nil for the rest.
+// link and not hidden — across the rows a line runs on into (joins: a soft
+// wrap, or a styled URL a program broke at the edge itself), so a URL longer
+// than a row is one link to the whole URL on every row it spans. It returns a
+// link per cell for each row with one, nil for the rest.
 //
 // It exists for tmux older than 3.4 (Debian bookworm's 3.3a, measured), which
-// drops OSC 8, so Claude Code's sign-in URL reaches the screen as text alone;
-// tmux 3.4 passes OSC 8 through when the client declares the hyperlinks
-// feature (internal/wsclaude.TmuxClient). Only a soft wrap joins rows: a URL
-// that ends at a row's edge with a hard newline after it does not run on into
-// the next row's text.
+// drops OSC 8, so Claude Code's sign-in URL reaches the screen as text alone,
+// hard-broken into rows (hardBroken); tmux 3.4 passes OSC 8 through when the
+// client declares the hyperlinks feature (internal/wsclaude.TmuxClient). An
+// unstyled URL that ends at a row's edge with a hard newline after it does
+// not run on into the next row's text.
 func bareLinks(rows [][]cell) [][]string {
 	out := make([][]string, len(rows))
 	type pos struct{ y, x int }
@@ -43,7 +102,7 @@ func bareLinks(rows [][]cell) [][]string {
 	var at []pos
 	for i := 0; i < len(rows); {
 		j := i
-		for j < len(rows)-1 && j-i < maxLinkRows-1 && wrapped(rows[j]) {
+		for j < len(rows)-1 && j-i < maxLinkRows-1 && joins(rows[j], rows[j+1]) {
 			j++
 		}
 		b.Reset()
