@@ -147,10 +147,11 @@ func claudeAnswers(e *env, body string) string {
 
 // TestStepSevenReadsTheFeaturesOptions: a repository can declare the Drydock
 // Feature itself and set its options, so step 7 reads what the container's
-// Feature was installed with and refuses requireBroker false and a claudeMode
-// that is not per-workspace, naming the option. A file without a key reads as
-// an older Feature's default, the retired shared mode. The control is the
-// Feature's own record, which reaches running.
+// Feature was installed with and refuses requireBroker false, naming the
+// option, and a mode that is not per-workspace, saying to use the current
+// Feature. A file without a key reads as an older Feature's default, the
+// retired shared mode. The control is the Feature's own record, which reaches
+// running.
 func TestStepSevenReadsTheFeaturesOptions(t *testing.T) {
 	const own = `REQUIRE_BROKER=true\nCLAUDE_MODE=per-workspace\n`
 	for _, c := range []struct {
@@ -160,8 +161,8 @@ func TestStepSevenReadsTheFeaturesOptions(t *testing.T) {
 	}{
 		{"the Feature's own", own, ""},
 		{"no broker required", `REQUIRE_BROKER=false\nCLAUDE_MODE=per-workspace\n`, "requireBroker set to false"},
-		{"a shared Feature", `REQUIRE_BROKER=true\nCLAUDE_MODE=shared\n`, `claudeMode "shared"`},
-		{"an older Feature with no mode", `REQUIRE_BROKER=true\n`, `claudeMode "shared"`},
+		{"a shared Feature", `REQUIRE_BROKER=true\nCLAUDE_MODE=shared\n`, `installed for "shared"`},
+		{"an older Feature with no mode", `REQUIRE_BROKER=true\n`, `installed for "shared"`},
 		{"unreadable", "fail", "could not read the Drydock Feature's settings"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

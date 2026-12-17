@@ -82,6 +82,23 @@ const (
 // Kinds is every kind there is. SweepAll lists each.
 var Kinds = []Kind{Cleanup, Identity, Login, LogProbe, VolumeOwner, Logout}
 
+// Retired are the kinds of the retired shared mode: SweepAll still sweeps
+// what an older Drydock left of them, and Begin (so Run and Create) refuses
+// to make one (ErrRetired).
+var Retired = []Kind{Identity, Login}
+
+// ErrRetired is Begin's refusal of a retired kind.
+var ErrRetired = errors.New("ephemeral: a retired kind is swept, never made")
+
+func (k Kind) retired() bool {
+	for _, x := range Retired {
+		if k == x {
+			return true
+		}
+	}
+	return false
+}
+
 // WorkspaceLabel is the label key, under the prefix, that reconciliation lists
 // workspace containers by (internal/container's LabelWorkspace). No Kind is
 // it, no helper carries it, and no sweep removes a container that does.
@@ -277,6 +294,9 @@ type Lease struct {
 // (the login's `docker run` on a PTY) calls it before the start, and the
 // Lease's End on every path after.
 func (h Helper) Begin(ctx context.Context) (*Lease, error) {
+	if h.Kind.retired() {
+		return nil, fmt.Errorf("%w: %s", ErrRetired, h.Kind)
+	}
 	label, err := h.check()
 	if err != nil {
 		return nil, err

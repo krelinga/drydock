@@ -596,10 +596,11 @@ const FeatureEnvPath = "/usr/local/drydock/etc/feature.env"
 // features does not override them, so the container's own record is what
 // counts: REQUIRE_BROKER must not be false (a container whose probe passes
 // with no broker would run without GitHub access or secrets, saying so only
-// in its build log), and CLAUDE_MODE must be per-workspace (a shared-mode
-// Feature pins Claude Code and seeds the config). A key the file lacks is the
-// default of a Feature from before it: REQUIRE_BROKER true, CLAUDE_MODE
-// shared.
+// in its build log), and CLAUDE_MODE must be per-workspace, the one mode this
+// Drydock runs. Anything else comes from a repository pinning an older
+// Feature (1.x, whose claudeMode option defaults to shared), so the fix is
+// the current Feature, not an option. A key the file lacks is the default of
+// a Feature from before it: REQUIRE_BROKER true, CLAUDE_MODE shared.
 func (p *Provisioner) checkFeatureEnv(out string) error {
 	vals := map[string]string{"REQUIRE_BROKER": "true", "CLAUDE_MODE": "shared"}
 	for _, line := range strings.Split(out, "\n") {
@@ -616,8 +617,8 @@ func (p *Provisioner) checkFeatureEnv(out string) error {
 	}
 	const want = "per-workspace"
 	if got := vals["CLAUDE_MODE"]; got != want {
-		return workspace.Public(fmt.Sprintf("The Drydock Feature in this container was installed with claudeMode %q, but Drydock runs in the %q mode. "+
-			"The repository's dev container configuration sets that option; remove it, then rebuild.", got, want),
+		return workspace.Public(fmt.Sprintf("This Drydock runs only the per-workspace Claude Code mode, but the Drydock Feature in this container was installed for %q. "+
+			"Remove any claudeMode option and any pin to an older Drydock Feature from the repository's dev container configuration, so it uses the current Feature, then rebuild.", got),
 			fmt.Errorf("feature.env CLAUDE_MODE=%q, want %q", got, want))
 	}
 	return nil
