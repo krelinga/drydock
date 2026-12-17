@@ -79,20 +79,23 @@ the config). A container built from `:1` keeps working; a rebuild moves it to `:
   - `drydock signin` — the web's *Sign in*: plain interactive `claude` in the recorded folder, on
     the terminal it is run from, with **no tmux** (signin-without-tmux design, 2.1.0). One sign-in
     runs at a time: the wrapper holds a `flock` on fd 9 of
-    `~/.local/state/drydock/signin.lock` for exactly as long as its `claude` runs (children get
-    `9>&-`, so a lingering grandchild holds nothing, and a SIGKILL frees it), writing its holder file
-    in two steps (itself, then `claude`'s pid and start time). A second sign-in finds the lock held,
-    names where the running one started, and asks `End it and sign in here? [y/N]`: `y` (or
-    `--takeover`) writes a marker and SIGTERMs that one pid, checked by its start time and serialized
-    by a takeover lock of its own; the ended sign-in exits `75`, `n` exits `73`, and a holder still
-    starting is not offered. It sends one `SIGNIN-ENDED` over the broker socket once `claude` has
-    ended (exit `69` if Drydock was not asked), except after `75` or `73`. Modes for Drydock:
-    `--web <id>` (Drydock's own *Sign in*, id `web-<id>`, which never sends `SIGNIN-ENDED`),
-    `--probe` (`0` if no sign-in runs, else `1`), `--end <id>` (ends that holder only) and
-    `--end-web-except <nonce>` (ends a `web-` holder not carrying the nonce); usage is `64`. It
-    needs bash and `flock` (the install adds `util-linux`, or `util-linux-core` on dnf, when
-    `flock` is missing), refuses any user but the owner of `CLAUDE_CONFIG_DIR`, and refuses without
-    the folder `drydock-probe` records at each start.
+    `$CLAUDE_CONFIG_DIR/.drydock-signin.lock`, next to the credential it guards, for exactly as long
+    as its `claude` runs (children get `9>&-`, so a lingering grandchild holds nothing, and a
+    SIGKILL frees it), writing its holder file (`.drydock-signin.holder`) in two steps: itself, then
+    `claude`'s pid and start time. A second sign-in finds the lock held, names where the running one
+    started, and asks `End it and sign in here? [y/N]`: `y` (or `--takeover`) writes a marker and
+    SIGTERMs that one pid, checked by its start time and serialized by a takeover lock of its own;
+    the ended sign-in exits `75`, `n` exits `73`, and a holder still starting is not offered. It
+    sends one `SIGNIN-ENDED` over the broker socket once `claude` has ended (exit `69` if Drydock
+    was not asked), except after `75` or `73`. Modes for Drydock, whose ids are `[A-Za-z0-9-]` only:
+    `--web <nonce>-<relay id>` (Drydock's own *Sign in*; the holder's id is the argument with `web-`
+    added, `web-<nonce>-<relay id>`, and it never sends `SIGNIN-ENDED`), `--probe` (`0` if no
+    sign-in runs, else `1`), `--end <holder id>` (ends that holder only, so `--end
+    web-<nonce>-<relay id>`) and `--end-web-except <nonce>` (ends a `web-` holder whose id does not
+    start `web-<nonce>-`, never a terminal's); usage is `64`. It needs bash and `flock` (the install
+    adds `util-linux`, or `util-linux-core` on dnf, when `flock` is missing), refuses any user but
+    the owner of `CLAUDE_CONFIG_DIR`, and refuses without the folder `drydock-probe` records at each
+    start.
   - `drydock status` — Drydock's recorded sign-in and session, from one `GET-CLAUDE`.
   - `drydock attach` — `tmux attach-session -t =drydock` (status off, the same client flags),
     after one line on detaching; `switch-client` inside the same server; with no session, one line

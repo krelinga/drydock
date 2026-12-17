@@ -38,7 +38,9 @@ import (
 //   - drydock signin's exit codes cross devcontainer exec on a PTY as
 //     themselves, and the real claude started as drydock signin starts it
 //     (in the background, from bash) has its SigIgn recorded beside a
-//     foreground start's (signin-without-tmux's two Feature rows);
+//     foreground start's, and a web End (the exec client killed, then
+//     --end of its id) leaves no sign-in running and the lock free
+//     (signin-without-tmux's Feature rows);
 //   - a delete logs out (by exec: the container is running), then removes the
 //     workspace's volume and nothing else, and the row.
 func TestThePerWorkspaceModeEndToEnd(t *testing.T) {
@@ -207,6 +209,80 @@ func TestThePerWorkspaceModeEndToEnd(t *testing.T) {
 		if got, out := onPTY("sh", "-c", `exit "$1"`, "sh", strconv.Itoa(code)); got != code {
 			t.Errorf("exit %d crossed devcontainer exec as %d\n%s", code, got, out)
 		}
+	}
+
+	// And drydock signin's own usage status arrives as itself: an older
+	// Feature's 64 is what tells Drydock to say rebuild.
+	if got, out := onPTY("drydock", "signin", "--bogus", "x"); got != 64 {
+		t.Errorf("drydock signin --bogus x crossed devcontainer exec as %d, want 64\n%s", got, out)
+	}
+
+	// A web End leaves nothing in the container: the relay kills its exec
+	// client, then Remove runs `drydock signin --end web-<nonce>-<relay id>`.
+	// The Feature half, on the real claude with no credential, left at its
+	// first screen (no login begun). Controls: an --end of another id, and
+	// an --end-web-except of this nonce, leave it running; the probe sees it
+	// held before and free after.
+	ctx, stopWeb := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer stopWeb()
+	webCmd, err := srv.Provisioner.Containers.ExecCmd(spec, []string{"drydock", "signin", "--web", "n1-r1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	web, webMaster, err := subproc.Exec{}.StartPTY(ctx, webCmd, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer webMaster.Close()
+	go func() { _, _ = io.Copy(io.Discard, webMaster) }()
+	field := func(k string) string {
+		t.Helper()
+		_, out := onPTY("sh", "-c", `cat "$CLAUDE_CONFIG_DIR/.drydock-signin.holder" 2>/dev/null; echo`)
+		for _, l := range strings.Split(out, "\n") {
+			if v, ok := strings.CutPrefix(strings.TrimSpace(l), k+"="); ok {
+				return v
+			}
+		}
+		return ""
+	}
+	var cpid, wpid string
+	for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(time.Second) {
+		if field("id") == "web-n1-r1" {
+			if cpid, wpid = field("cpid"), field("wpid"); cpid != "" {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("drydock signin --web n1-r1 never recorded its claude")
+		}
+	}
+	alive := func(pid string) bool {
+		t.Helper()
+		code, _ := onPTY("sh", "-c", `kill -0 "$1" 2>/dev/null`, "sh", pid)
+		return code == 0
+	}
+	if code, out := onPTY("drydock", "signin", "--probe"); code != 1 {
+		t.Errorf("control: --probe with a web sign-in running: %d\n%s", code, out)
+	}
+	onPTY("drydock", "signin", "--end", "web-n1-r2")
+	onPTY("drydock", "signin", "--end-web-except", "n1")
+	if !alive(cpid) || !alive(wpid) {
+		t.Errorf("control: an --end of another id or --end-web-except of its own nonce ended web-n1-r1")
+	}
+	_ = web.Signal(subproc.SignalKill)
+	web.Wait()
+	t.Logf("after its exec client was killed, the web sign-in's claude was running: %v", alive(cpid))
+	if code, out := onPTY("drydock", "signin", "--end", "web-n1-r1"); code != 0 {
+		t.Errorf("--end web-n1-r1: %d\n%s", code, out)
+	}
+	for deadline := time.Now().Add(15 * time.Second); alive(cpid) || alive(wpid); time.Sleep(500 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("a web End left the sign-in running (claude %s alive %v, wrapper %s alive %v)",
+				cpid, alive(cpid), wpid, alive(wpid))
+		}
+	}
+	if code, out := onPTY("drydock", "signin", "--probe"); code != 0 {
+		t.Errorf("--probe after a web End: %d, want 0 (the lock free)\n%s", code, out)
 	}
 
 	// Background start's ignored signals, measured on the Feature's real
