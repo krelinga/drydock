@@ -1009,6 +1009,11 @@ The App is granted a superset; each minted token requests only what the caller n
 
 An installation token cannot act as you. It cannot approve its own PR, and anything gated on human review stays gated. Repos not covered by the App installation are invisible — which is the point, but it means adding a repo to Drydock is a GitHub-side action (extend the installation), not a Drydock-side one. The UI should link straight to the installation settings page when a repo the user expected is missing.
 
+> [!NOTE]
+> **GitHub's interaction limits do not fence the bot**
+>
+> A public repository can limit who may open issues and pull requests and comment on them (*Settings → Moderation options → Interaction limits*, also set for a whole account or organization), which an owner of public repos may well want on against strangers. That limit does not refuse the App's bot, and it does not refuse `github-actions[bot]` either. That was measured on a throwaway public repository with the strictest setting, *Limit to repository collaborators*, neither bot being a collaborator. With the limit on, the production App's bot, using a `scope=gh` token from a real workspace, still opened an issue, commented on it, pushed a `drydock/` branch, opened a pull request and commented on that. A workflow's `GITHUB_TOKEN` still opened an issue and commented on an issue and a pull request it had not opened. Every one of those actions was first shown to work with the limit off, so the result is not a broken probe. Only the repository-level setting was measured. The account-level one is the same feature applied to each of the account's public repositories, and is expected to behave the same, but that is not measured. So an owner may turn the repository-level limit on without breaking any workspace. Nothing in Drydock reads or sets it: that takes *Administration* (or, for an account, the owner's own token), which the App does not hold (§9.3). GitHub ends the limit after at most six months, so it must be renewed outside Drydock.
+
 ## 10. Repository secrets
 
 A session that can't reach a test database, a staging API, or whatever third-party service the repo integrates with can write code but can't check it. So workspaces need credentials beyond GitHub — and those credentials are a different animal from the ones in §9.
