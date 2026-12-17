@@ -28,8 +28,8 @@ export interface ClaudeCard {
   checkedAt: string | null
 }
 
-/** The command the laptop's VS Code terminal attaches with (*The laptop*). */
-export const ATTACH_COMMAND = 'tmux attach -t drydock'
+/** The command the laptop's VS Code terminal attaches with (*The laptop*): the Feature's `drydock attach` (decision 20). */
+export const ATTACH_COMMAND = 'drydock attach'
 
 export function claudeCard(w: Workspace, e: Entities): ClaudeCard {
   const c = w.claude

@@ -51,8 +51,8 @@ A **per-instance mode** (one switch) in which:
 ## Decided by the owner
 
 Decisions 1–10 were made on 2026-12-14; 11–15, on what Spike 11's owner run left open, on
-2026-12-15; 16–18, on 2026-12-15 too, on the three gaps Spike 11b's offline run left; 19, on
-2026-12-17, once the mode was in use. A later decision that changes an earlier one says so in both rows.
+2026-12-15; 16–18, on 2026-12-15 too, on the three gaps Spike 11b's offline run left; 19 and 20,
+on 2026-12-17, once the mode was in use. A later decision that changes an earlier one says so in both rows.
 
 | # | Question | Decision | Reason |
 |---|---|---|---|
@@ -74,7 +74,8 @@ Decisions 1–10 were made on 2026-12-14; 11–15, on what Spike 11's owner run 
 | 16 | Gap 1 (Spike 11b): no version lock through the links | **Accepted** (2026-12-15). A session started through the links holds no version lock, so the installer's cleanup (eviction by install order) may remove the version a running session uses. Linux keeps the running file, and the next start uses a remaining version. **Rejected:** `XDG_*` naming the volume | It would restore the locks, but every command the session runs inherits it, so other tools would write into the claude volume |
 | 17 | Gap 2 (Spike 11b): the shim's version rule after a rebuild | **Accepted, the installer's default** (2026-12-15). After a rebuild the shim runs the highest version in `versions/`, because the installer's launcher link, which lives in the container, is gone. That differs from the installer's current version only after a downgrade (a deliberate `claude install <older>`). **Not built:** a separate "current version" record. With auto-update on, pinning an older version is not something this mode offers. Whether deleting the higher `versions/<v>` directories on the workspace's volume holds against the updater is unmeasured, and it likely does not, since the updater reinstalls the latest release | Less complexity and hidden state; such a record could break silently if the installer changes |
 | 18 | Gap 3 (Spike 11b): an interactive one-off in the folder | **Accepted and documented** (2026-12-15). An interactive `claude` run in the workspace folder becomes what the next `--continue` opens. `claude -p` and sub-agent transcripts do not (C4.1, C4.7, C4.5) | It is the operator's own conversation in that folder |
-| 19 | What follows a *Sign in* that leaves the workspace signed in | **The session starts by itself** (2026-12-17), as if *New session* had been pressed: every sign-in, no extra button. Only the check Drydock runs when a workspace's *Sign in* terminal ends triggers it, and only when that check says `signed_in` (`loggedIn` and an organization: never `no_organization`, which would run without Remote Control), the workspace is still running, in the same run the sign-in ended in (no stop, start or rebuild since), no session is running, backing off or parked, and *New session* would be allowed. Never the six-hourly check, *Check now*, a start's or boot's check, or a sign-in ended because the workspace is stopping, rebuilding or being deleted. **Deliberately relaxes *never auto-start*** for this one case; decisions 4 and 10 stand | Signing in has one purpose here, a session, and the press after it was a step the operator always took. It is not the failure *never auto-start* guards against: nothing is started that the operator stopped or ended — a `/exit` (decision 4), *End session*, a stop and a rebuild (decision 10) all still leave no session — and the start is the press's own job, through the same door, gate and failure sentences. The activity says *Started the Claude Code session after Sign in*, never a press. Built as described in *What the operator does* |
+| 19 | What follows a *Sign in* that leaves the workspace signed in | **The session starts by itself** (2026-12-17), as if *New session* had been pressed: every sign-in, no extra button. Only the check Drydock runs when a workspace's *Sign in* terminal ends triggers it (**extended by decision 20**: or when the container's `drydock signin` says its sign-in ended), and only when that check says `signed_in` (`loggedIn` and an organization: never `no_organization`, which would run without Remote Control), the workspace is still running, in the same run the sign-in ended in (no stop, start or rebuild since), no session is running, backing off or parked, and *New session* would be allowed. Never the six-hourly check, *Check now*, a start's or boot's check, or a sign-in ended because the workspace is stopping, rebuilding or being deleted. **Deliberately relaxes *never auto-start*** for this one case; decisions 4 and 10 stand | Signing in has one purpose here, a session, and the press after it was a step the operator always took. It is not the failure *never auto-start* guards against: nothing is started that the operator stopped or ended — a `/exit` (decision 4), *End session*, a stop and a rebuild (decision 10) all still leave no session — and the start is the press's own job, through the same door, gate and failure sentences. The activity says *Started the Claude Code session after Sign in*, never a press. Built as described in *What the operator does* |
+| 20 | A VS Code-first flow that needs no web UI | **A `drydock` command in every per-workspace container** (2026-12-17), with three subcommands. **`drydock signin`** runs the web's *Sign in* (`tmux new-session -A -s signin claude` in the workspace folder, with the web terminal's tmux client flags and status line off) and, once the sign-in has ended, sends Drydock **one request over the workspace's own broker socket**, `SIGNIN-ENDED`, meaning only "my sign-in ended": Drydock runs the check after a sign-in (`CheckAfterSignIn` with the workspace's run as the request arrives), so a `signed_in` verdict starts the session through decision 19's door and gates, even after an earlier *End session*, as long as none is running. **The container never asserts its sign-in state**: it asks Drydock to look. **`drydock status`** prints Drydock's *recorded* sign-in and session (`GET-CLAUDE`), plain and short. **`drydock attach`** is *View session* from a terminal: `tmux attach-session -t =drydock` with the same client flags and status line off, after one line saying Ctrl-b then d detaches and `/exit` ends the session itself; with no session, one line suggesting `drydock signin`; inside tmux, `switch-client`, never a nested attach; no socket request. The card's attach hint becomes `drydock attach`. **An interactive shell's reminder**: when Drydock, asked over the socket, says the workspace is not signed in, an interactive shell on a terminal prints one line naming `drydock signin` — never a non-interactive shell, an agent's command or the `CLAUDE_ENV_FILE` prelude, which stays its one constant line; silent on any failure (no socket, a timeout, an older Drydock, the shared mode), within half a second. The broker's two new verbs take no argument (the socket is the identity), carry nothing secret, are refused in the shared mode, and are bounded: a container asking in a loop gets one check per ten seconds. Anything in the container can send `SIGNIN-ENDED`, and so start its own session whenever it is signed in, right after a rebuild included: that is within the workspace's own trust domain, and decision 10's "never by itself" holds against Drydock, not against the workspace. The shared mode's Feature is unchanged | A VS Code-first operator should not need Drydock's page to sign a workspace in or join its session. It relaxes nothing further: the start is decision 19's, set off by a request that only says a sign-in ended, and decided by the check Drydock runs itself. Built as *What the operator does* and the choices below describe |
 
 **Chosen by this design, not the owner.** Each follows from a decision above, but the owner did not
 make it, and can veto it:
@@ -87,6 +88,54 @@ make it, and can veto it:
   updater*).
 - **How a restart chooses** (decision 12): the stored uuid until its transcript exists, then
   `--continue`. The wrapper needs no argument saying whether it is a new session or a restart.
+- **The `drydock` command's details** (decision 20):
+  - **A sign-in detached is not ended.** `drydock signin` asks Drydock only once the `signin`
+    tmux session is gone. A detach (Ctrl-b d) leaves the sign-in running: its end, and perhaps its
+    login, have not happened, so asking then would be the container saying something untrue, and
+    could start the session beside a `claude` still at a prompt. The command says the sign-in is
+    still running and asks nothing, and leaves nothing waiting in the background: a later `drydock
+    signin` reattaches and asks when it ends; the web's *Sign in*, which joins the same tmux
+    session, asks when its own terminal ends; a sign-in that ends unwatched is caught by *Check
+    now* or the six-hourly check, which start nothing. Inside a tmux of the same server it switches
+    that client to the sign-in and waits in the shell it was run from (Ctrl-C there stops the
+    wait, and then nothing is asked). When the sign-in ends, tmux detaches that client, as it does
+    every client of a session that ends, and the command first says how to get back (`tmux attach
+    -t '=<session>'`). It does **not** switch the client back: tmux's only way, `detach-on-destroy
+    off`, is the sign-in *session's* option, so it would move every client on it, a web *Sign in*
+    attached to the same sign-in included, whose relay then never ends (no check of its own) and
+    whose page can land on the `drydock` conversation, its `/exit` button then ending the session
+    (measured on tmux 3.4). Switching only this client back after the fact cannot work either: by
+    the time the wait sees the sign-in gone, tmux has already detached it; doing it before needs a
+    server-global hook in the operator's own tmux. A detach and one line saying how to return is
+    the narrow choice.
+  - **Spacing.** The coalescer joins the asks made before a run begins and runs one at a time, but
+    a container asking in a loop would keep the shared worker running back to back, a `devcontainer
+    exec` and a `workspace.claude` event per run, and its payloads grow while a run is out. So a
+    container's asks (`Checker.SignInEnded`) become at most one check per workspace per ten seconds
+    (`SignInEndedSpacing`); one inside the spacing is held, never dropped, since it may be a second,
+    real sign-in, and asked as the spacing ends with the newest run mark. The web's own end is not
+    spaced.
+  - **The workspace folder** is recorded by the Feature's `postStartCommand` (`drydock-probe`, which
+    runs there at every start) in the remote user's `~/.local/state/drydock/workspace-folder`:
+    nothing else in the container knows it, and the sign-in's `claude` must run there, for the trust
+    it records. `drydock signin` refuses without it, and refuses any user but the owner of
+    `CLAUDE_CONFIG_DIR`, since a login written as root is one the session cannot read.
+  - **The reminder** is sourced from `/etc/profile.d` and, where the image has them, the system
+    bashrc and zshrc; it returns at once unless the shell is interactive with stdin, stdout and
+    stderr on a terminal, asks with `socat` under `timeout 0.5` (socat's own `-t` and `-T`
+    besides, so a busybox `timeout`, which signals only its child, still ends it), and prints for
+    `signed_out` and `no_organization` only.
+  - **The tmux server's environment** is whoever started it. A `drydock signin` from a VS Code
+    terminal that starts the server gives it that terminal's environment, which a session Drydock
+    starts on the same server inherits, VS Code's forwarded `SSH_AUTH_SOCK` among it. Accepted: that
+    socket is already in the container's `/tmp`, readable by the same user, for as long as VS Code
+    is attached (overall §6, vscode-extension §8.2), and the server exits with its last session.
+    Hardened all the same: `drydock-session` and the `claude` shim unset the five variables that
+    silently disable Remote Control (`ANTHROPIC_BASE_URL`, `DISABLE_TELEMETRY`, `DO_NOT_TRACK`,
+    `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_GROWTHBOOK`), beside `DISABLE_AUTOUPDATER`
+    and `CLAUDE_ENV_FILE`, so no server environment can reach `claude` with one of them. They must
+    stay unset in every container anyway, and are reserved secret names, so nothing legitimate
+    sets them.
 - **The logout's machinery** (decision 13): a new `ephemeral` kind, `logout`, for a workspace whose
   container is not running, and so keeping `claudeimage` through stage 3 for it. The cheaper
   reading, log out only when the container is running and skip a stopped workspace, is set aside
@@ -108,6 +157,9 @@ make it, and can veto it:
     happened), idle, or the opener signing out of Drydock — except when the workspace is stopping,
     rebuilding or being deleted, which closes the terminal too: no session comes back by itself
     after those (decision 10). Never the six-hourly check, *Check now*, or a start's or boot's.
+    The one other way in is decision 20's: the container's `drydock signin`, once its sign-in's
+    tmux session is gone, asks for the same check over its broker socket (`SIGNIN-ENDED`, its run
+    read as the request arrives).
   - **Only in the run the sign-in ended in.** The check is answered by the next run of the checks,
     which can come minutes later; by then the workspace may have been stopped and started, or
     rebuilt, and be running again. So the ask carries the workspace's run as it was when the
@@ -216,8 +268,10 @@ make it, and can veto it:
 - **A workspace Start or rebuild does not resume the session.** The container comes up without one,
   and the operator presses *Restart session* (to resume) or *New session*. That fits *never
   auto-start* (decision 10), which decision 19 relaxes only for the end of a *Sign in*.
-- **The laptop** runs `tmux attach -t drydock` from VS Code's attached terminal. The card shows the
-  command to copy.
+- **The laptop** runs `drydock attach` from VS Code's attached terminal (decision 20; until then
+  `tmux attach -t drydock`). The card shows the command to copy. From the same terminal `drydock
+  signin` is *Sign in*, and `drydock status` reads what the card shows, so a VS Code-first operator
+  needs no web UI; an interactive shell there says when the workspace is not signed in.
 - **The card** shows:
   - the sign-in state, from `auth status`;
   - the session's state: `tmux has-session` and the wrapper's state file, so a park is visible;

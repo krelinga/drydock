@@ -116,7 +116,7 @@ func until(t *testing.T, what string, cond func() bool, dump func() string) {
 	t.Fatalf("timed out waiting for %s\n%s", what, dump())
 }
 
-// TestShellcheck lints the two scripts this mode adds. The
+// TestShellcheck lints the scripts this mode adds, and the probe. The
 // control is a script with an unquoted expansion, which must fail.
 func TestShellcheck(t *testing.T) {
 	sc := need(t, "shellcheck", "DRYDOCK_REQUIRE_SHELLCHECK")
@@ -127,7 +127,8 @@ func TestShellcheck(t *testing.T) {
 	if exec.Command(sc, bad).Run() == nil {
 		t.Fatal("control: shellcheck passed an unquoted expansion")
 	}
-	for _, f := range []string{"per-workspace/claude-shim", "per-workspace/drydock-session"} {
+	for _, f := range []string{"per-workspace/claude-shim", "per-workspace/drydock-session", "per-workspace/drydock",
+		"per-workspace/signin-reminder.sh", "bin/drydock-probe"} {
 		if out, err := exec.Command(sc, "-s", "sh", filepath.Join(src, f)).CombinedOutput(); err != nil {
 			t.Errorf("shellcheck %s: %v\n%s", f, err, out)
 		}
@@ -352,7 +353,8 @@ func TestShimUnsetsTheSharedModesVariables(t *testing.T) {
 		}
 		os.RemoveAll(s.standinDir)
 		cmd := exec.Command(filepath.Join(s.bin, "claude"))
-		cmd.Env = s.env("STANDIN_PLAN=20:0", "DISABLE_AUTOUPDATER=1", "CLAUDE_ENV_FILE=/usr/local/drydock/etc/claude-env.sh", "KEPT=yes")
+		cmd.Env = s.env(append([]string{"STANDIN_PLAN=20:0", "DISABLE_AUTOUPDATER=1", "CLAUDE_ENV_FILE=/usr/local/drydock/etc/claude-env.sh", "KEPT=yes"},
+			remoteControlKillers...)...)
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -360,7 +362,7 @@ func TestShimUnsetsTheSharedModesVariables(t *testing.T) {
 		env := environ(t, read(filepath.Join(s.standinDir, "pid.1")))
 		cmd.Process.Signal(syscall.SIGTERM)
 		cmd.Wait()
-		for _, k := range []string{"DISABLE_AUTOUPDATER", "CLAUDE_ENV_FILE"} {
+		for _, k := range append([]string{"DISABLE_AUTOUPDATER", "CLAUDE_ENV_FILE"}, killerNames()...) {
 			if v, ok := env[k]; ok {
 				t.Errorf("volume %v: claude runs with %s=%q", volume, k, v)
 			}

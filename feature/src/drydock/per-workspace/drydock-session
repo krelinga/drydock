@@ -61,6 +61,12 @@
 set -u
 
 unset DISABLE_AUTOUPDATER CLAUDE_ENV_FILE
+# The five variables that silently disable Remote Control (CLAUDE.md: they
+# must stay unset in every container, and are reserved secret names, so no
+# secret sets them). The session inherits the tmux server's environment,
+# which is whoever started the server — a VS Code terminal running `drydock
+# signin`, say — so the wrapper unsets them rather than trust it.
+unset ANTHROPIC_BASE_URL DISABLE_TELEMETRY DO_NOT_TRACK CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC DISABLE_GROWTHBOOK
 
 if [ $# -ne 2 ] || [ -z "$2" ]; then
 	echo "usage: drydock-session <uuid> <name>" >&2

@@ -322,16 +322,11 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 		// held by a job whose own end decides what it should have.
 		s.SignIns.AfterSignIn = func(ctx context.Context, id string, mark int64) {
 			err := s.Sessions.AfterSignIn(ctx, s.Provisioner, id, mark)
-			switch {
-			case err == nil, ctx.Err() != nil,
-				errors.Is(err, wsclaude.ErrNotSignedIn), errors.Is(err, wsclaude.ErrSessionRunning),
-				errors.Is(err, wsclaude.ErrRunChanged),
-				errors.Is(err, provision.ErrNotRunning), errors.Is(err, workspace.ErrNotFound),
-				errors.Is(err, provision.ErrShuttingDown), errors.Is(err, provision.ErrNotStarted):
-			case errors.Is(err, workspace.ErrInProgress):
-				fmt.Fprintf(os.Stderr, "drydock: workspace %s: signed in, but another job held the workspace, so the session was not started after Sign in\n", id)
-			default:
-				fmt.Fprintf(os.Stderr, "drydock: workspace %s: starting the session after Sign in: %v\n", id, err)
+			if ctx.Err() != nil {
+				return
+			}
+			if line := afterSignInLog(id, err); line != "" {
+				fmt.Fprintln(os.Stderr, line)
 			}
 		}
 		// A stop, rebuild or delete ends the session as End does — SIGTERM
@@ -419,6 +414,13 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 		if s.Secrets != nil {
 			s.Broker.Secrets = s.Secrets
 			s.Catalog.GrantsDropped = s.Secrets.Invalidate
+		}
+		// The per-workspace mode's two verbs, for the in-container `drydock`
+		// command (decision 20): the workspace's recorded state, and "my
+		// sign-in ended", which asks for that workspace's check after a
+		// sign-in. Nil in the shared mode, which refuses both.
+		if s.SignIns != nil {
+			s.Broker.Claude = wsclaude.BrokerAnswers{Workspaces: s.Workspaces, Checker: s.SignIns}
 		}
 		repoCatalog = s.Catalog
 		s.Provisioner.Broker = s.Broker
@@ -1208,4 +1210,27 @@ func (s *Server) workspaceExec(ctx context.Context, id string, argv []string, st
 	cmd.Stdout, cmd.Stderr = stdout, io.Discard
 	res := s.Provisioner.Containers.Run.Run(ctx, cmd)
 	return res.ExitCode, res.Err
+}
+
+// afterSignInLog is the journal line for a session start after a Sign in
+// that was not made, "" when it says nothing worth a line. Most refusals are
+// the card's to show (not signed in, already running, the run moved, the
+// workspace gone or not running, shutdown). One is quiet for another reason:
+// a second start beside the first, as when a web Sign in and the container's
+// `drydock signin` end together (provision.ErrSameStartInProgress) — the
+// session is already starting, and a line there would fail the operator's
+// journal check for nothing. Any other job holding the workspace is logged.
+func afterSignInLog(id string, err error) string {
+	switch {
+	case err == nil,
+		errors.Is(err, wsclaude.ErrNotSignedIn), errors.Is(err, wsclaude.ErrSessionRunning),
+		errors.Is(err, wsclaude.ErrRunChanged),
+		errors.Is(err, provision.ErrNotRunning), errors.Is(err, workspace.ErrNotFound),
+		errors.Is(err, provision.ErrShuttingDown), errors.Is(err, provision.ErrNotStarted),
+		errors.Is(err, provision.ErrSameStartInProgress):
+		return ""
+	case errors.Is(err, workspace.ErrInProgress):
+		return fmt.Sprintf("drydock: workspace %s: signed in, but another job held the workspace, so the session was not started after Sign in", id)
+	}
+	return fmt.Sprintf("drydock: workspace %s: starting the session after Sign in: %v", id, err)
 }

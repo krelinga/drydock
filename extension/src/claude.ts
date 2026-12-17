@@ -17,7 +17,8 @@
 //    by its workspace.claude or workspace.claude_checked (settlesClaudeCheck),
 //    under the web store's own mark keys. Then the card's line is said.
 //  - A refusal is core's sentence for its code; `not_signed_in` also offers
-//    Open in Drydock, where Sign in is.
+//    Open in Drydock, where Sign in is, and names the container's own
+//    `drydock signin` (per-workspace-claude design, decision 20).
 //
 // The extension does not show the sign-in state as a feature of its own: the
 // line said after a press is the card's, as the tree already words it.
@@ -34,6 +35,9 @@ import type { PickItem } from './ports'
 import { pathFor } from './routes'
 
 export type ClaudePress = 'check' | 'new' | 'end' | 'restart'
+
+/** Said after `not_signed_in`: the sign-in a VS Code-first operator can run without Drydock's page. */
+export const IN_CONTAINER_SIGNIN = 'Or run drydock signin in a terminal of the workspace’s container: once it ends signed in, the session starts.'
 
 /** The press each of the card's buttons is; the card's other buttons (Sign in, View) are Drydock's terminal. */
 const FROM_CARD: Partial<Record<ClaudeButton, ClaudePress>> = {
@@ -191,7 +195,7 @@ export async function claudePress(d: FlowDeps, press: ClaudePress): Promise<void
       if (e instanceof ApiError && e.code === 'not_signed_in') {
         // Sign in is Drydock's terminal, which no token reaches.
         d.log.warn(`${def.route}: not_signed_in`)
-        if ((await d.prompter.message('warning', describeFailure(e, undefined), [OPEN_IN_DRYDOCK])) === OPEN_IN_DRYDOCK) await openInDrydock(d, id)
+        if ((await d.prompter.message('warning', `${describeFailure(e, undefined)} ${IN_CONTAINER_SIGNIN}`, [OPEN_IN_DRYDOCK])) === OPEN_IN_DRYDOCK) await openInDrydock(d, id)
         return
       }
       throw e

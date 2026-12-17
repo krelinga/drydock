@@ -60,6 +60,18 @@
 // GET-SECRETS (no arguments, ever) answers `OK count=N`, N `NAME value` lines,
 // END from the secrets store's snapshot — no GitHub request, no decryption —
 // and writes secret_access before answering, or does not answer.
+//
+// Two verbs serve the per-workspace Claude mode's in-container `drydock`
+// command (per-workspace-claude design, decision 20), and are refused in the
+// shared mode (shared_mode: no Claude field), each with no arguments, ever:
+// GET-CLAUDE answers `OK signin=<s> session=<s> checked_at=<t>`, the
+// workspace's *recorded* sign-in and session state (never a new check, and
+// nothing secret), and SIGNIN-ENDED says only "my sign-in ended": Drydock
+// then runs the check after a sign-in for that workspace alone, whose
+// signed_in verdict starts the session as the web's Sign in does. The
+// container never asserts its sign-in state; it asks Drydock to look, and a
+// container that asks in a loop gets at most one check per spacing
+// (wsclaude.SignInEndedSpacing).
 package broker
 
 import (
@@ -109,7 +121,7 @@ func (s Scope) requestedBy() string {
 
 // Request is one parsed request line.
 type Request struct {
-	Verb  string // GET-TOKEN, GET-SECRETS or PING
+	Verb  string // GET-TOKEN, GET-SECRETS, GET-CLAUDE, SIGNIN-ENDED or PING
 	Scope Scope  // GET-TOKEN only
 }
 
@@ -138,6 +150,10 @@ func Parse(line string) (Request, error) {
 		// No arguments at all (§10.3): which secrets, like which
 		// repository, is decided by the socket the line arrived on.
 		return Request{Verb: "GET-SECRETS"}, nil
+	case len(f) == 1 && (f[0] == "GET-CLAUDE" || f[0] == "SIGNIN-ENDED"):
+		// No arguments either: whose state, and whose sign-in ended, is the
+		// socket's workspace.
+		return Request{Verb: f[0]}, nil
 	case len(f) == 2 && f[0] == "GET-TOKEN":
 		switch f[1] {
 		case "scope=git":
@@ -162,10 +178,43 @@ const (
 	// not accepted one: the operator's to fix in the App's settings, and not
 	// a revocation, though GitHub answers both with a 422.
 	ReasonPermissionMissing = "app_permission_missing"
+	// GET-CLAUDE or SIGNIN-ENDED asked of a Drydock in the shared Claude
+	// mode, which has no per-workspace sign-in to report or check.
+	ReasonSharedMode = "shared_mode"
 )
 
 func okToken(token string, expires time.Time) string {
 	return fmt.Sprintf("OK token=%s expires_at=%s\n", token, expires.UTC().Format(time.RFC3339))
+}
+
+// claudeAnswer frames a GET-CLAUDE answer: one line of three fields, each
+// value one word from a closed set (or an RFC 3339 time, or none), so the
+// client can split it on spaces.
+func claudeAnswer(c ClaudeState) string {
+	at := "none"
+	if !c.CheckedAt.IsZero() {
+		at = c.CheckedAt.UTC().Format(time.RFC3339)
+	}
+	return fmt.Sprintf("OK signin=%s session=%s checked_at=%s\n", oneOf(c.SignIn, claudeSignIns), oneOf(c.Session, claudeSessions), at)
+}
+
+// The words a GET-CLAUDE answer may carry: the row's states
+// (workspace.ClaudeSignInStates, ClaudeSessionStates), none for nothing
+// recorded, and starting for a session Drydock is starting after a sign-in.
+var (
+	claudeSignIns  = []string{"signed_in", "signed_out", "no_organization", "unknown", "none"}
+	claudeSessions = []string{"none", "running", "backoff", "parked", "unknown", "starting"}
+)
+
+// oneOf is s when it is one of the words, else unknown: nothing out of shape
+// reaches the line.
+func oneOf(s string, words []string) string {
+	for _, w := range words {
+		if s == w {
+			return s
+		}
+	}
+	return "unknown"
 }
 
 func errLine(reason string) string { return "ERR reason=" + reason + "\n" }

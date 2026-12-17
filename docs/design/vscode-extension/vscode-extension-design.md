@@ -625,7 +625,7 @@ The owner asked for eventual parity. This is the inventory (`web/src/routes.ts`,
 | Start, Stop, Rebuild, Delete (typed name), *Make room* at the cap | Commands, §8 rules 1 and 4 | E2 |
 | Session server state, *Restart session server*, the environment link (`claude.ai/code?environment=…`, `Capacity: N/4`) | Tree item detail, `restartSession`, the link via `openExternal` | E2 |
 | The per-workspace card's Claude half: *New*, *End*, *Restart session*, *Check now* | `newClaudeSession`, `endClaudeSession`, `restartClaudeSession`, `checkClaudeSignIn` (§6.1); the card's line in the tree | **built** |
-| The per-workspace card's *Sign in* and *View session* (the web terminal) | *Open in Drydock* for now: the terminal routes are `session`-scoped, which no token reaches. *View session* from the laptop is `tmux attach -t drydock` in a connected window's terminal | E3 (§10.3) |
+| The per-workspace card's *Sign in* and *View session* (the web terminal) | *Open in Drydock* for now: the terminal routes are `session`-scoped, which no token reaches. *View session* from the laptop is `drydock attach` in a connected window's terminal, and *Sign in* `drydock signin` (per-workspace-claude design, decision 20) | E3 (§10.3) |
 | Logs (`/ws/:id/logs`), build log | Virtual documents | E2 |
 | Resources: memory and disk per card, the disk banner | Tree item description (*"mem 1.2 GB · disk 3.4 GB"*, unknown is *"—"*); a status-bar warning at the disk limit | E2 |
 | Fleet identity banner, *Check now* | Status bar (§6.3), `checkClaudeLogin` | E2 (live only with `drydock.watch`, §5.5) |

@@ -1,6 +1,6 @@
 {
   "id": "drydock",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "name": "Drydock",
   "description": "What a Drydock workspace needs inside its container: Claude Code at a pinned version, configured on Drydock's shared credential volume and checked fit for a headless Remote Control session; GitHub access through the per-workspace token broker (a git credential helper and a gh shim), the agent's commit identity, and the drydock/ branch guard; and the repository secrets granted to it, delivered before every command through CLAUDE_ENV_FILE.",
   "documentationURL": "https://github.com/krelinga/drydock/blob/main/docs/design/overall/drydock-design.md#11-the-devcontainer-feature",
@@ -14,7 +14,7 @@
       "type": "string",
       "enum": ["shared", "per-workspace"],
       "default": "shared",
-      "description": "Drydock's Claude Code mode (per-workspace-claude design). shared: the pinned build on PATH with the autoupdater off, one login on Drydock's shared volume, and the Remote Control keys written at create. per-workspace: a claude shim on PATH that runs the workspace's own updating install, kept on its config volume, with the pinned build as the first boot's fallback; the drydock-session wrapper and tmux; nothing written into the config. Drydock passes its own mode."
+      "description": "Drydock's Claude Code mode (per-workspace-claude design). shared: the pinned build on PATH with the autoupdater off, one login on Drydock's shared volume, and the Remote Control keys written at create. per-workspace: a claude shim on PATH that runs the workspace's own updating install, kept on its config volume, with the pinned build as the first boot's fallback; the drydock-session wrapper and tmux; the drydock command (signin, status, attach) and an interactive shell's sign-in reminder; nothing written into the config. Drydock passes its own mode."
     },
     "botName": {
       "type": "string",

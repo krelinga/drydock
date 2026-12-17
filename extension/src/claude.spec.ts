@@ -12,7 +12,7 @@ import { ApiError } from '../../web/src/core/errors'
 import type { WorkspaceView } from '../../web/src/core/types'
 import { wsView } from '../../web/src/core/reducer.fixtures'
 import {
-  ALREADY, MODE_UNKNOWN, PRESSES, SHARED, claudeCheckKey, claudeContext, claudePress, claudePresses, claudeSessionKey, type ClaudePress,
+  ALREADY, IN_CONTAINER_SIGNIN, MODE_UNKNOWN, PRESSES, SHARED, claudeCheckKey, claudeContext, claudePress, claudePresses, claudeSessionKey, type ClaudePress,
 } from './claude'
 import { COMMANDS, type CommandId } from './commands'
 import { Dispatcher, type Handler } from './dispatch'
@@ -371,7 +371,7 @@ describe('settled on the event, never the 202', () => {
 })
 
 describe("refusals say the server's code in core's sentence", () => {
-  it('409 not_signed_in ends the mark and says to sign in, with Open in Drydock; a signed-in press goes through (control)', async () => {
+  it('409 not_signed_in ends the mark and says to sign in, with Open in Drydock and the container\'s drydock signin; a signed-in press goes through (control)', async () => {
     const f = world((f) => perWorkspace(f))
     // Offered as signed in; the server has since read it signed out.
     const release = await opened(f)
@@ -383,9 +383,10 @@ describe("refusals say the server's code in core's sentence", () => {
     await claudePress(f, 'new')
     release()
     expect(f.prompter.shown.at(-1)).toMatchObject({
-      level: 'warning', text: describeError(new ApiError(409, 'not_signed_in')), actions: [OPEN_IN_DRYDOCK],
+      level: 'warning', text: `${describeError(new ApiError(409, 'not_signed_in'))} ${IN_CONTAINER_SIGNIN}`, actions: [OPEN_IN_DRYDOCK],
     })
     expect(f.prompter.shown.at(-1)!.text).toContain('not signed in')
+    expect(f.prompter.shown.at(-1)!.text).toContain('drydock signin')
     expect(f.opener.opened).toEqual([`${ORIGIN}/ws/${WS}`])
     expect(f.live.marks.has(claudeSessionKey(WS))).toBe(false)
     expect(f.server.claudePresses).toEqual([])

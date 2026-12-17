@@ -3,9 +3,17 @@ package provision
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/krelinga/drydock/internal/workspace"
 )
+
+// ErrSameStartInProgress: a session job asked from a source found the
+// workspace held by a job of the same kind from the same source — a second
+// session start after a Sign in beside the first, as when a web Sign in and
+// the container's `drydock signin` end together. It is workspace.ErrInProgress
+// too; a caller can tell it apart, since the session is already starting.
+var ErrSameStartInProgress = errors.New("provision: the same start is already in progress")
 
 // ErrNoSupervisor: no session supervisor is configured.
 var ErrNoSupervisor = errors.New("provision: no session supervisor is configured")
@@ -47,7 +55,10 @@ func (p *Provisioner) SessionJobFrom(ctx context.Context, id, kind, source strin
 	if err != nil {
 		return err
 	}
-	if p.active[id] != nil {
+	if j := p.active[id]; j != nil {
+		if source != "" && j.kind == kind && j.source == source {
+			return fmt.Errorf("%w: %w", workspace.ErrInProgress, ErrSameStartInProgress)
+		}
 		return workspace.ErrInProgress
 	}
 	if w.State != workspace.Running {

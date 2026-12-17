@@ -47,13 +47,16 @@ repository's `devcontainer-lock.json` (design §6, §11).
 
 The per-workspace-claude design's stage 2. Drydock passes it in that mode; each workspace's
 `CLAUDE_CONFIG_DIR` is then a volume of its own. `install.sh` differs from the shared mode in
-three places, and nothing else:
+four places, and nothing else (and `drydock-probe` records the workspace folder only in this mode):
 
 - **The pinned build is out of `PATH`**, its path in `etc/claude-pinned`: it is only the first
   boot's fallback (decision 11). **The shim**, `src/drydock/per-workspace/claude-shim`, is
   installed as `claude` at both links (`/usr/local/drydock/bin`, `/usr/local/bin`) and as
   `drydock-claude-which`. It unsets `DISABLE_AUTOUPDATER` and `CLAUDE_ENV_FILE` (a Feature's
-  `containerEnv` is static, so both are still set for every shell); acts on the volume only as its
+  `containerEnv` is static, so both are still set for every shell), and the five variables that
+  silently disable Remote Control (below), so in this mode an operator's own one-off `claude`
+  ignores a deliberate `DISABLE_TELEMETRY` or a gateway `ANTHROPIC_BASE_URL` too; acts on the
+  volume only as its
   owner (root and any other uid run the fallback and write nothing); makes
   `$HOME/.local/share/claude` and `$HOME/.local/state/claude` links into
   `$CLAUDE_CONFIG_DIR/drydock-install/{share,state}` with `ln -sn`, tolerating `EEXIST` and
@@ -74,9 +77,35 @@ three places, and nothing else:
   the pane are ignored, so a parked session stays open with its message. Its state, one word
   (`running`, `backoff`, `parked`, `ended`), is `/tmp/drydock-session/state`; that directory must
   be the remote user's own and not a link, or the wrapper stays open saying so. It unsets the
-  same two variables itself.
+  same two variables itself, and, like the shim, the five that silently disable Remote Control
+  (`ANTHROPIC_BASE_URL`, `DISABLE_TELEMETRY`, `DO_NOT_TRACK`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`,
+  `DISABLE_GROWTHBOOK`): the session inherits the tmux server's environment, which is whoever started it.
 - **`drydock-claude-config` writes nothing** (decision 8: no seeding), reading the mode from
   `etc/feature.env`'s `CLAUDE_MODE`.
+- **`drydock`** (Feature `1.2.0`; `src/drydock/per-workspace/drydock`, at both links), so a
+  VS Code-first operator needs no web UI (decision 20):
+  - `drydock signin` — the web's *Sign in*: `tmux new-session -A -d -s signin -c <folder>
+    claude`, status line off, attached with the web terminal's client flags (`-u -T
+    256,RGB,hyperlinks`, or `-2 -u` on a tmux before 3.2). Once the `signin` session is gone it
+    sends one `SIGNIN-ENDED` over the broker socket, and Drydock checks; a sign-in left detached
+    (Ctrl-b d) asks nothing until a later `drydock signin` sees it end. Inside a tmux of the same
+    server it switches that client to the sign-in and waits in the shell it ran from; when the
+    sign-in ends tmux detaches that client (and any other on it, a web Sign in included), and the
+    command has said how to get back. It never sets `detach-on-destroy`, which would move them all
+    elsewhere. It refuses any user but the owner of `CLAUDE_CONFIG_DIR`, and refuses without the
+    folder `drydock-probe` records at each start (`~/.local/state/drydock/workspace-folder`).
+  - `drydock status` — Drydock's recorded sign-in and session, from one `GET-CLAUDE`.
+  - `drydock attach` — `tmux attach-session -t =drydock` (status off, the same client flags),
+    after one line on detaching; `switch-client` inside the same server; with no session, one line
+    naming `drydock signin`. No socket request.
+  - Every tmux command runs with `TMUX` unset, so it names the default server Drydock's execs use.
+- **The sign-in reminder**, `src/drydock/per-workspace/signin-reminder.sh`, installed in `etc/`
+  and sourced by `/etc/profile.d/drydock-signin-reminder.sh` and a marked line appended to the
+  image's `/etc/bash.bashrc`, `/etc/bashrc`, `/etc/zsh/zshrc` and `/etc/zshrc`, where present: an
+  interactive shell on a terminal (stdin, stdout and stderr) prints *Claude Code isn't signed in
+  for this workspace. Run: drydock signin* when `GET-CLAUDE` says `signed_out` (a sentence of its
+  own for `no_organization`). Any other shell returns before asking; any failure is silent; the
+  ask is `socat` under `timeout 0.5`. It never touches `CLAUDE_ENV_FILE`'s line.
 
 ## The in-container clients: `src/drydock/bin/`
 
@@ -84,7 +113,9 @@ POSIX `sh`:
 
 - `drydock-broker` — the transport, over `socat` or `nc -U`. It turns `app_permission_missing`
   into a sentence that says what to check, and prints any reason it does not know as it came,
-  still exit `69`, so an older Feature fails cleanly against a newer server.
+  still exit `69`, so an older Feature fails cleanly against a newer server. In the
+  per-workspace mode it also carries `drydock`'s `GET-CLAUDE` and `SIGNIN-ENDED`; a shared-mode
+  server answers both `shared_mode`, an older one `bad_request`.
 - `drydock-credential` — git's helper, for GitHub's host only.
 - the `gh` shim — fetches a token per call and execs the real `gh` with it in the environment,
   not argv.
@@ -111,5 +142,12 @@ git against the fake's git remote.
   table, the crash budget, End; the two variables unset, read from the running process's
   `/proc/<pid>/environ`; and the wrapper in a real tmux session as Drydock starts it, with a
   canary secret swept from every process's argv, tmux's environment and options, and every file.
+  Also `drydock` and the reminder (`drydock_test.go`), with the real `drydock-broker` over a
+  stand-in socket and a tmux server of the test's own: `signin` asks once its session ends and
+  never when detached, in the folder, switching clients inside tmux, where a second client on the sign-in ends with it rather than moves; the five Remote Control killers in the tmux server's environment never reach `claude`; `attach` with no session, a
+  session, and inside tmux; `status`'s lines; the reminder in an interactive bash and zsh on a
+  terminal, silent in every other shell and beside the `CLAUDE_ENV_FILE` prelude (the command
+  after it runs with nothing prepended), and silent and quick with no socket, a socket that never
+  answers, an older Drydock and the shared mode. Run with `DRYDOCK_REQUIRE_TMUX=1` in CI.
 - `expect-fail/run.sh` — real builds that must fail, by name, beside a baseline that must come up,
   because the harness cannot express a scenario that should fail.
