@@ -92,8 +92,12 @@
 // SessionJob runs the per-workspace mode's session presses (New, End and
 // Restart session) as jobs under the same ownership, so a press never races
 // a stop, a rebuild or a delete; ErrNotRunning refuses one on a workspace
-// that is not running. In that mode StopSupervisor ends the session and
-// says so, and stopSupervisor unpauses nothing.
+// that is not running. SessionJobFrom is the same door for the session
+// start after a Sign in (decision 19): the press's gate read under p.mu
+// once the workspace is running and free, a workspace another job holds
+// refused rather than owed, and the job's workspace.job end carrying its
+// source. In that mode StopSupervisor ends the session and says so, and
+// stopSupervisor unpauses nothing.
 //
 // **One door per workspace**: every change to a workspace's session server
 // after a sign-in is a job too. ResumeAwaitingLogin — called by the identity
@@ -903,6 +907,12 @@ func (a *admission) abandon() {
 // the workspace — so no job that follows can write an event ahead of it, and
 // a delete waiting on this job writes its first after it.
 func (a *admission) launch(id, kind string, f func(ctx context.Context) error) *job {
+	return a.launchFrom(id, kind, "", f)
+}
+
+// launchFrom is launch for a job nobody pressed for: source is carried on
+// its workspace.job end (workspace.NewJobEndFrom). "" is a press's.
+func (a *admission) launchFrom(id, kind, source string, f func(ctx context.Context) error) *job {
 	p := a.p
 	if p.active == nil {
 		p.active, p.owned = map[string]*job{}, map[string]bool{}
@@ -924,7 +934,7 @@ func (a *admission) launch(id, kind string, f func(ctx context.Context) error) *
 			}
 			p.mu.Unlock()
 		}()
-		end := workspace.NewJobEnd(ctx, id, kind)
+		end := workspace.NewJobEndFrom(ctx, id, kind, source)
 		var panicked any
 		panicked, j.err = recovered(kind, func() error { return f(workspace.WithJob(ctx, end)) })
 		p.endJob(ctx, end, j.err)

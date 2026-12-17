@@ -232,6 +232,8 @@ describe("how a workspace's sign-in ends", () => {
     })
     await until('the verdict', () => wrapper.find('[data-test="signin-ok"]').exists())
     expect(wrapper.find(SKIPPED).exists()).toBe(false)
+    // Decision 19: the session starts by itself; no press is asked for.
+    expect(wrapper.find('[data-test="signin-ok"]').text()).toContain('Drydock starts this workspace’s session by itself')
   })
 })
 

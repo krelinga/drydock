@@ -1465,8 +1465,13 @@ where it stands:
   workspace's folder, in its own container. Answer it as in [8.6](#86-a-claude-session-phase-5):
   the text style, then your **Claude account** (the subscription), never an Anthropic Console API
   key; yes to trusting the folder; the sign-in link, and the code pasted into the line box with
-  **Send ⏎**. Then type `/exit` or press the **/exit** button. The page says *Signed in. This workspace uses this login; start a
-  session from its page.*, and **Back to the workspace**. If the card then says *Signed in without
+  **Send ⏎**. Then type `/exit` or press the **/exit** button. The page says *Signed in. Drydock
+  starts this workspace’s session by itself, unless one is already running; its page shows it.*,
+  and **Back to the workspace**, where the card says *Starting the session…* and then *Session
+  running*: you press nothing. The workspace's activity says *Started the Claude Code session after
+  Sign in.* (or *The Claude Code session did not start after Sign in.*, with the card's sentence
+  saying why and **New session** to try again). A sign-in you end with **End** starts it too if the
+  login was done; a stop, rebuild or delete that closes the sign-in does not. If the card then says *Signed in without
   an organization* (*Remote Control needs your Claude subscription: sign in again and choose it.*),
   the login is not one Remote Control can use: **Sign in** again. If it says *Could not tell
   whether Claude Code is signed in*, press **Check now**.
@@ -1477,7 +1482,8 @@ where it stands:
   (its page says *The sign-in terminal was closed.*) and opens one on this device. **View
   session** does the same with **End it and view here**: ending a view only detaches it, and the
   session keeps running.
-- [ ] **New session** (it says *No session* until then). The card goes *Session running*, with
+- [ ] **New session**, after an **End session** or a `/exit` (the card says *No session*; a sign-in
+  already started one). The card goes *Session running*, with
   the Claude Code version it started, marked *(the Feature’s fallback)* until Claude Code has
   updated itself on the workspace's volume. The session appears in the Claude app's Remote Control
   list, named after the repository; the card has no link to it.

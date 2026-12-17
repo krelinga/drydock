@@ -17,6 +17,7 @@ import (
 	"github.com/krelinga/drydock/internal/life"
 	"github.com/krelinga/drydock/internal/store"
 	"github.com/krelinga/drydock/internal/sys"
+	"github.com/krelinga/drydock/internal/terminal"
 	"github.com/krelinga/drydock/internal/workspace"
 )
 
@@ -430,6 +431,104 @@ func TestThePauseProbeIsBounded(t *testing.T) {
 	}
 	ch.Check(later)
 	waitFor(t, "control: the later check", func() bool { return f.signin(t, later) != nil })
+}
+
+// afterSignIns records each AfterSignIn call.
+type afterSignIns struct {
+	mu  sync.Mutex
+	ids []string
+}
+
+func (a *afterSignIns) call(_ context.Context, id string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.ids = append(a.ids, id)
+}
+
+func (a *afterSignIns) got() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.ids)
+}
+
+// TestOnlyASignInsSignedInCheckStartsTheSession (decision 19): the check
+// after a Sign in ended (CheckAfterSignIn) that records signed_in calls
+// AfterSignIn, once — the positive control — and nothing else does: the
+// same check recording no_organization (with it --remote-control would run
+// without Remote Control) or signed_out; *Check now* (Check) and the
+// interval's sweep recording signed_in; a stopped workspace's check after a
+// sign-in, which records nothing.
+func TestOnlyASignInsSignedInCheckStartsTheSession(t *testing.T) {
+	f := newFixture(t)
+	in := f.workspace(t, 1, workspace.Running)
+	noOrg := f.workspace(t, 2, workspace.Running)
+	out := f.workspace(t, 3, workspace.Running)
+	stopped := f.workspace(t, 4, workspace.Stopped)
+	x := &fakeExec{answers: map[string]string{in: signedIn, noOrg: `{"loggedIn":true}`, out: `{"loggedIn":false}`, stopped: signedIn}}
+	calls := &afterSignIns{}
+	ch := &Checker{Workspaces: f.ws, Clock: f.clock, Exec: x.exec, Interval: 6 * time.Hour, Events: f.log, AfterSignIn: calls.call}
+	start(t, ch)
+
+	// Check now, signed in: no start.
+	if err := ch.Check(in); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "Check now's verdict", func() bool { return f.signin(t, in) != nil })
+	// The interval's sweep, signed in: no start.
+	waitFor(t, "the interval to be armed", func() bool { return f.clock.WaitingFor(6*time.Hour) > 0 })
+	f.clock.Advance(6 * time.Hour)
+	waitFor(t, "the sweep", func() bool {
+		return f.signin(t, in).SignInCheckedAt.Equal(f.clock.Now()) && f.signin(t, out) != nil && f.signin(t, noOrg) != nil
+	})
+	// After a sign-in, each verdict but signed_in; the stopped workspace's
+	// check is settled as not running.
+	f.clock.Advance(time.Minute)
+	for _, id := range []string{noOrg, out, stopped} {
+		if err := ch.CheckAfterSignIn(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, "the checks after a sign-in", func() bool {
+		return f.signin(t, noOrg).SignInCheckedAt.Equal(f.clock.Now()) && f.signin(t, out).SignInCheckedAt.Equal(f.clock.Now()) &&
+			slices.Contains(f.kinds(t, stopped), string(events.KindWorkspaceClaudeChecked))
+	})
+	if deref(f.signin(t, noOrg).SignIn) != "no_organization" || deref(f.signin(t, out).SignIn) != "signed_out" {
+		t.Fatalf("the verdicts: %+v %+v", f.signin(t, noOrg), f.signin(t, out))
+	}
+	if got := calls.got(); len(got) != 0 {
+		t.Fatalf("a session start without a signed-in check after a sign-in: %v", got)
+	}
+
+	// The control: the check after a sign-in, signed in.
+	f.clock.Advance(time.Minute)
+	if err := ch.CheckAfterSignIn(in); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the start", func() bool { return len(calls.got()) > 0 })
+	if got := calls.got(); !slices.Equal(got, []string{in}) || !f.signin(t, in).SignInCheckedAt.Equal(f.clock.Now()) {
+		t.Fatalf("after a signed-in sign-in: %v, %+v", got, f.signin(t, in))
+	}
+	// Its verdict is listed, never periodic: a sign-in's check is asked.
+	if k := f.kinds(t, in); k[len(k)-1] != string(events.KindWorkspaceClaude) {
+		t.Errorf("the check after a sign-in's event: %v", k)
+	}
+}
+
+// TestASignInEndedByTheWorkspaceGoingStartsNothing: a Sign in terminal
+// that ended because its workspace is stopping, rebuilding or being deleted
+// — or that never started, or at shutdown — asks for a plain check, never
+// the one that starts a session (decision 10: no session comes back by
+// itself after a stop or a rebuild). Every end the sign-in reached itself
+// does: an /exit, End or a takeover, idle, a sign-out.
+func TestASignInEndedByTheWorkspaceGoingStartsNothing(t *testing.T) {
+	for r, want := range map[terminal.Reason]bool{
+		terminal.ReasonExited: true, terminal.ReasonClosed: true, terminal.ReasonIdle: true, terminal.ReasonSignedOut: true,
+		terminal.ReasonWorkspace: false, terminal.ReasonFailed: false, terminal.ReasonShutdown: false,
+	} {
+		if got := StartsAfterSignIn(r); got != want {
+			t.Errorf("%s: %v, want %v", r, got, want)
+		}
+	}
 }
 
 func TestMain(m *testing.M) { os.Exit(m.Run()) }

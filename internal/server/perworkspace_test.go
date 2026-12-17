@@ -302,10 +302,52 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 		t.Fatalf("End session: %+v", got)
 	}
 	waitUntil("the session ended", func() bool { return session() == "none" })
-	if got := do("POST", "/api/workspaces/"+id.ID+"/session", ""); got.status != 202 {
-		t.Fatalf("New again: %+v", got)
+	// The Sign in, ended (End: a takeover's way too), with the check after
+	// it signed in and no session: the session starts by itself, as New
+	// session would (decision 19), its job's end marked after_sign_in.
+	starts := strings.Count(callsNow(), "-- tmux new-session -d -s drydock -- drydock-session ")
+	if got := do("DELETE", "/api/terminals/"+term.ID, ""); got.status != 202 {
+		t.Fatalf("End the sign-in: %+v", got)
 	}
-	waitUntil("the second session", func() bool { return session() == "running" })
+	waitUntil("the session started after Sign in", func() bool { return session() == "running" })
+	if n := strings.Count(callsNow(), "-- tmux new-session -d -s drydock -- drydock-session "); n != starts+1 {
+		t.Errorf("after Sign in: %d starts, want %d", n, starts+1)
+	}
+	waitUntil("the start's job end", func() bool {
+		evs, err := srv.Events.ForWorkspace(ctxb, id.ID, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range evs {
+			if ev.Kind == "workspace.job" && strings.Contains(string(ev.Data), `"kind":"session_new"`) &&
+				strings.Contains(string(ev.Data), `"source":"after_sign_in"`) && strings.Contains(string(ev.Data), `"outcome":"ok"`) {
+				return ev.Message == "Started the Claude Code session after Sign in."
+			}
+		}
+		return false
+	})
+	// A second sign-in, signed in beside the running session: not started twice.
+	opened = do("POST", "/api/terminals", `{"kind":"signin","workspace_id":"`+id.ID+`","cols":80,"rows":24}`)
+	if opened.status != 202 || json.Unmarshal([]byte(opened.body), &term) != nil {
+		t.Fatalf("sign in again: %+v", opened)
+	}
+	waitUntil("the second terminal running", func() bool { return strings.Contains(listed(), `"state":"running"`) })
+	checks = strings.Count(callsNow(), "claude auth status --json")
+	if got := do("DELETE", "/api/terminals/"+term.ID, ""); got.status != 202 {
+		t.Fatalf("End the second sign-in: %+v", got)
+	}
+	waitUntil("the check after the second sign-in", func() bool { return strings.Count(callsNow(), "claude auth status --json") > checks })
+	time.Sleep(200 * time.Millisecond) // a start, were one made, would follow the check at once
+	if n := strings.Count(callsNow(), "-- tmux new-session -d -s drydock -- drydock-session "); n != starts+1 || session() != "running" {
+		t.Errorf("a sign-in beside a running session: %d starts, session %q", n, session())
+	}
+	// The terminal the stop below closes.
+	opened = do("POST", "/api/terminals", `{"kind":"signin","workspace_id":"`+id.ID+`","cols":80,"rows":24}`)
+	if opened.status != 202 || json.Unmarshal([]byte(opened.body), &term) != nil {
+		t.Fatalf("sign in a third time: %+v", opened)
+	}
+	waitUntil("the third terminal running", func() bool { return strings.Contains(listed(), `"state":"running"`) })
+	signinKills := strings.Count(callsNow(), "-- tmux kill-session -t signin")
 	// View session: the web terminal attached to the conversation, in the
 	// workspace's container; the shared kind refuses no kind here.
 	if got := do("POST", "/api/terminals", `{"kind":"session","workspace_id":"`+id.ID+`","cols":80,"rows":24}`); got.status != 202 {
@@ -335,5 +377,5 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 	}
 	waitUntil("the stop ending the session as End does", func() bool { return strings.Count(callsNow(), "list-panes") > ends })
 	waitUntil("the terminal closed by the stop", func() bool { return !strings.Contains(listed(), term.ID) })
-	waitUntil("the tmux session killed", func() bool { return strings.Contains(callsNow(), "-- tmux kill-session -t signin") })
+	waitUntil("the tmux session killed", func() bool { return strings.Count(callsNow(), "-- tmux kill-session -t signin") > signinKills })
 }

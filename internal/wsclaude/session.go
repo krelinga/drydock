@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/krelinga/drydock/internal/container"
+	"github.com/krelinga/drydock/internal/events"
 	"github.com/krelinga/drydock/internal/life"
 	"github.com/krelinga/drydock/internal/subproc"
 	"github.com/krelinga/drydock/internal/sys"
@@ -39,6 +40,9 @@ const (
 	// session is killed; EndTimeout bounds End's exec as a whole.
 	EndWait    = 15
 	EndTimeout = 45 * time.Second
+	// endStartingTimeout bounds the write that ends a start's announcement
+	// when its own settling write could not (sys.Cleanup).
+	endStartingTimeout = 10 * time.Second
 )
 
 // Refusals of a session press, made before a job is admitted.
@@ -159,6 +163,53 @@ func (s *Sessions) New(ctx context.Context, id string) error {
 		return s.fail(ctx, id, "Drydock could not make the session's id.", err)
 	}
 	return s.start(ctx, id, &uuid)
+}
+
+// Jobs is the provisioner's one door per workspace, as the session start
+// after a Sign in goes through it (provision.SessionJobFrom).
+type Jobs interface {
+	SessionJobFrom(ctx context.Context, id, kind, source string, allowed func(ctx context.Context, id string) error,
+		body func(ctx context.Context, id string) error) error
+}
+
+// AfterSignIn starts the workspace's session after its Sign in ended
+// signed in (per-workspace-claude design, decision 19), as if New session
+// had been pressed: the same job kind (JobSessionNew), the same gate
+// (Allowed — signed_in with an organization, no session running, backing
+// off or parked), read under the provisioner's lock once the workspace is
+// known to be running and free, and the same body (New) with its failure
+// sentences — through jobs, so it never races a stop, a rebuild, a delete
+// or a press. Its workspace.job end carries events.SourceAfterSignIn, and
+// its first act announces the start (the view's session_starting), so the
+// card shows it starting with no press of its own to mark it.
+//
+// It returns the door's refusal as is: the gate's (ErrNotSignedIn,
+// ErrSessionRunning), provision's (not running, another job holding the
+// workspace, shutting down). Each is the start not made, never owed: the
+// job holding the workspace decides what it should be (a press, an End,
+// a stop), and New session stays on the card.
+func (s *Sessions) AfterSignIn(ctx context.Context, jobs Jobs, id string) error {
+	return jobs.SessionJobFrom(ctx, id, JobSessionNew, events.SourceAfterSignIn,
+		func(ctx context.Context, id string) error { return s.Allowed(ctx, id, JobSessionNew) },
+		s.newAfterSignIn)
+}
+
+// newAfterSignIn is AfterSignIn's job: the start announced, then New, whose
+// settling write ends the announcement; one that could not be written (the
+// job cut off) is ended here, under a bound of its own, so no card shows a
+// start that is over.
+func (s *Sessions) newAfterSignIn(ctx context.Context, id string) error {
+	defer func() {
+		cctx, cancel := sys.Cleanup(ctx, s.Clock, endStartingTimeout)
+		defer cancel()
+		if err := s.Workspaces.EndSessionStarting(cctx, id); err != nil {
+			s.logf("drydock: workspace %s: ending the announced session start: %v", id, err)
+		}
+	}()
+	if err := s.writeHow(ctx, id, workspace.ClaudeUpdate{}, workspace.ClaudeWrite{Always: true, StartingAfterSignIn: true}); err != nil && ctx.Err() == nil {
+		s.logf("drydock: workspace %s: announcing the session start after Sign in: %v", id, err)
+	}
+	return s.New(ctx, id)
 }
 
 // Restart is End, then the wrapper started again with the stored uuid: it
@@ -296,9 +347,13 @@ func (s *Sessions) settle(ctx context.Context, id string, u *workspace.ClaudeUpd
 // write records up, announced, as a press's settling: the counter moves, so
 // an observation begun before it drops what it read.
 func (s *Sessions) write(ctx context.Context, id string, up workspace.ClaudeUpdate) error {
+	return s.writeHow(ctx, id, up, workspace.ClaudeWrite{Always: true})
+}
+
+func (s *Sessions) writeHow(ctx context.Context, id string, up workspace.ClaudeUpdate, how workspace.ClaudeWrite) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.Workspaces.UpdateClaude(ctx, id, up, workspace.ClaudeWrite{Always: true})
+	_, err := s.Workspaces.UpdateClaude(ctx, id, up, how)
 	if s.settled == nil {
 		s.settled = map[string]uint64{}
 	}

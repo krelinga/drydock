@@ -33,7 +33,10 @@
 //     workspace (provision's ResumeSupervisors, after reconciliation) asks for
 //     each one's, so a row reconciliation is about to mark stopped is never
 //     checked first. The container could fake its own answer, which harms
-//     only its own card.
+//     only its own card. The check after a Sign in ended (CheckAfterSignIn,
+//     asked unless the terminal ended because its workspace is going:
+//     StartsAfterSignIn) is the one whose signed_in verdict starts the
+//     session (AfterSignIn, decision 19); no other check or verdict does.
 //
 //   - **Sign in** (SignInLauncher), the web terminal's signin kind for a
 //     workspace: `devcontainer exec` on the relay's PTY running `tmux -u -T
@@ -64,7 +67,13 @@
 //     (provision.SessionJob: one door per workspace), refused first unless
 //     signed in (New, Restart), with no live session (New) or a uuid to
 //     resume (Restart); each ends by reading the session and announcing it,
-//     with Drydock's sentence when it did not do what was asked. A stop,
+//     with Drydock's sentence when it did not do what was asked. A Sign in
+//     that ends signed in presses New for the operator (Sessions.AfterSignIn,
+//     decision 19): the same job kind, gate and body, through
+//     provision.SessionJobFrom with the gate read under its lock, the job's
+//     end marked events.SourceAfterSignIn, and the view's session_starting
+//     set until the start settles; refused (never owed) when the gate or
+//     the door would refuse the press. A stop,
 //     rebuild or delete ends the session as End does (EndForStop), never
 //     failing the action. Every ObserveInterval (15 s) every running,
 //     unpaused workspace's session is read by one docker exec (tmux
@@ -100,6 +109,7 @@ import (
 	"github.com/krelinga/drydock/internal/events"
 	"github.com/krelinga/drydock/internal/life"
 	"github.com/krelinga/drydock/internal/sys"
+	"github.com/krelinga/drydock/internal/terminal"
 	"github.com/krelinga/drydock/internal/workspace"
 )
 
@@ -144,8 +154,16 @@ type Checker struct {
 	// Events settles an asked check that recorded nothing
 	// (workspace.claude_checked).
 	Events *events.Log
+	// AfterSignIn is called once a check asked by CheckAfterSignIn has
+	// recorded signed_in — never for a check asked any other way, a
+	// periodic one, or any other verdict (no_organization included: with
+	// it --remote-control would run silently without Remote Control). The
+	// server wires it to the session start after a Sign in (decision 19),
+	// through provision's job door — a call, not an event subscription.
+	// Under the run's context: it must only admit work, never do it.
+	AfterSignIn func(ctx context.Context, id string)
 
-	c life.Coalescer[struct{}, string]
+	c life.Coalescer[struct{}, ask]
 	// lastSweep is when the last sweep of every running workspace began;
 	// read and written by the worker alone.
 	lastSweep time.Time
@@ -163,11 +181,46 @@ func (c *Checker) Start(g *life.Group) error {
 // Check asks for workspace id's check, and returns at once: the result is its
 // workspace.claude event. ErrNotStarted or ErrStopping refuse it.
 func (c *Checker) Check(id string) error {
-	if id == "" {
+	return c.ask(ask{id: id})
+}
+
+// CheckAfterSignIn is Check for the check after a workspace's *Sign in*
+// terminal ended: the one check whose signed_in verdict also calls
+// AfterSignIn. A Check of the same workspace coalesced into the same run
+// takes nothing from it: the run began after the sign-in ended either way.
+func (c *Checker) CheckAfterSignIn(id string) error {
+	return c.ask(ask{id: id, afterSignIn: true})
+}
+
+// ask is one request for a workspace's check.
+type ask struct {
+	id          string
+	afterSignIn bool
+}
+
+func (c *Checker) ask(a ask) error {
+	if a.id == "" {
 		return errors.New("wsclaude: no workspace")
 	}
-	_, err := c.c.TriggerWith(id)
+	_, err := c.c.TriggerWith(a)
 	return err
+}
+
+// StartsAfterSignIn reports whether a Sign in terminal that ended for
+// reason asks for the check after it (CheckAfterSignIn), rather than a
+// plain Check. Every end the sign-in itself reached does — an /exit, End
+// (a takeover's included), idle, its owner signing out: the verdict, not
+// how the terminal ended, says whether the workspace is signed in, and a
+// login completed before an End is a login. Not one whose workspace is
+// stopping, rebuilding or being deleted (the session must not come back by
+// itself after a stop or rebuild, decision 10, and the check could land
+// after the rebuild), nor one that never started.
+func StartsAfterSignIn(reason terminal.Reason) bool {
+	switch reason {
+	case terminal.ReasonWorkspace, terminal.ReasonFailed, terminal.ReasonShutdown:
+		return false
+	}
+	return true
 }
 
 // Asked is how many runs have been asked for, for a test.
@@ -179,7 +232,14 @@ func (c *Checker) logf(f string, a ...any) {
 	}
 }
 
-func (c *Checker) work(ctx context.Context, asks []string) (struct{}, error) {
+func (c *Checker) work(ctx context.Context, all []ask) (struct{}, error) {
+	var asks, afterSignIn []string
+	for _, a := range all {
+		asks = append(asks, a.id)
+		if a.afterSignIn {
+			afterSignIn = append(afterSignIn, a.id)
+		}
+	}
 	// A sweep of every running workspace: the interval's own run, or an
 	// asked one once Interval has passed since the last sweep. The
 	// coalescer re-arms its interval after every run, asked ones included,
@@ -216,12 +276,16 @@ func (c *Checker) work(ctx context.Context, asks []string) (struct{}, error) {
 		}
 		slots <- struct{}{}
 		wg.Add(1)
-		go func(id string) {
+		go func(id string, afterSignIn bool) {
 			defer func() { <-slots; wg.Done() }()
-			if why := c.checkOne(ctx, id, !asked); why != "" && asked && ctx.Err() == nil {
+			state, why := c.checkOne(ctx, id, !asked)
+			if why != "" && asked && ctx.Err() == nil {
 				c.skipped(ctx, id, why)
 			}
-		}(w.ID)
+			if why == "" && state == string(classify.SignedIn) && afterSignIn && c.AfterSignIn != nil && ctx.Err() == nil {
+				c.AfterSignIn(ctx, id)
+			}
+		}(w.ID, slices.Contains(afterSignIn, w.ID))
 	}
 	// The run ends with its checks: a ticket is answered only once the
 	// checks it asked for are recorded.
@@ -246,10 +310,10 @@ func (c *Checker) skipped(ctx context.Context, id, why string) {
 	}
 }
 
-// checkOne runs one workspace's check and records it. It returns "" once
-// it has recorded a verdict, else why not: paused, not_running,
-// not_recorded (the database refused the write), or shutdown.
-func (c *Checker) checkOne(ctx context.Context, id string, periodic bool) string {
+// checkOne runs one workspace's check and records it. It returns the
+// verdict it recorded and "", or "" and why it recorded none: paused,
+// not_running, not_recorded (the database refused the write), or shutdown.
+func (c *Checker) checkOne(ctx context.Context, id string, periodic bool) (string, string) {
 	d := c.Timeout
 	if d <= 0 {
 		d = DefaultTimeout
@@ -264,17 +328,17 @@ func (c *Checker) checkOne(ctx context.Context, id string, periodic bool) string
 			c.logf("drydock: workspace %s: whether its container is paused: %v", id, err)
 		}
 		if ctx.Err() != nil {
-			return "shutdown"
+			return "", "shutdown"
 		}
 		if paused {
-			return "paused" // keeps its last state; no exec reaches a paused container
+			return "", "paused" // keeps its last state; no exec reaches a paused container
 		}
 	}
 	out := &capped{n: maxOutput}
 	_, err := c.Exec(cctx, id, AuthStatusArgv, out)
 	timedOut := sys.TimedOut(cctx)
 	if ctx.Err() != nil {
-		return "shutdown" // no verdict
+		return "", "shutdown" // no verdict
 	}
 	state := "unknown"
 	switch {
@@ -296,17 +360,17 @@ func (c *Checker) checkOne(ctx context.Context, id string, periodic bool) string
 		// A check that could not read anything says nothing about a
 		// workspace that stopped meanwhile: it keeps its last state.
 		if w, err := c.Workspaces.Get(ctx, id); err != nil || w.State != workspace.Running {
-			return "not_running"
+			return "", "not_running"
 		}
 	}
 	if err := c.Workspaces.SetClaudeSignIn(ctx, id, state, c.Clock.Now(), periodic); err != nil {
 		if errors.Is(err, workspace.ErrNotFound) {
-			return "not_running"
+			return "", "not_running"
 		}
 		c.logf("drydock: workspace %s: recording its sign-in: %v", id, err)
-		return "not_recorded"
+		return "", "not_recorded"
 	}
-	return ""
+	return state, ""
 }
 
 // capped keeps the first n bytes written and drops the rest.

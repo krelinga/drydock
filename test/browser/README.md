@@ -15,9 +15,11 @@ extension's client tier; `harness.ts` is this tier's stack around them.
   mode, a synthetic first run around the recorded login), with every CSP violation the terminal
   page raises counted, and can never reach the host's Docker or its credential volume. A
   **stand-in `devcontainer`** beside it answers only the per-workspace mode's *Sign in* (a
-  terminal that stays open until Drydock kills it) and the `tmux kill-session` an End runs, logging
-  both (`Stack.devcontainerLog()`); every other exec is refused, as the real CLI would be with no
-  container.
+  terminal that stays open until Drydock kills it or `/exit` is typed), the `tmux kill-session` an
+  End runs, the sign-in check (`claude auth status`, signed in once a spec says so:
+  `Stack.wsLoggedIn`) and the session's start (held while a spec says so, `Stack.holdSessionStart`,
+  then refused), logging each (`Stack.devcontainerLog()`); every other exec is refused, as the real
+  CLI would be with no container.
 - A throwaway CA is trusted through NSS in a per-run `HOME` — **never `ignoreHTTPSErrors`**. It
   does not break cookie semantics (Spike 04), but it, and `--ignore-certificate-errors-spki-list`,
   stop the tier noticing a *misissued* certificate; only real NSS trust refuses a cert served for
@@ -45,7 +47,10 @@ switched back after. A running workspace is seeded with each Claude state in tur
 px: Sign in while signed out, no fleet banner and Settings' per-workspace note; a running session's
 presses, version and attach line, with a secret written after its start marking *Restart to apply
 secret changes* from the stream alone; *New session* settling on its job with the card saying why
-the stand-in's start failed; a parked session's sentence; and the owner's two-device case, in two
+the stand-in's start failed; a parked session's sentence; a *Sign in* that ends signed in (the
+`/exit` button, the stand-in's check saying signed in) starting the session with no press — the
+card *Starting the session…* with no *New session*, through a reload too, then New session's own
+failure sentence and the activity's *did not start after Sign in* (decision 19); and the owner's two-device case, in two
 signed-in contexts: a *Sign in* left open on one, refused on the other with **End it and sign in
 here** in place of any pointer at Settings, which ends the first device's terminal (its tmux
 session killed, as the copy says) and opens one on the second. Each switch goes through

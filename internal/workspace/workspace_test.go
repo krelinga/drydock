@@ -692,6 +692,67 @@ func TestAnnotateSetsTheDetailWithoutMoving(t *testing.T) {
 	}
 }
 
+// TestTheSessionStartingMark (decision 19): the start after a Sign in's
+// announcement marks the view and its event session_starting, marked
+// after_sign_in; a sign-in check written meanwhile keeps it (its event says
+// so too), an observation that changes nothing writes nothing, and the
+// first write that changes the session — the start's settling one —
+// clears it, as EndSessionStarting does. The control: another workspace's
+// view never carries it.
+func TestTheSessionStartingMark(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	w := f.create(t, 1)
+	other := f.create(t, 2)
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	f.store.SetClaudeSignIn(ctx, w.ID, "signed_in", at, false)
+	f.store.SetClaudeSignIn(ctx, other.ID, "signed_in", at, false)
+	starting := func(id string) bool {
+		v, err := f.store.View(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.Claude.SessionStarting
+	}
+	lastData := func() string {
+		all, _ := f.events.Since(ctx, 0)
+		return string(all[len(all)-1].Data)
+	}
+	if _, err := f.store.UpdateClaude(ctx, w.ID, ClaudeUpdate{}, ClaudeWrite{Always: true, StartingAfterSignIn: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !starting(w.ID) || !strings.Contains(lastData(), `"session_starting":true`) || !strings.Contains(lastData(), `"source":"after_sign_in"`) {
+		t.Fatalf("announced: %v, %s", starting(w.ID), lastData())
+	}
+	if starting(other.ID) {
+		t.Error("control: another workspace is marked")
+	}
+	f.store.SetClaudeSignIn(ctx, w.ID, "signed_in", at, true)
+	if !starting(w.ID) || !strings.Contains(lastData(), `"session_starting":true`) {
+		t.Errorf("a check meanwhile dropped the mark: %v, %s", starting(w.ID), lastData())
+	}
+	none := "none"
+	f.store.UpdateClaude(ctx, w.ID, ClaudeUpdate{Session: &none}, ClaudeWrite{Periodic: true})
+	f.store.UpdateClaude(ctx, w.ID, ClaudeUpdate{Session: &none}, ClaudeWrite{Periodic: true}) // unchanged: no write
+	// The first wrote (null → none): the session changed, so the mark went.
+	if starting(w.ID) || strings.Contains(lastData(), "session_starting") {
+		t.Errorf("a session write kept the mark: %s", lastData())
+	}
+	// EndSessionStarting, with a mark and without.
+	f.store.UpdateClaude(ctx, w.ID, ClaudeUpdate{}, ClaudeWrite{Always: true, StartingAfterSignIn: true})
+	n, _ := f.events.Latest(ctx)
+	if err := f.store.EndSessionStarting(ctx, w.ID); err != nil || starting(w.ID) || strings.Contains(lastData(), "session_starting") {
+		t.Errorf("EndSessionStarting: %v, %v, %s", err, starting(w.ID), lastData())
+	}
+	m, _ := f.events.Latest(ctx)
+	if err := f.store.EndSessionStarting(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if k, _ := f.events.Latest(ctx); m != n+1 || k != m {
+		t.Errorf("events %d → %d → %d: want one for the mark's end and none with no mark", n, m, k)
+	}
+}
+
 // TestSetClaudeSignIn: a per-workspace sign-in check is the row and its
 // workspace.claude event in one commit, read back by the view as the event
 // says it; a state that is not one, or a workspace that is not there, writes

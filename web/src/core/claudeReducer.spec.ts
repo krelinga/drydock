@@ -101,6 +101,25 @@ describe('the Claude half of the card', () => {
     expect(cardStatus(e.workspaces[WS]!, null, false).action).toBe('start_session')
   })
 
+  // Decision 19: the start after a Sign in is nobody's press, so no in-flight
+  // mark shows it; the server's word does — the event that announced it, or
+  // a view read meanwhile — until the start's own settling write replaces
+  // it. A live session outranks the mark.
+  it('shows the session starting after a Sign in, from the server’s word alone', () => {
+    expect(card({ session: 'none', session_started_at: null, session_starting: true }))
+      .toMatchObject({ line: 'Starting the session…', tone: 'busy', buttons: [] })
+    const e = list(20, { claude: view({ session: 'none', session_started_at: null }) })
+    const starting = apply(e, [claudeEv(21, view({ session: 'none', session_started_at: null, session_starting: true }))])
+    expect(claudeCard(starting.workspaces[WS]!, starting)).toMatchObject({ line: 'Starting the session…', tone: 'busy', buttons: [] })
+    const settled = apply(starting, [claudeEv(22, view({ session: 'running' }))])
+    expect(claudeCard(settled.workspaces[WS]!, settled)).toMatchObject({ line: 'Session running' })
+    const failed = apply(starting, [claudeEv(22, view({ session: 'none', session_started_at: null, session_detail: 'Drydock could not start the session.' }))])
+    expect(claudeCard(failed.workspaces[WS]!, failed)).toMatchObject({ line: 'No session', buttons: ['new_session'], note: 'Drydock could not start the session.' })
+    // The control: the same row, unannounced, offers New session.
+    expect(claudeCard(e.workspaces[WS]!, e)).toMatchObject({ line: 'No session', buttons: ['new_session'] })
+    expect(card({ session: 'running', session_starting: true }).line).toBe('Session running')
+  })
+
   it('offers nothing on a workspace that is not running', () => {
     expect(card({}, 'stopped')).toMatchObject({ line: 'Claude Code was signed in', buttons: [] })
   })

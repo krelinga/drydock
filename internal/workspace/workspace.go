@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/krelinga/drydock/internal/events"
@@ -45,6 +46,14 @@ type Store struct {
 	// Logf receives what the views skip: an event whose data they cannot
 	// read. Nil writes to stderr, the service's journal.
 	Logf func(format string, args ...any)
+
+	// starting is each workspace whose session Drydock is starting by itself
+	// after a Sign in (ClaudeView.SessionStarting, decision 19): memory only,
+	// set and cleared with the workspace.claude event that says so
+	// (UpdateClaude, under the event log's CommitThen), so a view read after
+	// that event never says otherwise, and a restart forgets it with the job.
+	startMu  sync.Mutex
+	starting map[string]bool
 }
 
 func (s *Store) logf(format string, args ...any) {

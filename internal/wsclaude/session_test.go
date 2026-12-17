@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/krelinga/drydock/internal/container"
+	"github.com/krelinga/drydock/internal/events"
 	"github.com/krelinga/drydock/internal/life"
 	"github.com/krelinga/drydock/internal/subproc"
 	"github.com/krelinga/drydock/internal/workspace"
@@ -294,6 +295,107 @@ func TestTheSessionNameIsTheCloneFolders(t *testing.T) {
 		if got := sessionName(spec); got != want {
 			t.Errorf("%s: %q, want %q", folder, got, want)
 		}
+	}
+}
+
+// doorStandIn is the provisioner's door as AfterSignIn sees it: the gate,
+// then the body, inline, recording each job's kind and source. (Provision's
+// own tests hold the real door: the gate under its lock, one job at a time.)
+type doorStandIn struct {
+	kinds, sources []string
+}
+
+func (d *doorStandIn) SessionJobFrom(ctx context.Context, id, kind, source string, allowed func(context.Context, string) error,
+	body func(context.Context, string) error) error {
+	if err := allowed(ctx, id); err != nil {
+		return err
+	}
+	d.kinds, d.sources = append(d.kinds, kind), append(d.sources, source)
+	return body(ctx, id)
+}
+
+// TestTheSessionStartsAfterSignIn (decision 19): AfterSignIn is New session
+// through the door — the New press's kind and gate, marked after_sign_in —
+// and its first act announces the start (the view's session_starting, on an
+// event marked after_sign_in), then New's own start and settling write,
+// which carries no mark. The gate's refusals start nothing: a session
+// already running is never started twice, and a workspace not signed in
+// (no_organization included) gets none.
+func TestTheSessionStartsAfterSignIn(t *testing.T) {
+	f := newFixture(t)
+	id := f.workspace(t, 1, workspace.Running)
+	s, dir := newSessions(t, f)
+	ctx := context.Background()
+	calls := filepath.Join(dir, "calls")
+	door := &doorStandIn{}
+	starts := func() int { return strings.Count(read(calls), "-- tmux new-session -d -s drydock -- drydock-session ") }
+
+	for _, state := range []string{"no_organization", "signed_out"} {
+		f.ws.SetClaudeSignIn(ctx, id, state, f.clock.Now(), false)
+		if err := s.AfterSignIn(ctx, door, id); !errors.Is(err, ErrNotSignedIn) || starts() != 0 || len(door.kinds) != 0 {
+			t.Fatalf("%s: %v, %d starts", state, err, starts())
+		}
+	}
+
+	f.ws.SetClaudeSignIn(ctx, id, "signed_in", f.clock.Now(), false)
+	// A view read while the start runs (when it reads the workspace's
+	// spec, before tmux) says it is starting: a card loaded then shows it.
+	spec := s.Spec
+	var during []bool
+	s.Spec = func(ctx context.Context, id string) (container.SessionSpec, error) {
+		v, _ := f.ws.View(ctx, id)
+		during = append(during, v.Claude.SessionStarting)
+		return spec(ctx, id)
+	}
+	mark, _ := f.log.Latest(ctx)
+	os.WriteFile(filepath.Join(dir, "obs"), []byte("tmux=up\nstate=running\n"), 0o600)
+	if err := s.AfterSignIn(ctx, door, id); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(during, []bool{true}) {
+		t.Errorf("the view during the start: %v, want starting", during)
+	}
+	if !slices.Equal(door.kinds, []string{JobSessionNew}) || !slices.Equal(door.sources, []string{events.SourceAfterSignIn}) || starts() != 1 {
+		t.Fatalf("jobs %v from %v, %d starts; want one session_new after_sign_in, started", door.kinds, door.sources, starts())
+	}
+	evs, _ := f.log.ForWorkspace(ctx, id, 10)
+	var after []events.Event
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].ID > mark {
+			after = append(after, evs[i])
+		}
+	}
+	if len(after) != 2 || !strings.Contains(string(after[0].Data), `"session_starting":true`) ||
+		!strings.Contains(string(after[0].Data), `"source":"after_sign_in"`) ||
+		strings.Contains(string(after[1].Data), `session_starting`) || !strings.Contains(string(after[1].Data), `"session":"running"`) {
+		t.Fatalf("events after the sign-in: %+v", after)
+	}
+	if v, _ := f.ws.View(ctx, id); v.Claude.SessionStarting || deref(v.Claude.Session) != "running" {
+		t.Errorf("the view after the start: %+v", v.Claude)
+	}
+
+	// A second sign-in's check: the session is running, so none is started.
+	if err := s.AfterSignIn(ctx, door, id); !errors.Is(err, ErrSessionRunning) || starts() != 1 || len(door.kinds) != 1 {
+		t.Errorf("beside a running session: %v, %d starts", err, starts())
+	}
+
+	// A start cut off before it could write its own end (the job's context
+	// cancelled mid-start, as a delete or shutdown does): the mark is ended
+	// all the same, announced, so no card shows a start that is over.
+	other := f.workspace(t, 2, workspace.Running)
+	f.ws.SetClaudeSignIn(ctx, other, "signed_in", f.clock.Now(), false)
+	cut, cancel := context.WithCancel(ctx)
+	s.Spec = func(ctx context.Context, id string) (container.SessionSpec, error) {
+		cancel()
+		return container.SessionSpec{}, ctx.Err()
+	}
+	if err := s.AfterSignIn(cut, door, other); err == nil {
+		t.Fatal("a start cut off reported none")
+	}
+	v, _ := f.ws.View(ctx, other)
+	evs, _ = f.log.ForWorkspace(ctx, other, 1)
+	if v.Claude.SessionStarting || len(evs) != 1 || strings.Contains(string(evs[0].Data), "session_starting") {
+		t.Errorf("after a start cut off: %+v; last event %+v", v.Claude, evs)
 	}
 }
 

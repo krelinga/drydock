@@ -51,13 +51,14 @@ A **per-instance mode** (one switch) in which:
 ## Decided by the owner
 
 Decisions 1–10 were made on 2026-12-14; 11–15, on what Spike 11's owner run left open, on
-2026-12-15; 16–18, on 2026-12-15 too, on the three gaps Spike 11b's offline run left. A later decision that changes an earlier one says so in both rows.
+2026-12-15; 16–18, on 2026-12-15 too, on the three gaps Spike 11b's offline run left; 19, on
+2026-12-17, once the mode was in use. A later decision that changes an earlier one says so in both rows.
 
 | # | Question | Decision | Reason |
 |---|---|---|---|
 | 1 | A sign-in per workspace? | **Accepted for now**; may revisit | "Getting faster claude code updates is more important in practice than limiting redundant sign-ins." Favour progress |
 | 2 | Delete and the config volume | **Delete removes it**, with the conversation history. ~~No logout attempt~~ **Revised by decision 13**: a best-effort logout first | Simplicity; nothing outlives its workspace. (Its "so there is no `logout` helper kind" went with the revision) |
-| 3 | What the UI offers | **Sign in** and **New session**, with **View session** and **End session**. **No general shell button** | The narrowest surface that still lets the operator sign in and answer prompts. Also confirmed by the owner: *Sign in* runs plain interactive `claude` in the workspace folder (theme, login and trust in one pass, then `/exit`); *New session* is gated on `claude auth status`; *View session* and *End session* exist |
+| 3 | What the UI offers | **Sign in** and **New session**, with **View session** and **End session**. **No general shell button** | The narrowest surface that still lets the operator sign in and answer prompts. Also confirmed by the owner: *Sign in* runs plain interactive `claude` in the workspace folder (theme, login and trust in one pass, then `/exit`); *New session* is gated on `claude auth status`; *View session* and *End session* exist. (After a *Sign in*, *New session* is pressed for the operator: decision 19) |
 | 4 | A plain `/exit` | **Ends the tmux session.** No auto-restart; the operator starts another from the UI | An exit the operator typed is a decision |
 | 5 | A link to the session on the card | **None.** The session is named after the workspace, so it is findable in the app's *Remote Control* list | Drops the undocumented `sessions/<pid>.json` and any URL scheme Drydock would assume |
 | 6 | `DISABLE_AUTOUPDATER` | **Off: Claude Code auto-updates** (made to take effect by decision 11). Drydock drops the assumptions an update could silently break (below). The owner confirmed four of the specifics:<br>• secrets reach the session through the wrapper's environment, not `CLAUDE_ENV_FILE`;<br>• Drydock chooses the `--session-id <uuid>`, and a restart uses `--resume <uuid>` (**the restart revised by decision 12**: the newest conversation in the folder);<br>• the variables that disable Remote Control stay refused as reserved secret names, as today;<br>• an update may land during a live session | Updates matter more than the pin |
@@ -73,6 +74,7 @@ Decisions 1–10 were made on 2026-12-14; 11–15, on what Spike 11's owner run 
 | 16 | Gap 1 (Spike 11b): no version lock through the links | **Accepted** (2026-12-15). A session started through the links holds no version lock, so the installer's cleanup (eviction by install order) may remove the version a running session uses. Linux keeps the running file, and the next start uses a remaining version. **Rejected:** `XDG_*` naming the volume | It would restore the locks, but every command the session runs inherits it, so other tools would write into the claude volume |
 | 17 | Gap 2 (Spike 11b): the shim's version rule after a rebuild | **Accepted, the installer's default** (2026-12-15). After a rebuild the shim runs the highest version in `versions/`, because the installer's launcher link, which lives in the container, is gone. That differs from the installer's current version only after a downgrade (a deliberate `claude install <older>`). **Not built:** a separate "current version" record. With auto-update on, pinning an older version is not something this mode offers. Whether deleting the higher `versions/<v>` directories on the workspace's volume holds against the updater is unmeasured, and it likely does not, since the updater reinstalls the latest release | Less complexity and hidden state; such a record could break silently if the installer changes |
 | 18 | Gap 3 (Spike 11b): an interactive one-off in the folder | **Accepted and documented** (2026-12-15). An interactive `claude` run in the workspace folder becomes what the next `--continue` opens. `claude -p` and sub-agent transcripts do not (C4.1, C4.7, C4.5) | It is the operator's own conversation in that folder |
+| 19 | What follows a *Sign in* that leaves the workspace signed in | **The session starts by itself** (2026-12-17), as if *New session* had been pressed: every sign-in, no extra button. Only the check Drydock runs when a workspace's *Sign in* terminal ends triggers it, and only when that check says `signed_in` (`loggedIn` and an organization: never `no_organization`, which would run without Remote Control), the workspace is still running, no session is running, backing off or parked, and *New session* would be allowed. Never the six-hourly check, *Check now*, a start's or boot's check, or a sign-in ended because the workspace is stopping, rebuilding or being deleted. **Deliberately relaxes *never auto-start*** for this one case; decisions 4 and 10 stand | Signing in has one purpose here, a session, and the press after it was a step the operator always took. It is not the failure *never auto-start* guards against: nothing is started that the operator stopped or ended — a `/exit` (decision 4), *End session*, a stop and a rebuild (decision 10) all still leave no session — and the start is the press's own job, through the same door, gate and failure sentences. The activity says *Started the Claude Code session after Sign in*, never a press. Built as described in *What the operator does* |
 
 **Chosen by this design, not the owner.** Each follows from a decision above, but the owner did not
 make it, and can veto it:
@@ -99,8 +101,34 @@ make it, and can veto it:
   and the folder-trust prompt, come from an interactive first run (Spike 06 #8). So one pass through
   *Sign in* answers all three, by a human reading the screen, and the operator then types `/exit`.
   tmux keeps the flow alive if the phone sleeps mid-login. When the session ends, Drydock checks
-  `auth status`.
-- **New session.** Offered only when `auth status` reports both `loggedIn` and an `orgId`. The second
+  `auth status`, and **if that check says the workspace is signed in, starts the session itself**,
+  as if *New session* had been pressed (decision 19):
+  - **Only that check.** The check after a *Sign in* terminal ends, however it ended — the `/exit`,
+    *End* (another device's takeover included: the verdict, not the ending, says whether a login
+    happened), idle, or the opener signing out of Drydock — except when the workspace is stopping,
+    rebuilding or being deleted, which closes the terminal too: no session comes back by itself
+    after those (decision 10). Never the six-hourly check, *Check now*, or a start's or boot's.
+  - **Only when *New session* would work.** The verdict is `signed_in` (`no_organization` is not:
+    the session would run silently without Remote Control), the workspace is still running, and no
+    session is running, backing off or parked. Otherwise nothing is started and nothing is said: the
+    card already offers what fits.
+  - **Through the press's own door.** The start is *New session*'s job (`session_new`), admitted
+    like the press — one job per workspace, under the provisioner's lock, with *New session*'s gate
+    read under that lock — so it never races a stop, a rebuild, a delete or a press. A delete
+    admitted while it runs cuts it off before anything starts; a stop asked meanwhile is refused
+    as beside any press. It fails with *New session*'s sentences. Its `workspace.job` end, and the
+    `workspace.claude` event that announces it, carry `source: "after_sign_in"`, so the activity
+    reads *Started the Claude Code session after Sign in*, never a press. While it runs the
+    workspace's `claude` view says `session_starting` (memory only, until the start's own write
+    settles it), so every device's card shows *Starting the session…* with no press of its own.
+  - **A workspace busy at that moment is skipped, not owed** (a choice of this design). Whatever
+    holds it decides: a press of *New* or *Restart* starts a session anyway, an *End* is the
+    operator's decision to have none, a stop leaves nothing running, and a rebuild comes back
+    without one (decision 10). *New session* stays on the card. The service log says it was skipped.
+    The shared mode's resume after a sign-in is owed because nothing else can restart a server that
+    parked waiting on that sign-in; here the operator's button always can.
+- **New session.** Pressed for the operator after a *Sign in* (above); otherwise the operator's.
+  Offered only when `auth status` reports both `loggedIn` and an `orgId`. The second
   matters: without the account record, `--remote-control` is ignored and the session runs **silently
   without Remote Control** (Spike 06 #8).
   1. Drydock generates a UUID and stores it on the workspace row (`claude_session_id`). It names
@@ -181,7 +209,7 @@ make it, and can veto it:
   (*The updater*).
 - **A workspace Start or rebuild does not resume the session.** The container comes up without one,
   and the operator presses *Restart session* (to resume) or *New session*. That fits *never
-  auto-start* (decision 10).
+  auto-start* (decision 10), which decision 19 relaxes only for the end of a *Sign in*.
 - **The laptop** runs `tmux attach -t drydock` from VS Code's attached terminal. The card shows the
   command to copy.
 - **The card** shows:
