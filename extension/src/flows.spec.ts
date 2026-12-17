@@ -87,45 +87,29 @@ describe('the hub', () => {
   })
 })
 
-describe("the per-workspace mode's cards", () => {
-  // In the per-workspace mode no workspace has a session server, so every
-  // running one's view carries `supervisor: null`: read as a shared-mode card,
-  // it says "Container up, no session" whatever its own session is doing.
-  /** A world whose running workspace's view says what this server's does: no session server. */
-  const noServer = (w: FlowWorld) => {
-    w.server.workspaces[0] = { ...w.server.workspaces[0]!, supervisor: null } as WorkspaceView
-    return w
-  }
+describe("a running workspace's card", () => {
+  // No workspace has a session server: a running one reads as running, with
+  // or without the claude its view carries, and its Claude Code is its own
+  // section's (core's claudeCard), never the card's line.
+  it('reads as running with or without its claude; a stopped one reads as stopped (control)', async () => {
+    const bare = flowWorld()
+    bare.prompter.pickAnswers = [undefined]
+    await go(bare)
+    expect(bare.prompter.picks[0]!.items[0]).toMatchObject({ label: '$(vm-running) krelinga/drydock', description: 'Running' })
 
-  it('a running workspace reads as running, not as one with no session server; the shared mode is unchanged', async () => {
-    const shared = noServer(flowWorld())
-    shared.prompter.pickAnswers = [undefined]
-    await go(shared)
-    expect(shared.live.perWorkspace).toBe(false)
-    expect(shared.prompter.picks[0]!.items[0]!.description).toBe('Container up, no session')
-
-    const w = noServer(flowWorld())
-    w.server.claudeMode = 'per-workspace'
-    w.prompter.pickAnswers = [undefined]
-    await go(w)
-    expect(w.live.perWorkspace).toBe(true)
-    expect(w.prompter.picks[0]!.items[0]).toMatchObject({ label: '$(vm-running) krelinga/drydock', description: 'Running' })
-  })
-
-  it("a workspace whose view carries its claude is the per-workspace mode's even when the meta does not say", async () => {
-    const w = noServer(flowWorld())
+    const w = flowWorld()
     w.server.workspaces[0] = { ...w.server.workspaces[0]!, claude: {
-      signin: 'signed_in', signin_checked_at: null, session: null, session_started_at: null, session_detail: null,
+      signin: 'signed_out', signin_checked_at: null, session: null, session_started_at: null, session_detail: null,
       version: null, version_fallback: false, secrets_changed: false,
     } } as WorkspaceView
     const release = await opened(w)
-    expect(w.live.perWorkspace).toBe(false)
     expect(hubItems(w.live.entities)[0]!.description).toBe('Running')
     release()
-    // The control: the same workspace without its claude is the shared mode's.
-    const shared = noServer(flowWorld())
-    const r2 = await opened(shared)
-    expect(hubItems(shared.live.entities)[0]!.description).toBe('Container up, no session')
+
+    const stopped = flowWorld()
+    stopped.server.workspaces[0] = { ...stopped.server.workspaces[0]!, state: 'stopped', container_id: null } as WorkspaceView
+    const r2 = await opened(stopped)
+    expect(hubItems(stopped.live.entities)[0]!.description).toBe('Stopped: open in Drydock')
     r2()
   })
 })

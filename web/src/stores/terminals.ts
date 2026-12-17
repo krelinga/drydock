@@ -1,6 +1,6 @@
 // The web terminal's store (per-workspace-claude design, *Stage 1, as
-// decided*): which terminals are open, the open that the Sign in button
-// sends, input, resize and End.
+// decided*): which terminals are open, the open that a workspace's Sign in
+// or View session sends, input, resize and End.
 //
 // The open terminals are not entities. GET /api/terminals reads the relay's
 // own memory — `mine` is per device, which no event can say — so the list is
@@ -21,7 +21,6 @@ import * as api from '../api/client'
 import type { StreamEvent, TerminalList, TerminalView } from '../core/types'
 import { useStreamStore } from './stream'
 
-export const OPEN_SIGNIN_KEY = 'terminal:signin:open'
 export const endTerminalKey = (id: string) => `terminal:${id}:end`
 const isEndKey = (key: string) => key.startsWith('terminal:') && key.endsWith(':end')
 
@@ -47,10 +46,6 @@ export const useTerminalsStore = defineStore('terminals', {
     error: null as api.ApiError | null,
   }),
   getters: {
-    signIn(): OpenTerminal | null {
-      return this.open.find((t) => t.kind === 'signin' && t.workspace_id === null) ?? null
-    },
-    /** A workspace's own open terminal of kind, in the per-workspace mode. */
     forWorkspace(): (kind: string, workspaceId: string) => OpenTerminal | null {
       return (kind, workspaceId) => this.open.find((t) => t.kind === kind && t.workspace_id === workspaceId) ?? null
     },
@@ -88,26 +83,7 @@ export const useTerminalsStore = defineStore('terminals', {
     },
 
     /**
-     * POST /api/terminals for *Sign in*: the id of the terminal it opened,
-     * or null when one was already open (the list, refetched, says whose).
-     * In flight until the request is answered: the open is its own result.
-     */
-    async openSignIn(cols: number, rows: number): Promise<string | null> {
-      try {
-        const r = await api.sendForResult<{ terminal_id: string }>('POST', '/api/terminals', { kind: 'signin', cols, rows })
-        return r.terminal_id
-      } catch (e) {
-        if (e instanceof api.ApiError && e.code === 'in_progress') {
-          await this.load()
-          return null
-        }
-        throw e
-      }
-    },
-
-    /**
-     * POST /api/terminals for a workspace's own terminal, in the
-     * per-workspace mode: `signin` (*Sign in*, plain `claude` in its
+     * POST /api/terminals for a workspace's own terminal: `signin` (*Sign in*, plain `claude` in its
      * container) or `session` (*View session*, attached to its
      * conversation). The id it opened, or null when one was already open.
      */

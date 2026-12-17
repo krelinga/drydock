@@ -26,12 +26,9 @@ import ResourceLine from '../components/ResourceLine.vue'
 import ReadOnlyNote from '../components/ReadOnlyNote.vue'
 import OpenInVSCode from '../components/OpenInVSCode.vue'
 import WorkspaceAction from '../components/WorkspaceAction.vue'
-import WorkspaceIdentityNote from '../components/WorkspaceIdentityNote.vue'
 import ClaudeSection from '../components/ClaudeSection.vue'
-import { useIdentityStore } from '../stores/identity'
 import { catalogEvent, useCatalogStore, type CatalogRow } from '../stores/catalog'
 import { becameRunning, type Workspace } from '../core/reducer'
-import { useStreamStore } from '../stores/stream'
 import { cloneKey, useWorkspacesStore } from '../stores/workspaces'
 import { useStreamRefetch } from '../lib/refetch'
 import { relativeTime } from '../core/lib/time'
@@ -51,16 +48,11 @@ useStreamRefetch({ refetch: () => catalog.load(), when: catalogEvent })
 // carries it.
 useStreamRefetch({ refetch: () => workspaces.loadList(), when: (ev) => becameRunning(ev) })
 
-// The fleet's Claude login (frontend §6.6), from the identity store #37's
-// watch feeds: it overrides the session half of every running card.
-const stream = useStreamStore()
-const status = (w: Workspace) => cardStatus(w, stream.entities.identity?.state ?? null, perWorkspace(w))
-// The per-workspace mode: each running card carries its own Claude half.
-const identity = useIdentityStore()
-const perWorkspace = (w: Workspace) => identity.perWorkspace || w.claude !== null
+// Each running card carries its workspace's own Claude Code (ClaudeSection).
+const status = (w: Workspace) => cardStatus(w)
 // A row's action at the cap: Clone (or a Start) becomes the pointer to Stop.
 const shownRowAction = (r: CatalogRow) => {
-  const a = rowAction(r, r.workspace !== null && perWorkspace(r.workspace))
+  const a = rowAction(r)
   return a === 'clone' ? withRoom('clone', null, catalog.capacity.full) : a
 }
 const wsLink = (w: Workspace) => ({ name: 'workspace', params: { id: w.id } })
@@ -95,26 +87,18 @@ function rowNote(r: CatalogRow): string | null {
               {{ escapeFormat(r.repo?.fullName ?? r.workspace.fullName ?? r.workspace.id) }}
             </RouterLink>
             <span class="state" :class="status(r.workspace).tone" data-test="running-state">
-              <WorkspaceIdentityNote :state="r.workspace.state" part="dot" />
               {{ status(r.workspace).line }}
             </span>
           </div>
           <p v-if="status(r.workspace).note" class="detail">{{ status(r.workspace).note }}</p>
-          <ClaudeSection v-if="perWorkspace(r.workspace)" :workspace="r.workspace" compact />
+          <ClaudeSection :workspace="r.workspace" compact />
           <ResourceLine :workspace="r.workspace" />
           <PortCount :workspace="r.workspace" />
           <ReadOnlyNote :workspace="r.workspace" />
-          <WorkspaceIdentityNote :state="r.workspace.state" part="waiting" />
-          <p v-if="status(r.workspace).since" class="detail" data-test="waiting-since">
-            Waiting since {{ relativeTime(status(r.workspace).since!) }}.
-          </p>
-          <WorkspaceAction
-            :workspace="r.workspace" :action="status(r.workspace).action" :link="status(r.workspace).link"
-          />
+          <WorkspaceAction :workspace="r.workspace" :action="status(r.workspace).action" />
           <OpenInVSCode :workspace="r.workspace" />
           <!--
-            Stop is the detail view's now that the session half has the card
-            (§6.1) — except at the cap, where MakeRoom sends the operator here
+            Stop is the detail view's (§6.1) — except at the cap, where MakeRoom sends the operator here
             to free a slot, so each card that can free one says so.
           -->
           <WorkspaceAction
@@ -208,8 +192,7 @@ function rowNote(r: CatalogRow): string | null {
             />
             <MakeRoom v-else-if="shownRowAction(r) === 'make_room'" />
             <WorkspaceAction
-              v-else-if="r.workspace" :workspace="r.workspace" :action="rowAction(r, perWorkspace(r.workspace)) as CardAction"
-              :link="status(r.workspace).link"
+              v-else-if="r.workspace" :workspace="r.workspace" :action="rowAction(r) as CardAction"
             />
             <p v-if="rowNote(r)" class="detail" data-test="removed-note">
               {{ rowNote(r) }}

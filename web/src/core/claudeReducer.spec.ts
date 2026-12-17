@@ -29,9 +29,9 @@ describe('the claude entity', () => {
     expect(e.workspaces[WS]!.claude).toMatchObject({ signin: 'signed_in', session: 'running', version: '2.1.300' })
     const later = reduce(e, { type: 'workspaces', at: 30, view: listBody(wsView()) })
     expect(later.workspaces[WS]!.claude).not.toBeNull()
-    // The shared mode's null is a value, and clears it.
-    const shared = reduce(e, { type: 'workspaces', at: 40, view: listBody(wsView({ claude: null })) })
-    expect(shared.workspaces[WS]!.claude).toBeNull()
+    // A null is a value, and clears it.
+    const cleared = reduce(e, { type: 'workspaces', at: 40, view: listBody(wsView({ claude: null })) })
+    expect(cleared.workspaces[WS]!.claude).toBeNull()
   })
 
   it('workspace.claude replaces it, and an older one does not', () => {
@@ -49,6 +49,29 @@ describe('the claude entity', () => {
     expect(toClaude('nope')).toBeNull()
     // The control: the words it knows pass.
     expect(toClaude(view({ signin: 'no_organization', session: 'backoff' }))).toMatchObject({ signin: 'no_organization', session: 'backoff' })
+  })
+
+  // The shared mode is retired from the UI (stage 3): its kinds, still in an
+  // older log, are activity and nothing more. No entity is made from them.
+  it('the retired shared-mode kinds reach the feed and change no entity', () => {
+    const e = list(20, { claude: view() })
+    const old: StreamEvent[] = [
+      { id: 21, workspace_id: WS, kind: 'supervisor.state', message: 'The session server is serving.', level: 'info', at: T0,
+        data: { state: 'serving', from: 'starting', reason: 'connected', detail: '', restart_count: 0 } },
+      { id: 22, workspace_id: WS, kind: 'session.status', message: 'Capacity 1/4.', level: 'info', at: T0,
+        data: { environment_id: 'env_x', url: 'https://claude.ai/code?environment=env_x', capacity_used: 1, capacity_total: 4, sessions: 1 } },
+      { id: 23, kind: 'auth.identity', message: 'Signed out. Sign in again.', level: 'warn', at: T0, data: { state: 'blanked' } },
+      { id: 24, kind: 'auth.identity_check_failed', message: 'The check failed.', level: 'warn', at: T0, data: {} },
+    ]
+    const after = apply(e, old)
+    const { lastEventId: _a, feeds: _f, ...rest } = after
+    const { lastEventId: _b, feeds: _g, ...restBefore } = e
+    expect(rest).toEqual(restBefore)
+    expect(after.feeds[WS]!.map((ev) => ev.kind)).toEqual(expect.arrayContaining(['supervisor.state', 'session.status']))
+    // Control: a workspace.claude after them does change the entity.
+    const changed = apply(after, [claudeEv(25, view({ session: 'none' }))])
+    expect(changed.workspaces[WS]!.claude!.session).toBe('none')
+    expect(changed.workspaces[WS]).not.toEqual(after.workspaces[WS])
   })
 })
 
@@ -94,11 +117,14 @@ describe('the Claude half of the card', () => {
     expect(card(c as Partial<ClaudeView>)).toMatchObject({ line, buttons })
   })
 
-  it('leaves the workspace half Running with Stop, never the shared mode’s Start session', () => {
-    const e = list(20, { supervisor: null, claude: view({ session: 'none' }) })
-    expect(cardStatus(e.workspaces[WS]!, null, true)).toMatchObject({ line: 'Running', action: 'stop' })
-    // Control: the shared mode's reading of the same row offers the session server.
-    expect(cardStatus(e.workspaces[WS]!, null, false).action).toBe('start_session')
+  it('leaves the workspace half Running with Stop, whatever the session is', () => {
+    for (const session of ['none', 'running', 'backoff', 'parked', null]) {
+      const e = list(20, { claude: view({ session }) })
+      expect(cardStatus(e.workspaces[WS]!)).toMatchObject({ line: 'Running', tone: 'ok', action: 'stop' })
+    }
+    // Control: the same row stopped is read as stopped, so the half reads the state.
+    const stopped = list(20, { state: 'stopped', claude: view({ session: 'none' }) })
+    expect(cardStatus(stopped.workspaces[WS]!)).toMatchObject({ line: 'Stopped', action: 'start' })
   })
 
   // Decision 19: the start after a Sign in is nobody's press, so no in-flight

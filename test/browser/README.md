@@ -9,13 +9,13 @@ shipped Caddyfile. Run by `run.sh`, which resolves `@playwright/test` from `web/
 Caddy, the CA, the tap and the process helpers are `test/harness/`'s, shared with the VS Code
 extension's client tier; `harness.ts` is this tier's stack around them.
 
-- `drydock serve` runs with a **stand-in `docker`** on its PATH (fakeclaude where the login
-  container's claude would be) and its own `--claude-volume`, so the tier drives *Sign in* in the
-  web terminal through a reload (`signin.spec.ts`, §10.2 item 12; fakeclaude's plain interactive
-  mode, a synthetic first run around the recorded login), with every CSP violation the terminal
-  page raises counted, and can never reach the host's Docker or its credential volume. A
-  **stand-in `devcontainer`** beside it answers only the per-workspace mode's *Sign in* (a
-  terminal that stays open until Drydock kills it or `/exit` is typed), the `tmux kill-session` an
+- `drydock serve` runs `--claude-mode per-workspace`, the only mode the UI knows, with a
+  **stand-in `docker`** on its PATH, so it can never reach the host's Docker. That stand-in answers
+  boot's questions (the shared volume and the image, which the identity watch still reads until
+  the server drops it, its credential always absent) and a preview's container. A **stand-in
+  `devcontainer`** beside it answers only a workspace's *Sign in* (a terminal that stays open until
+  Drydock kills it or `/exit` is typed, with echo off as Claude Code's login prompt has it, logging
+  each typed line's SHA-256 and never the line: `Stack.typedHashes()`), the `tmux kill-session` an
   End runs, the sign-in check (`claude auth status`, signed in once a spec says so:
   `Stack.wsLoggedIn`) and the session's start (held while a spec says so, `Stack.holdSessionStart`,
   then refused), logging each (`Stack.devcontainerLog()`); every other exec is refused, as the real
@@ -41,22 +41,22 @@ host-only preview cookie in the jar there and the token in no file under the roo
 sign-in and back; *Sign out everywhere* bounces the next preview request; forged cookies and
 tokens change nothing; an unknown slug is denied).
 
-The per-workspace mode's card (`claudemode.spec.ts`): the stack is stopped, switched with `drydock
-claude-mode per-workspace` and started with `--claude-mode per-workspace`, as an operator would, and
-switched back after. A running workspace is seeded with each Claude state in turn and read at 360
+A workspace's Claude Code card (`claudemode.spec.ts`): a running workspace is seeded with each Claude state in turn and read at 360
 px: Sign in while signed out, no fleet banner and Settings' per-workspace note; a running session's
 presses, version and attach line, with a secret written after its start marking *Restart to apply
 secret changes* from the stream alone; *New session* settling on its job with the card saying why
 the stand-in's start failed; a parked session's sentence; a *Sign in* that ends signed in (the
 `/exit` button, the stand-in's check saying signed in) starting the session with no press — the
 card *Starting the session…* with no *New session*, through a reload too, then New session's own
-failure sentence and the activity's *did not start after Sign in* (decision 19); and the owner's two-device case, in two
+failure sentence and the activity's *did not start after Sign in* (decision 19); *Sign in*'s web
+terminal through a reload (§10.2 item 12) under the UI's CSP with every violation counted (an
+inline style the control), the typed line in a request body at the `type=line` path with the UI's
+Origin, reaching the PTY (its hash in the stand-in's log, the control) and in no file under the
+root, request path, URL, page, field or storage; and the owner's two-device case, in two
 signed-in contexts: a *Sign in* left open on one, refused on the other with **End it and sign in
 here** in place of any pointer at Settings, which ends the first device's terminal (its tmux
-session killed, as the copy says) and opens one on the second. Each switch goes through
-`withDrydockStopped`, which starts Drydock again even when the switch is refused, so a refusal fails
-this file and not every spec after it; the last spec makes `drydock claude-mode` refuse for real (a
-workspace row exists) and reads the card from the Drydock that came back.
+session killed, as the copy says) and opens one on the second. The seeded rows are deleted after
+the file with Drydock stopped (`withDrydockStopped`, which starts it again whatever happened).
 
 The update notice (`update.spec.ts`, frontend §4.3a): a page loaded from a binary stamped
 `v0.0.1` (`Stack.buildRelease`, `-X main.version=` as `deploy/package.sh` stamps one) asks

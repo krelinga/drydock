@@ -22,7 +22,7 @@ import type { StreamEvent, WorkspaceDetail, WorkspaceList } from '../core/types'
 import type { Entities } from '../core/reducer'
 import {
   OVER, claudeCheckOverIn, cloneOverIn, overIn, settlesApprove, settlesBy, settlesClaudeCheck, settlesClone, settlesDecline, settlesDelete,
-  settlesJobOr, settlesRebuild, settlesSession, settlesStart, settlesStop, type JobKind,
+  settlesJobOr, settlesRebuild, settlesStart, settlesStop, type JobKind,
 } from '../core/settle'
 import { useStreamStore } from './stream'
 
@@ -30,7 +30,7 @@ import { useStreamStore } from './stream'
 // the extension; re-exported so no call site changes.
 export {
   OVER, cloneOverIn, entityOutcome, eventOutcome, settlesApprove, settlesClone, settlesDecline, settlesDelete, settlesJob,
-  settlesRebuild, settlesSession, settlesStart, settlesStop, type JobKind, type Outcome,
+  settlesRebuild, settlesStart, settlesStop, type JobKind, type Outcome,
 } from '../core/settle'
 
 export type LoadStatus = 'idle' | 'loading' | 'ready' | 'not_found' | 'error'
@@ -45,8 +45,6 @@ export const stopKey = (id: string) => `workspace:${id}:stop`
 export const rebuildKey = (id: string) => `workspace:${id}:rebuild`
 /** The in-flight key for deleting a workspace, a resumed delete included. */
 export const deleteKey = (id: string) => `workspace:${id}:delete`
-/** The in-flight key for starting or restarting a workspace's session server. */
-export const sessionKey = (id: string) => `workspace:${id}:session`
 /** The in-flight key for a per-workspace session press: New, End or Restart session. */
 export const claudeSessionKey = (id: string) => `workspace:${id}:claude-session`
 /** The in-flight key for a workspace's own *Check now*. */
@@ -165,12 +163,6 @@ export const useWorkspacesStore = defineStore('workspaces', {
     /** POST /api/workspaces/:id/rebuild: a new container, the clone kept. */
     rebuild(id: string): Promise<void> {
       return this.mutate(rebuildKey(id), [id, 'rebuild'], settlesRebuild(id), overIn(id, OVER.build), 'POST', `/api/workspaces/${encodeURIComponent(id)}/rebuild`)
-    },
-
-    /** POST /api/workspaces/:id/supervisor: start, or restart, the session server. */
-    restartSession(id: string): Promise<void> {
-      return this.mutate(sessionKey(id), [id, 'supervisor'], settlesSession(id), overIn(id, OVER.session), 'POST',
-        `/api/workspaces/${encodeURIComponent(id)}/supervisor`)
     },
 
     /**

@@ -409,33 +409,22 @@ describe('replacing a value', () => {
     expect(fieldValues()).not.toContain(b.secrets.STRIPE_TEST_KEY!.value)
   })
 
-  it('splits the stale workspaces into two kinds, with the restart warning on the second only', async () => {
-    const { wrapper, b } = await open('/secrets/STRIPE_TEST_KEY')
-    const rotate = async (v: string) => {
-      await wrapper.find('[data-test="edit"]').trigger('click')
-      await wrapper.find('[data-test="value"]').setValue(v)
-      await wrapper.find('[data-test="save"]').trigger('click')
-      await settle()
-    }
-    const section = (k: string) => wrapper.find(`[data-test="stale-${k}"]`)
-
-    // Phase 4: every one picks it up on its next command; the second kind is
-    // rendered, empty, and carries no warning.
-    await rotate('sk_test_new_1')
-    expect(section('new-commands').findAll('[data-test="stale-row"]').map((r) => r.text())).toEqual(['krelinga/drydock'])
-    expect(section('new-commands').find('a').attributes('href')).toBe(`/ws/${WS_RUNNING}`)
-    expect(section('needs-restart').find('[data-test="restart-none"]').text()).toBe('None.')
+  it('lists the running workspaces holding the old value, and restarts none of them', async () => {
+    const { wrapper } = await open('/secrets/STRIPE_TEST_KEY')
+    await wrapper.find('[data-test="edit"]').trigger('click')
+    await wrapper.find('[data-test="value"]').setValue('sk_test_new_1')
+    await wrapper.find('[data-test="save"]').trigger('click')
+    await settle()
+    const section = wrapper.find('[data-test="stale-new-commands"]')
+    expect(section.findAll('[data-test="stale-row"]').map((r) => r.text())).toEqual(['krelinga/drydock'])
+    expect(section.find('a').attributes('href')).toBe(`/ws/${WS_RUNNING}`)
+    expect(section.text()).toContain('Restart to apply secret changes')
+    expect(section.text()).toContain('Drydock never restarts one on its own')
+    // The shared mode's second kind is gone: no restart list, no warning.
+    expect(wrapper.find('[data-test="stale-needs-restart"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="restart-warning"]').exists()).toBe(false)
-
-    // Phase 5's hook says this one holds a frozen environment: it moves to
-    // the second kind, and the warning appears there, attached to it.
-    await wrapper.find('[data-test="dismiss"]').trigger('click')
-    b.staleRestart = [WS_RUNNING]
-    await rotate('sk_test_new_2')
-    expect(section('needs-restart').findAll('[data-test="stale-row"]').map((r) => r.text())).toEqual(['krelinga/drydock'])
-    expect(section('needs-restart').find('[data-test="restart-warning"]').text()).toContain('ends every session it is serving')
-    expect(section('new-commands').text()).toContain('None.')
-    expect(section('new-commands').find('[data-test="restart-warning"]').exists()).toBe(false)
+    // Control: the result itself is shown, so those absences are not a blank screen's.
+    expect(wrapper.find('[data-test="save-result"]').text()).toContain('Replaced the value of STRIPE_TEST_KEY')
   })
 
   it('changing only the reach sends no value key and is not a rotation; a value edit sends one', async () => {
@@ -540,8 +529,13 @@ describe('grants', () => {
     expect(grantPuts(b).map((p) => JSON.parse(p.body))).toEqual([{ repository_ids: [2], all_repos: false }])
     expect(wrapper.find('[data-test="grants-list"]').text()).toBe('krelinga/homelab')
     expect(wrapper.find('[data-test="grants-none"]').exists()).toBe(false)
-    // A grant is not a rotation (§6.4): no stale list, no restart.
-    expect(wrapper.find('[data-test="grants-no-restart"]').text()).toContain('Nothing needs restarting')
+    // A grant is not a rotation (§6.4): no stale list, no restart here. It
+    // reaches a session at its next start, which the help line says, and the
+    // card's restart (secrets_changed) is what applies it to a live one.
+    const help = wrapper.find('[data-test="grants-restart"]').text()
+    expect(help).toContain('when it next starts')
+    expect(help).toContain('Restart to apply secret changes')
+    expect(help).not.toContain('Nothing needs restarting')
     expect(wrapper.find('[data-test="save-result"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="restart-warning"]').exists()).toBe(false)
   })

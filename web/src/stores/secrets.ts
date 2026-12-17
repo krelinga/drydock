@@ -134,7 +134,6 @@ export const useSecretsStore = defineStore('secrets', {
           valueSent: value !== null,
           stale: {
             new_commands: res.stale?.new_commands ?? [],
-            needs_supervisor_restart: res.stale?.needs_supervisor_restart ?? [],
           },
         }
       } finally {

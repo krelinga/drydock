@@ -52,34 +52,29 @@ const ended = computed(() => view.value?.state === 'ended')
 const running = computed(() => view.value?.state === 'running' && !endedUnseen.value)
 const otherDevices = computed(() => terminals.open.find((t) => t.terminal_id === id.value && !t.mine) ?? null)
 
-// A workspace's own terminal, in the per-workspace mode: its *Sign in* or
-// its *View session*. It leads back to the workspace, not to Settings, and
-// a sign-in's verdict is the workspace's own.
+// A workspace's own terminal: its *Sign in* or its *View session*. It leads
+// back to the workspace, and a sign-in's verdict is the workspace's own.
+// Until the terminal is read, the workspace is not known, and the way back
+// is the board.
 const workspaceId = computed(() => view.value?.workspace_id ?? otherDevices.value?.workspace_id ?? null)
 const isSession = computed(() => (view.value?.kind ?? otherDevices.value?.kind) === 'session')
 const title = computed(() => (isSession.value ? 'Claude Code session' : 'Sign in to Claude'))
 const back = computed(() => (workspaceId.value !== null
   ? { to: { name: 'workspace', params: { id: workspaceId.value } }, label: 'Back to the workspace' }
-  : { to: { name: 'settings', hash: '#claude' }, label: 'Back to Settings' }))
+  : { to: { name: 'workspaces' }, label: 'Back to the workspaces' }))
 const wsClaude = computed(() => (workspaceId.value !== null ? stream.entities.workspaces[workspaceId.value]?.claude ?? null : null))
 
 // After a sign-in whose Claude Code exited by itself (an `/exit`), the
-// identity watch checks the volume (S6), and the verdict is the reducer's
-// identity once a check after the end has answered. Any other end — a
-// failed start, End, an idle close — says its own sentence and nothing
-// more: a verdict there would bury the real cause.
-const identity = computed(() => stream.entities.identity)
+// workspace's sign-in is checked, and the verdict is its `claude` once a
+// check after the end has answered. Any other end — a failed start, End, an
+// idle close — says its own sentence and nothing more: a verdict there would
+// bury the real cause.
 const exited = computed(() => view.value?.state === 'ended' && view.value.reason === 'exited')
 const after = (at: string | null | undefined) => {
   const end = view.value?.ended_at
   return end != null && at != null && Date.parse(at) >= Date.parse(end)
 }
-// A check that failed is no verdict on the sign-in: its own sentence.
-const checkFailed = computed(() => (workspaceId.value === null && identity.value?.checkError && after(identity.value.checkError.at)
-  ? identity.value.checkError : null))
-const checkedAfterEnd = computed(() => (workspaceId.value !== null
-  ? after(wsClaude.value?.signinCheckedAt)
-  : checkFailed.value === null && after(identity.value?.lastCheckedAt)))
+const checkedAfterEnd = computed(() => after(wsClaude.value?.signinCheckedAt))
 // A workspace's check that will record no verdict, so "Checking…" would
 // never end: the check said so (workspace.claude_checked, after the end:
 // the workspace stopped, its container paused, or the record was refused;
@@ -98,9 +93,7 @@ const wsCheckSkipped = computed((): string | null => {
   }
   return null
 })
-const signedIn = computed(() => (workspaceId.value !== null
-  ? wsClaude.value?.signin === 'signed_in'
-  : ['ok', 'expiring', 'expired'].includes(identity.value?.state ?? '')))
+const signedIn = computed(() => wsClaude.value?.signin === 'signed_in')
 
 let abort: AbortController | null = null
 let retry: ReturnType<typeof setTimeout> | null = null
@@ -350,7 +343,7 @@ function isCursor(i: number): boolean {
       <template v-if="endedUnseen">
         <div class="msg warn" role="status" data-test="terminal-ended-unseen">
           <span class="glyph" aria-hidden="true">!</span>
-          <span>The terminal ended while this page was disconnected, so its last screen was not seen.{{ isSession ? '' : workspaceId !== null ? ' The workspace shows whether the sign-in worked.' : ' Settings shows whether the sign-in worked.' }}</span>
+          <span>The terminal ended while this page was disconnected, so its last screen was not seen.{{ isSession ? '' : ' The workspace shows whether the sign-in worked.' }}</span>
         </div>
         <RouterLink :to="back.to" class="btn" data-test="terminal-back">{{ back.label }}</RouterLink>
       </template>
@@ -360,11 +353,7 @@ function isCursor(i: number): boolean {
           <span>{{ view.message }}</span>
         </div>
         <template v-if="view.kind === 'signin' && exited">
-          <div v-if="checkFailed" class="msg warn" role="status" data-test="signin-check-failed">
-            <span class="glyph" aria-hidden="true">!</span>
-            <span>Drydock could not check the sign-in: {{ checkFailed.message }} Press Check now in Settings.</span>
-          </div>
-          <div v-else-if="wsCheckSkipped" class="msg warn" role="status" data-test="signin-check-skipped">
+          <div v-if="wsCheckSkipped" class="msg warn" role="status" data-test="signin-check-skipped">
             <span class="glyph" aria-hidden="true">!</span>
             <span>{{ wsCheckSkipped }}</span>
           </div>
@@ -372,7 +361,7 @@ function isCursor(i: number): boolean {
             <span class="spinner" aria-hidden="true" /> Checking the sign-in…
           </p>
           <p v-else-if="signedIn" class="msg ok" role="status" data-test="signin-ok">
-            <span class="glyph" aria-hidden="true">✓</span><span>{{ workspaceId !== null ? 'Signed in. Drydock starts this workspace’s session by itself, unless one is already running; its page shows it.' : 'Signed in. Every workspace uses this login.' }}</span>
+            <span class="glyph" aria-hidden="true">✓</span><span>Signed in. Drydock starts this workspace’s session by itself, unless one is already running; its page shows it.</span>
           </p>
           <p v-else class="msg warn" role="status" data-test="signin-not-claude">
             <span class="glyph" aria-hidden="true">!</span>

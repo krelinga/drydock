@@ -84,8 +84,6 @@ export type ErrorCode =
   | 'not_signed_in'
   | 'no_session'
   | 'not_running'
-  | 'claude_per_workspace'
-  | 'claude_shared'
   | 'terminal_not_running'
   | 'terminal_backlog'
   | 'unavailable'
@@ -172,12 +170,6 @@ export interface WorkspaceView {
    * from a server older than it.
    */
   last_action?: ActionView | null
-  /** The env_… the session server advertised (design §8): the card's only link. */
-  environment_id?: string | null
-  /** The latest `supervisor.state` event, or null when no server was ever started. */
-  supervisor?: SupervisorView | null
-  /** The latest `session.status` event, or null before one. */
-  session?: SessionView | null
   /** The host-access request a stopped workspace waits on, or null (design §6). */
   approval?: ApprovalView | null
   /**
@@ -195,8 +187,8 @@ export interface WorkspaceView {
   vscode?: VSCodeView | null
   /**
    * The workspace's own Claude Code in the per-workspace mode
-   * (internal/workspace ClaudeView): its sign-in and its session. Null in the
-   * shared mode, and before anything is known; absent from an older server.
+   * (internal/workspace ClaudeView): its sign-in and its session. Null
+   * before anything is known; absent from an older server.
    */
   claude?: ClaudeView | null
 }
@@ -219,11 +211,10 @@ export interface ClaudeView {
   session_starting?: boolean
 }
 
-/** GET /api/meta (internal/api Meta): this server, and the instance's Claude Code mode. */
+/** GET /api/meta (internal/api Meta): this server's release and API generation. */
 export interface MetaView {
   version: string
   api: number
-  claude_mode?: string
 }
 
 /** A view's VS Code state (internal/workspace VSCodeLink). */
@@ -286,52 +277,6 @@ export interface ResourcesFrame {
   at: string
   workspaces: Record<string, ResourcesView>
   host: HostDiskView | null
-}
-
-/** `internal/supervisor` State; the database's CHECK constraint holds the same set. */
-export type SupervisorState =
-  | 'starting' | 'waiting_registration' | 'awaiting_login' | 'serving' | 'degraded' | 'exited'
-
-export const SUPERVISOR_STATES: readonly SupervisorState[] = [
-  'starting', 'waiting_registration', 'awaiting_login', 'serving', 'degraded', 'exited',
-]
-
-/**
- * `supervisor.state`'s data (internal/workspace SupervisorData). `reason` is
- * a code the card turns into a sentence — never the server's message — and
- * `detail` is Drydock's own sentence for it.
- */
-export interface SupervisorView {
-  state: SupervisorState
-  from?: string
-  reason?: string
-  detail?: string
-  restart_count: number
-  at: string
-}
-
-/** `session.status`'s data (internal/workspace SessionData). */
-export interface SessionView {
-  environment_id?: string
-  url?: string
-  capacity_used: number | null
-  capacity_total: number | null
-  sessions: number
-  at: string
-}
-
-/** One line of a session server's log (internal/api LogLine): redacted when written. */
-export interface LogLineView {
-  n: number
-  at: string
-  text: string
-}
-
-/** `GET /api/workspaces/:id/logs?tail=n`. `held` is false when Drydock has no log for it. */
-export interface LogTail {
-  lines: LogLineView[]
-  truncated: boolean
-  held: boolean
 }
 
 /** `GET /api/workspaces/:id/build-log`: the latest failed `up`'s last lines (design §12). */
@@ -587,12 +532,12 @@ export interface StaleWorkspace {
 }
 
 /**
- * Which running workspaces hold a rotated value, by what it costs them
- * (design §10.3, frontend §4.5 #5). Both lists are always present.
+ * Which running workspaces hold a rotated value (design §10.3, frontend
+ * §4.5 #5): each one's session keeps the old value until it restarts. The
+ * list is always present.
  */
 export interface Stale {
   new_commands: StaleWorkspace[]
-  needs_supervisor_restart: StaleWorkspace[]
 }
 
 /** `PUT /api/secrets/:name`'s 200 body (internal/secrets.PutResult). */
@@ -601,54 +546,6 @@ export interface PutSecretResult {
   created: boolean
   rotated: boolean
   stale: Stale
-}
-
-/** `claude_identity.state` (design §4, §7.3): the five-way verdict, stored once by the watch. */
-export type IdentityState = 'ok' | 'expiring' | 'expired' | 'blanked' | 'absent'
-
-export const IDENTITY_STATES: readonly IdentityState[] = ['ok', 'expiring', 'expired', 'blanked', 'absent']
-
-/** The last identity check's failure (internal/identity.CheckError). Drydock's own sentence. */
-export interface IdentityCheckError {
-  at: string
-  /** docker | image | credentials | auth_status | disagree | foreign_volume | timeout | unknown */
-  problem: string
-  message: string
-}
-
-/**
- * The stored identity (internal/identity.View), from `GET /api/auth/claude`
- * and the `auth.identity` event. `state` is null until a check has ever
- * succeeded — "not yet known", never one of the five.
- */
-export interface IdentityView {
-  state: IdentityState | null
-  /** Only beside a login (ok, expiring, expired). */
-  account_email: string | null
-  /**
-   * The ACCESS token's expiry: about eight hours after a sign-in, moved by
-   * every refresh. Never a login countdown; past it is `expired`, which the
-   * next session server renews (design §7.3).
-   */
-  expires_at: string | null
-  /**
-   * The login's own end — the refresh token's, as Claude Code records it
-   * (`refreshTokenExpiresAt`). `expiring` counts down to this. Null when the
-   * credential file carries none.
-   */
-  login_expires_at: string | null
-  /** When Drydock first saw this login. */
-  logged_in_at: string | null
-  last_checked_at: string | null
-  /** The shared credential volume's name. */
-  volume: string
-  /** Null when the last check succeeded. The stored state stands either way. */
-  check_error: IdentityCheckError | null
-}
-
-/** `GET /api/auth/claude`: the stored identity. Signing in is the web terminal's. */
-export interface ClaudeIdentityBody {
-  identity: IdentityView
 }
 
 // ---- the web terminal (per-workspace-claude design, *Stage 1, as decided*) --

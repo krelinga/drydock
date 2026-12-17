@@ -210,24 +210,6 @@
 
   .app-body { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 14px; }
 
-  /* fleet banner */
-  .banner {
-    border-radius: var(--r); padding: 10px 12px;
-    display: flex; gap: 10px; align-items: flex-start;
-    font-size: 13px; line-height: 1.45;
-  }
-  .banner .glyph { font-family: var(--mono); font-weight: 700; flex: none; }
-  .banner.warn { background: var(--warn-bg); color: var(--warn); }
-  .banner.bad  { background: var(--bad-bg);  color: var(--bad); }
-  .banner.info { background: var(--surface-2); color: var(--ink-2); }
-  .banner b { display: block; font-weight: 600; }
-  .banner button {
-    font: inherit; font-size: 12.5px; font-weight: 600; margin-top: 7px;
-    padding: 5px 10px; min-height: 30px; cursor: pointer;
-    background: currentColor; border: 0; border-radius: 4px;
-    color: var(--surface);
-  }
-
   .sec-label {
     font-family: var(--mono); font-size: 10.5px; letter-spacing: .07em;
     text-transform: uppercase; color: var(--ink-3);
@@ -278,6 +260,21 @@
   .btn.ghost { background: transparent; }
 
   .no-act { font-family: var(--mono); font-size: 11px; color: var(--ink-3); font-style: italic; }
+  .btn.danger-ghost { background: transparent; border-color: var(--bad); color: var(--bad); }
+
+  /* a workspace's own Claude Code (ClaudeSection) */
+  .claude { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .cl-line { font-size: 12.5px; color: var(--ink-2); }
+  .cl-line.c-ok { color: var(--ok); }
+  .cl-line.c-bad { color: var(--bad); }
+  .cl-line.c-busy { color: var(--warn); }
+  .cl-line.c-idle { color: var(--ink-3); }
+  .cl-detail { font-size: 12.5px; color: var(--ink-3); line-height: 1.45; }
+  .cl-detail code { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+  .cl-warn { font-size: 12.5px; color: var(--warn); background: var(--warn-bg); padding: 7px 9px; border-radius: var(--r); line-height: 1.45; display: flex; gap: 6px; }
+  .cl-warn .glyph { font-family: var(--mono); font-weight: 700; flex: none; }
+  .wsd-note { font-size: 12.5px; color: var(--ink-3); line-height: 1.45; margin: 0; }
+  .settings-line { font-size: 13.5px; color: var(--ink-2); line-height: 1.5; margin: 0; }
 
   /* repo rows */
   .search {
@@ -328,10 +325,6 @@
   .wsd { display: flex; flex-direction: column; gap: 16px; }
   .wsd h2 { font-size: 18px; font-weight: 600; margin: 0; font-family: var(--mono); letter-spacing: -.01em; }
   .wsd-sub { font-family: var(--mono); font-size: 12px; color: var(--ok); margin-top: 3px; }
-  .envline {
-    font-family: var(--mono); font-size: 10.5px; color: var(--ink-3);
-    word-break: break-all; margin-top: 4px;
-  }
   .block { display: flex; flex-direction: column; gap: 8px; }
   .block > .sec-label { margin-bottom: 1px; }
 
@@ -371,26 +364,15 @@
   .ev-m { color: var(--ink-2); min-width: 0; }
   .ev-item.w .ev-m { color: var(--warn); }
 
-  /* ---------- handshake ---------- */
+  /* ---------- form screens ---------- */
   .hs { display: flex; flex-direction: column; gap: 15px; }
   .hs h2 { font-size: 19px; font-weight: 600; margin: 0; letter-spacing: -.01em; text-wrap: balance; }
-  .hs-scope {
-    font-size: 12.5px; color: var(--warn); background: var(--warn-bg);
-    padding: 8px 10px; border-radius: var(--r); line-height: 1.45;
-  }
-  .hs-step { font-family: var(--mono); font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); }
   .urlbox {
     border: 1px solid var(--line); border-radius: var(--r);
     background: var(--surface-2); padding: 10px 11px;
     font-family: var(--mono); font-size: 10.5px; line-height: 1.5;
     word-break: break-all; color: var(--ink-2); max-height: 86px; overflow-y: auto;
   }
-  .countdown {
-    font-family: var(--mono); font-size: 12px; color: var(--ink-2);
-    display: flex; justify-content: space-between; align-items: baseline;
-    font-variant-numeric: tabular-nums;
-  }
-  .countdown b { color: var(--ink); font-weight: 600; }
   .field { display: flex; flex-direction: column; gap: 6px; }
   .field > label { font-size: 13px; font-weight: 500; }
   .field .hint { font-size: 12px; color: var(--ink-3); line-height: 1.45; }
@@ -478,11 +460,11 @@
     <p class="eyebrow">Drydock · frontend design draft v2 · prototype</p>
     <h1>Drydock state harness</h1>
     <p class="lede">
-      Every surface from §6 of the frontend design, rendered at the real mobile width. The two
-      switches below are the ones worth playing with: <strong>Screen</strong> moves between surfaces,
-      and <strong>Claude login</strong> is the fleet-wide state from §6.6 — flip it to
-      <code>blanked</code> and watch every card rewrite itself at once. Nothing here is Vue; it is
-      plain markup standing in for it.
+      Every surface from §6 of the frontend design, rendered at the real mobile width. Each workspace
+      has its own Claude Code login, so its card carries two lines: the workspace's, and under it its
+      Claude Code's, each with its own action. <strong>Card states</strong> shows every row of §6.1's
+      Claude Code table; <strong>Workspace</strong> shows the full section the card's compact one
+      abbreviates. Nothing here is Vue; it is plain markup standing in for it.
     </p>
   </header>
 
@@ -490,10 +472,6 @@
     <div class="ctl">
       <span>Screen</span>
       <div class="seg" id="seg-screen" role="group" aria-label="Screen"></div>
-    </div>
-    <div class="ctl">
-      <span>Claude login (fleet-wide)</span>
-      <div class="seg" id="seg-identity" role="group" aria-label="Claude login state"></div>
     </div>
     <div class="ctl">
       <span>Viewport</span>
@@ -521,151 +499,115 @@
   "use strict";
 
   // ---------------------------------------------------------------
-  // Fleet-wide Claude identity. §6.6: this overrides per-card
-  // presentation, because one blanked credential is one fault, not
-  // ten independent ones.
+  // A workspace's own Claude Code: core/lib/claudeCard.ts, as data.
+  // Each line is a pure function of the workspace entity; the buttons
+  // are the ones that can work now, in the order they are offered. A
+  // button that cannot work is not shown, never shown disabled.
   // ---------------------------------------------------------------
-  const IDENTITY = {
-    ok:       { tone: null,   banner: null },
-    expiring: { tone: "warn", title: "Claude login expires in 2 days",
-                body: "Signing in again now avoids every workspace stopping at once.",
-                action: "Sign in to Claude", override: false },
-    expired:  { tone: "bad",  title: "Claude login expired",
-                body: "Every workspace is waiting on a new sign-in. Restarting a session server cannot fix this.",
-                action: "Sign in to Claude", override: true },
-    blanked:  { tone: "bad",  title: "Signed out. Sign in again.",
-                body: "The shared credential was cleared, so all workspaces lost access in the same instant. None of them is at fault.",
-                action: "Sign in to Claude", override: true },
-    absent:   { tone: "info", title: "No one has signed in yet",
-                body: "Sign in once and every workspace on this server can serve sessions.",
-                action: "Sign in to Claude", override: true }
+  const CL = {
+    stopped_in:  { line:"Claude Code was signed in", tone:"idle", acts:[], checked:"2 hours ago" },
+    stopped:     { line:"Claude Code", tone:"idle", acts:[] },
+    checking:    { line:"Checking Claude Code’s sign-in…", tone:"busy", acts:[] },
+    unknown:     { line:"Could not tell whether Claude Code is signed in", tone:"bad", acts:["Check now","Sign in"] },
+    signed_out:  { line:"Claude Code is signed out", tone:"bad", acts:["Sign in"] },
+    no_org:      { line:"Signed in without an organization", tone:"bad", acts:["Sign in"],
+                   note:"Remote Control needs your Claude subscription: sign in again and choose it." },
+    none:        { line:"No session", tone:"idle", acts:["New session"] },
+    starting:    { line:"Starting the session…", tone:"busy", acts:[] },
+    running_sec: { line:"Session running", tone:"ok", acts:["View session","Restart session","End session"],
+                   secrets:true, version:"Claude Code 2.x.y" },
+    backoff:     { line:"Session crashed; restarting", tone:"busy", acts:["View session","End session"],
+                   version:"Claude Code 2.x.y" },
+    parked:      { line:"Session parked. View session shows why.", tone:"bad",
+                   acts:["View session","Restart session","End session"],
+                   version:"Claude Code 2.x.y (the Feature’s fallback)" }
   };
 
   // ---------------------------------------------------------------
-  // The §6.1 state table, as data. `sessionDependent` marks the rows
-  // the fleet override replaces — a build failure stays a build
-  // failure during a credential outage.
+  // The §6.1 card, as data: the workspace line (cardStatus,
+  // core/lib/workspaceCard.ts) and its action, then the Claude Code
+  // line. `pair` is the state the card came from — it would not ship.
   // ---------------------------------------------------------------
   const CARDS = [
-    { ws:"cloning",  sup:"—", name:"krelinga/mediaserve", tone:"warn", mark:"◍",
-      status:"Cloning…", detail:"counting objects · 12% of 48 MB", act:[] },
-    { ws:"building", sup:"—", name:"krelinga/vite-app", tone:"warn", mark:"◍",
-      status:"Building image…", detail:"step 7/12 · npm ci", act:[] },
-    { ws:"running",  sup:"absent", name:"krelinga/notes", tone:"idle", mark:"○",
-      status:"Container up, no session", act:[["Start session","primary"]], sessionDependent:true },
-    { ws:"running",  sup:"starting", name:"krelinga/dotfiles", tone:"warn", mark:"◍",
-      status:"Starting session…", act:[], sessionDependent:true },
-    { ws:"running",  sup:"awaiting_login", name:"krelinga/scratch", tone:"bad", mark:"▲",
-      status:"Claude is not signed in", act:[["Sign in to Claude","primary"]], sessionDependent:true },
-    { ws:"running",  sup:"waiting_registration", name:"krelinga/infra", tone:"warn", mark:"◌",
-      status:"Waiting for the previous session server to release the folder",
-      detail:"elapsed 1:48 · retried on a flat interval · measured 60–200 s",
-      act:[], note:"waiting, not failed", sessionDependent:true },
-    { ws:"running",  sup:"serving", name:"krelinga/drydock", tone:"ok", mark:"●",
-      status:"Capacity 1 / 4", detail:"4 listening · 1 previewed", disk:"2.1 GB",
-      act:[["Open in Claude","primary"],["Stop","ghost"]], sessionDependent:true },
-    { ws:"running",  sup:"serving", name:"krelinga/bigrepo", tone:"ok", mark:"●",
-      status:"Capacity 4 / 4", detail:"full — a new session from the app will not start", disk:"6.4 GB",
-      act:[["Open in Claude","primary"],["Stop","ghost"]], sessionDependent:true },
-    { ws:"running",  sup:"degraded", name:"krelinga/flaky", tone:"bad", mark:"▲",
-      status:"Session degraded", detail:"lost connection to claude.ai · 3 restarts in 10 min",
-      act:[["Restart session server","primary"]], sessionDependent:true },
-    { ws:"running",  sup:"exited", name:"krelinga/old", tone:"idle", mark:"○",
-      status:"Session stopped", act:[["Start session","primary"]], sessionDependent:true },
-    { ws:"stopped",  sup:"any", name:"krelinga/archive", tone:"idle", mark:"○",
-      status:"Stopped", detail:"clone and worktrees intact · 1.2 GB", act:[["Start","primary"]] },
-    { ws:"failed",   sup:"any", name:"krelinga/broken", tone:"bad", mark:"✕",
-      status:"Failed while building the image", detail:"step 9/12 · apt-get returned 100",
-      act:[["Rebuild","primary"],["View log","ghost"]] },
-    { ws:"deleting", sup:"any", name:"krelinga/gone", tone:"idle", mark:"◌",
-      status:"Deleting…", detail:"container, clone, and 2 worktrees", act:[] }
+    { pair:"cloning", name:"krelinga/mediaserve", tone:"warn", mark:"◍",
+      status:"Cloning · cloning the repository…", act:null, cl:CL.stopped },
+    { pair:"building", name:"krelinga/vite-app", tone:"warn", mark:"◍",
+      status:"Building · building the image…", act:null, cl:CL.stopped },
+    { pair:"running · sign-in not yet checked", name:"krelinga/dotfiles", tone:"ok", mark:"●",
+      status:"Running", act:"Stop", cl:CL.checking },
+    { pair:"running · signin unknown", name:"krelinga/infra", tone:"ok", mark:"●",
+      status:"Running", act:"Stop", cl:CL.unknown },
+    { pair:"running · signed_out", name:"krelinga/scratch", tone:"ok", mark:"●",
+      status:"Running", act:"Stop", cl:CL.signed_out },
+    { pair:"running · no_organization", name:"krelinga/sandbox", tone:"ok", mark:"●",
+      status:"Running", act:"Stop", cl:CL.no_org },
+    { pair:"running · signed_in · none", name:"krelinga/notes", tone:"ok", mark:"●",
+      status:"Running", detail:"1 listening", disk:"640 MB", act:"Stop", cl:CL.none },
+    { pair:"running · signed_in · starting after sign-in", name:"krelinga/bigrepo", tone:"ok", mark:"●",
+      status:"Running", disk:"6.4 GB", act:"Stop", cl:CL.starting },
+    { pair:"running · signed_in · running · secrets_changed", name:"krelinga/drydock", tone:"ok", mark:"●",
+      status:"Running", detail:"4 listening · 1 previewed", disk:"2.1 GB", act:"Stop", cl:CL.running_sec },
+    { pair:"running · signed_in · backoff", name:"krelinga/flaky", tone:"ok", mark:"●",
+      status:"Running", act:"Stop", cl:CL.backoff },
+    { pair:"running · signed_in · parked", name:"krelinga/old", tone:"ok", mark:"●",
+      status:"Running", act:"Stop", cl:CL.parked },
+    { pair:"stopped · last checked signed_in", name:"krelinga/archive", tone:"idle", mark:"○",
+      status:"Stopped", detail:"The clone is intact.", act:"Start", cl:CL.stopped_in },
+    { pair:"failed", name:"krelinga/broken", tone:"bad", mark:"✕",
+      status:"Failed while building the image", act:"Rebuild", cl:CL.stopped },
+    { pair:"deleting", name:"krelinga/gone", tone:"idle", mark:"◌",
+      status:"Deleting · removing the clone…", act:null, cl:CL.stopped }
   ];
-
-  // §8 of the overall design: four refused starts, one exit code.
-  const REFUSED = [
-    { name:"krelinga/infra", tone:"warn", mark:"◌",
-      sig:"409 / already served by a terminal",
-      status:"Waiting for the previous session server to release the folder",
-      detail:"elapsed 1:48 — retried, and not charged to the restart budget",
-      act:[], verdict:"retry, patiently" },
-    { name:"krelinga/untrusted", tone:"bad", mark:"✕",
-      sig:"Workspace not trusted",
-      status:"Container is misconfigured",
-      detail:"the feature did not write hasTrustDialogAccepted",
-      act:[["Rebuild","primary"]], verdict:"no — config error" },
-    { name:"krelinga/noorg", tone:"bad", mark:"▲",
-      sig:"Unable to determine your organization",
-      status:"Claude is not signed in",
-      detail:"credential present, account record missing",
-      act:[["Sign in to Claude","primary"]], verdict:"no — awaiting login" },
-    { name:"krelinga/badcmd", tone:"bad", mark:"✕",
-      sig:"cannot be used with --spawn",
-      status:"Drydock built a bad command line",
-      detail:"this is a bug — please report it with the workspace id",
-      act:[["Copy diagnostics","ghost"]], verdict:"no — bug" }
-  ];
+  const card = name => CARDS.find(c => c.name === name);
 
   const state = {
     screen: "home",
-    identity: "ok",
     vp: "phone",
-    theme: "system",
-    hs: "absent",       // handshake phase
-    hsCode: "",
-    hsErr: null,
-    secs: 300
+    theme: "system"
   };
 
   const esc = s => String(s).replace(/[&<>"']/g, c =>
     ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
 
-  const mmss = n => `${Math.floor(n/60)}:${String(n%60).padStart(2,"0")}`;
-
-  // ----- card rendering, with the §6.6 override applied -----
-  function renderCard(c, showPair) {
-    const ov = IDENTITY[state.identity];
-    const overridden = ov && ov.override && c.sessionDependent;
-
-    const tone   = overridden ? "bad" : c.tone;
-    const mark   = overridden ? "▲" : c.mark;
-    const status = overridden ? "Waiting on Claude sign-in" : c.status;
-    const detail = overridden
-      ? "one sign-in fixes every workspace — see the banner"
-      : (c.detail || "");
-    const acts   = overridden ? [] : (c.act || []);
-
-    const pair = showPair
-      ? `<div class="gal-pair">workspace <b>${esc(c.ws)}</b> · supervisor <b>${esc(c.sup)}</b></div>`
-      : "";
-
+  // ----- ClaudeSection: compact on the card, full on the detail view -----
+  function claudeSection(cl, compact) {
+    const acts = compact ? cl.acts.slice(0, 1) : cl.acts;
+    const kind = (l, i) =>
+      l === "End session" ? "danger-ghost"
+      : (i === 0 || (l === "Restart session" && cl.secrets)) ? "primary" : "ghost";
     return `
-      <article class="card t-${tone}">
+      <div class="claude">
+        <div class="cl-line c-${cl.tone}">${esc(cl.line)}</div>
+        ${cl.note ? `<div class="cl-detail">${esc(cl.note)}</div>` : ""}
+        ${cl.secrets ? `<div class="cl-warn"><span class="glyph" aria-hidden="true">!</span>
+          <span>Restart to apply secret changes: the session started before a secret it may use changed.</span></div>` : ""}
+        ${!compact && cl.version ? `<div class="cl-detail">${esc(cl.version)}</div>` : ""}
+        ${!compact && cl.checked ? `<div class="cl-detail">Sign-in last checked ${esc(cl.checked)}.</div>` : ""}
+        ${acts.length ? `<div class="card-act">${acts.map((l, i) =>
+            `<button class="btn sm ${kind(l, i)}">${esc(l)}</button>`).join("")}</div>` : ""}
+        ${!compact && cl.acts.includes("View session")
+          ? `<div class="cl-detail">From a VS Code terminal attached to this workspace: <code>drydock attach</code></div>` : ""}
+      </div>`;
+  }
+
+  // The card's order is WorkspacesView's: name, workspace line, note,
+  // the compact Claude Code section, then the workspace's own action.
+  function renderCard(c, showPair) {
+    const pair = showPair ? `<div class="gal-pair">${esc(c.pair)}</div>` : "";
+    return `
+      <article class="card t-${c.tone}">
         ${pair}
         <div class="card-head">
           <span class="card-name">${esc(c.name)}</span>
-          ${c.disk && !overridden ? `<span class="card-disk">${esc(c.disk)}</span>` : ""}
+          ${c.disk ? `<span class="card-disk">${esc(c.disk)}</span>` : ""}
         </div>
-        <div class="card-status"><span class="mark" aria-hidden="true">${mark}</span><span>${esc(status)}</span></div>
-        ${detail ? `<div class="card-detail"><span class="cap">${esc(detail)}</span></div>` : ""}
-        ${acts.length
-          ? `<div class="card-act">${acts.map(([l,k]) =>
-              `<button class="btn sm ${k === "primary" ? "primary" : "ghost"}">${esc(l)}</button>`).join("")}</div>`
-          : (overridden ? "" : `<div class="no-act">no action — ${esc(c.note || "nothing to do but wait")}</div>`)}
+        <div class="card-status"><span class="mark" aria-hidden="true">${c.mark}</span><span>${esc(c.status)}</span></div>
+        ${c.detail ? `<div class="card-detail"><span class="cap">${esc(c.detail)}</span></div>` : ""}
+        ${claudeSection(c.cl, true)}
+        ${c.act
+          ? `<div class="card-act"><button class="btn sm ghost">${esc(c.act)}</button></div>`
+          : `<div class="no-act">no action — nothing to do but wait</div>`}
       </article>`;
-  }
-
-  function banner() {
-    const i = IDENTITY[state.identity];
-    if (!i || !i.title) return "";
-    return `
-      <div class="banner ${i.tone}">
-        <span class="glyph" aria-hidden="true">${i.tone === "bad" ? "▲" : i.tone === "warn" ? "◍" : "○"}</span>
-        <div>
-          <b>${esc(i.title)}</b>
-          ${esc(i.body)}
-          <button type="button">${esc(i.action)}</button>
-        </div>
-      </div>`;
   }
 
   const TABS = [
@@ -692,17 +634,15 @@
   // ----- screens -----
 
   function scrHome() {
-    const running = CARDS.filter(c =>
-      ["krelinga/drydock","krelinga/vite-app","krelinga/infra"].includes(c.name));
+    const running = ["krelinga/drydock","krelinga/scratch","krelinga/notes"].map(card);
     const repos = [
-      ["krelinga/drydock","running"], ["krelinga/notes",""], ["krelinga/mediaserve",""],
-      ["krelinga/dotfiles",""], ["krelinga/scratch","no devcontainer"]
+      ["krelinga/drydock","running"], ["krelinga/notes","running"], ["krelinga/mediaserve",""],
+      ["krelinga/dotfiles",""], ["krelinga/website","no devcontainer"]
     ];
     const list = `
       <div class="app-body">
-        ${banner()}
         <div class="block">
-          <div class="sec-label"><span>Running · ${running.length}</span><span>cap 3 / 8</span></div>
+          <div class="sec-label"><span>Running</span><span>3 of 8 slots</span></div>
           <div class="cards">${running.map(c => renderCard(c, false)).join("")}</div>
         </div>
         <div class="block">
@@ -726,13 +666,13 @@
   function scrGallery() {
     const groups = [
       ["Provisioning", CARDS.slice(0,2)],
-      ["Running — the supervisor decides what the card says", CARDS.slice(2,10)],
-      ["Terminal and idle", CARDS.slice(10)]
+      ["Running — the sign-in comes first", CARDS.slice(2,6)],
+      ["Running — signed in, so the line is the session's", CARDS.slice(6,11)],
+      ["Stopped, failed, deleting", CARDS.slice(11)]
     ];
     return `
       <div class="app-top"><span class="brand">Card states</span><span class="link-live">§6.1</span></div>
       <div class="app-body">
-        ${banner()}
         ${groups.map(([h, cs]) => `
           <div class="block">
             <div class="gal-head">${esc(h)}</div>
@@ -742,41 +682,21 @@
       ${tabbar("home")}`;
   }
 
-  function scrRefused() {
-    return `
-      <div class="app-top"><span class="brand">Refused starts</span><span class="link-live">§8 · §9</span></div>
-      <div class="app-body">
-        <div class="banner info">
-          <span class="glyph" aria-hidden="true">○</span>
-          <div><b>Four causes, one exit code</b>
-          Every <code>remote-control</code> startup failure exits 1. One should be retried and three must not,
-          so each gets its own card message.</div>
-        </div>
-        <div class="gal-group">
-          ${REFUSED.map(r => `
-            <div class="gal-pair">signature <b>${esc(r.sig)}</b> · retry? ${esc(r.verdict)}</div>
-            ${renderCard(r, false)}`).join("")}
-        </div>
-      </div>
-      ${tabbar("home")}`;
-  }
-
+  // WorkspaceView's order: the card (workspace line, its action, Open in
+  // VS Code, the full Claude Code section), then ports, events, actions.
   function detailBody() {
-    const ov = IDENTITY[state.identity];
-    const dead = ov && ov.override;
+    const c = card("krelinga/drydock");
     return `
       <div class="wsd">
         <div>
           <h2>krelinga/drydock</h2>
-          ${dead
-            ? `<div class="wsd-sub" style="color:var(--bad)">waiting on Claude sign-in</div>`
-            : `<div class="wsd-sub">running · Capacity 1 / 4</div>
-               <div class="envline">claude.ai/code?environment=env_01XySFjY3UuosSX8AhpjFNM3</div>`}
+          <div class="wsd-sub">Running</div>
         </div>
-        ${dead ? "" : `<div class="card-act">
-          <button class="btn primary sm">Open in Claude</button>
-          <button class="btn ghost sm">Restart session server</button>
-        </div>`}
+        <div class="card-act">
+          <button class="btn sm primary">Stop</button>
+          <a class="btn sm ghost" href="#" onclick="return false">Open in VS Code</a>
+        </div>
+        ${claudeSection(c.cl, false)}
 
         <div class="block">
           <div class="sec-label"><span>Ports</span><span>4 listening · 1 previewed</span></div>
@@ -812,14 +732,21 @@
         </div>
 
         <div class="block">
-          <div class="sec-label"><span>Recent activity</span><span>live</span></div>
+          <div class="sec-label"><span>Recent events</span><span>live</span></div>
           <div class="ev">
-            <div class="ev-item"><span class="ev-t">14:02:11</span><span class="ev-m">session server serving · capacity 1/4</span></div>
-            <div class="ev-item"><span class="ev-t">14:02:09</span><span class="ev-m">environment env_01XySFjY… registered</span></div>
-            <div class="ev-item w"><span class="ev-t">14:01:54</span><span class="ev-m">409 — waiting for folder registration to lapse</span></div>
-            <div class="ev-item"><span class="ev-t">14:01:52</span><span class="ev-m">supervisor starting</span></div>
-            <div class="ev-item"><span class="ev-t">13:58:40</span><span class="ev-m">probe green · claude 2.1.246 · broker ok</span></div>
+            <div class="ev-item w"><span class="ev-t">14:20:37</span><span class="ev-m">secret TEST_DATABASE_URL changed · the session keeps the old value until it restarts</span></div>
+            <div class="ev-item"><span class="ev-t">14:02:11</span><span class="ev-m">session running</span></div>
+            <div class="ev-item"><span class="ev-t">14:02:05</span><span class="ev-m">new session, after sign-in</span></div>
+            <div class="ev-item"><span class="ev-t">14:02:04</span><span class="ev-m">Claude Code signed in</span></div>
+            <div class="ev-item"><span class="ev-t">13:58:40</span><span class="ev-m">container started</span></div>
           </div>
+        </div>
+
+        <div class="block">
+          <div class="sec-label"><span>More actions</span></div>
+          <p class="wsd-note">Rebuild replaces the container with a new one from the dev container configuration. The clone, and everything in it, stays.</p>
+          <div class="card-act"><button class="btn sm ghost">Rebuild</button></div>
+          <div class="card-act"><button class="btn sm danger-ghost" data-goto="confirm">Delete workspace…</button></div>
         </div>
       </div>`;
   }
@@ -827,59 +754,37 @@
   function scrWorkspace() {
     return `
       <div class="app-top"><span class="brand">&lsaquo; Workspaces</span><span class="link-live">live</span></div>
-      <div class="app-body">${banner()}${detailBody()}</div>
+      <div class="app-body">${detailBody()}</div>
       ${tabbar("home")}`;
   }
 
-  function scrHandshake() {
-    const URL_ = "https://claude.com/cai/oauth/authorize?response_type=code&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference%20user%3Aprofile&code_challenge=F2b0rD1pQ8xZmK3vY7nL&code_challenge_method=S256&state=rT9kLm2Qp";
-    let body;
-
-    if (state.hs === "absent") {
-      body = `
-        <h2>Claude is not signed in</h2>
-        <div class="hs-scope">This signs in <b>every workspace</b> on this server — the credential lives in one shared volume.</div>
-        <button class="btn primary" data-hs="awaiting_code">Sign in to Claude</button>`;
-    } else if (state.hs === "ok") {
-      body = `
-        <h2>Signed in</h2>
-        <div class="okmsg"><b>andy@example.com</b><br>Credential valid for 29 days. Every workspace can serve sessions.</div>
-        <button class="btn ghost" data-hs="absent">Reset prototype</button>`;
-    } else if (state.hs === "timed_out") {
-      body = `
-        <h2>The login timed out</h2>
-        <div class="errmsg"><span class="glyph" aria-hidden="true">✕</span>
-          <span>The five-minute window closed before a code arrived. Nothing was written and nothing needs cleaning up.</span></div>
-        <button class="btn primary" data-hs="awaiting_code">Start over</button>`;
-    } else {
-      // awaiting_code / invalid_code — the same open form, deliberately
-      const bad = state.hs === "invalid_code";
-      body = `
-        <h2>Authorize Drydock</h2>
-        <div class="hs-step">Step 1 — open this on any device</div>
-        <div class="urlbox">${esc(URL_)}</div>
-        <div class="card-act">
-          <button class="btn primary sm">Open link</button>
-          <button class="btn ghost sm">Copy</button>
-        </div>
-        <div class="countdown"><span>Window closes in</span><b>${mmss(state.secs)}</b></div>
-        <div class="hs-step">Step 2 — paste the code it gives you back</div>
-        <div class="field ${bad ? "err" : ""}">
-          <label for="code">Login code</label>
-          <input id="code" type="text" value="${esc(state.hsCode)}"
-                 placeholder="code#state" autocomplete="off" autocapitalize="off"
-                 spellcheck="false" inputmode="text">
-          <span class="hint">Two halves joined by <code>#</code>. Copy the whole value — a truncated paste is the usual mistake.</span>
-          ${state.hsErr ? `<div class="errmsg"><span class="glyph" aria-hidden="true">✕</span><span>${esc(state.hsErr)}</span></div>` : ""}
-        </div>
-        <button class="btn primary" data-submit="1">Submit code</button>
-        <div class="writeonly"><span aria-hidden="true">·</span>
-          <span>The code is never stored, never logged, and never kept as a draft.</span></div>`;
-    }
-
+  function scrSettings() {
     return `
-      <div class="app-top"><span class="brand">&lsaquo; Settings</span><span class="link-live">§6.2</span></div>
-      <div class="app-body"><div class="hs">${body}</div></div>
+      <div class="app-top"><span class="brand">Settings</span><span class="link-live">/settings</span></div>
+      <div class="app-body">
+        <div class="block">
+          <div class="sec-label"><span>Devices</span><span>2 signed in</span></div>
+          <div class="rows">
+            <div class="row"><span>iPhone · Safari</span><span class="tag">this device</span></div>
+            <div class="row"><span>Mac · Firefox</span><span class="tag">2 days ago</span></div>
+          </div>
+          <div class="card-act"><button class="btn sm ghost">Sign out of this device</button>
+            <button class="btn sm danger-ghost">Sign out everywhere</button></div>
+        </div>
+        <div class="block">
+          <div class="sec-label"><span>API tokens</span><span>#tokens</span></div>
+          <div class="card-act"><button class="btn sm ghost" data-goto="tokens">API tokens</button></div>
+        </div>
+        <div class="block">
+          <div class="sec-label"><span>Claude</span></div>
+          <p class="settings-line">Each workspace has its own Claude Code login, on a volume of its own: sign in,
+            and start a session, from the workspace's card. Deleting a workspace logs it out.</p>
+        </div>
+        <div class="block">
+          <div class="sec-label"><span>Repository catalog</span></div>
+          <div class="card-act"><button class="btn sm ghost">Refresh</button></div>
+        </div>
+      </div>
       ${tabbar("settings")}`;
   }
 
@@ -979,24 +884,21 @@
 
   function scrConfirm() {
     return `
-      <div class="app-top"><span class="brand">Drydock</span><span class="link-live">live</span></div>
-      <div class="app-body" style="opacity:.4;pointer-events:none">
-        <div class="block">
-          <div class="sec-label"><span>Running · 3</span><span>cap 3 / 8</span></div>
-          <div class="cards">${renderCard(CARDS[6], false)}</div>
-        </div>
-      </div>
+      <div class="app-top"><span class="brand">&lsaquo; Workspaces</span><span class="link-live">live</span></div>
+      <div class="app-body" style="opacity:.4;pointer-events:none">${detailBody()}</div>
       <div class="sheet">
         <h2>Delete this workspace?</h2>
-        <p><b>krelinga/drydock</b> is serving <b>1 session</b> right now.</p>
-        <div class="survive">This removes the container, the clone, and 2 worktrees. Anything unpushed in them is gone.</div>
+        <p>This removes its container, its clone, and any unpushed work in that clone: commits not yet pushed,
+          uncommitted changes, and every worktree.</p>
+        <div class="survive">Nothing of the workspace survives. The repository on GitHub is untouched, and whatever
+          was pushed is safe there.</div>
         <div class="field">
           <label for="confirm">Type <code>krelinga/drydock</code> to confirm</label>
           <input id="confirm" type="text" placeholder="krelinga/drydock" autocapitalize="off" spellcheck="false">
         </div>
         <div class="sheet-act">
           <button class="btn ghost">Cancel</button>
-          <button class="btn danger" disabled>Delete</button>
+          <button class="btn danger" disabled>Delete workspace</button>
         </div>
       </div>`;
   }
@@ -1004,9 +906,8 @@
   const SCREENS = {
     home:      ["Home",            scrHome],
     gallery:   ["Card states",     scrGallery],
-    refused:   ["Refused starts",  scrRefused],
     workspace: ["Workspace",       scrWorkspace],
-    handshake: ["Sign in",         scrHandshake],
+    settings:  ["Settings",        scrSettings],
     tokens:    ["API tokens",      scrTokens],
     secret:    ["Secret form",     scrSecret],
     confirm:   ["Delete confirm",  scrConfirm]
@@ -1017,36 +918,36 @@
     home: `<h3>What earns a place above the fold</h3>
       <p>Fifteen workspaces against fifty repos means the catalog answers a different question than
       "what is wrong". <strong>Running</strong> comes first; the catalog and its search sit below it.</p>
-      <h3>Capacity, not a count</h3>
-      <p>The card reads <code>Capacity 1 / 4</code> because the denominator is the actionable half —
-      <code>4 / 4</code> is why a new session from the phone will not start. The pre-created session
-      occupies one slot, so four buys three on demand.</p>
+      <h3>Two lines, each with its action</h3>
+      <p>A running card says how the workspace is (<em>Running</em>, with Stop) and, under it, how its own
+      Claude Code is: signed in or not, then whether its one session runs. On the card the Claude Code line
+      offers only its first action; the workspace's page offers them all. The section counts slots
+      (<code>3 of 8 slots</code>), the cap the operator manages by hand.</p>
       <h3>Try the viewport switch</h3>
       <p>At <code>900 px</code> the detail stops being a route and becomes a column, and the tab bar
       becomes a rail. One component tree, two layouts — <span class="ref">Fig 2</span>.</p>`,
 
-    gallery: `<h3>Two state machines, one badge</h3>
-      <p>A workspace has seven states and its supervisor six, independently. Rendering both pushes the
-      join onto the reader exactly when something is broken, so the card derives <strong>one</strong>
-      status line and <strong>one</strong> primary action from the pair. The grey line above each card
-      is the pair it came from — it would not ship.</p>
-      <h3>The row to look at</h3>
-      <p><code>running</code> + <code>waiting</code> says <em>waiting</em> and offers no action.
-      Spike 02 measured that block at 60–200 seconds, and it recovers on its own. Labelling it
-      "failed" is what makes an operator start pressing rebuild on a healthy workspace.</p>
-      <h3>Only one row carries the link</h3>
-      <p><code>serving</code>. A link into a server that is not serving is worse than no link.</p>`,
+    gallery: `<h3>Sign-in comes before the session</h3>
+      <p>While a workspace is not signed in, the line says so and offers <strong>Sign in</strong>; nothing
+      about the session is shown or offered, because New session would be refused, and a button that
+      cannot work is never shown disabled. A sign-in that ends signed in starts the session itself
+      (<em>Starting the session…</em>). The grey line above each card is the state it came from — it
+      would not ship.</p>
+      <h3>Parked is not failed</h3>
+      <p>A parked session has stopped restarting and left its screen open at whatever stopped it. The card
+      says so and points at <strong>View session</strong>; the reason is on the screen Claude Code draws,
+      and copying it onto the card would be scraping it.</p>
+      <h3>No link and no count</h3>
+      <p>A workspace has one session; its conversations are the Claude app's to browse. The card says
+      whether the session runs, and View session is the way into it from a phone.</p>`,
 
-    refused: `<h3>One exit code, four fixes</h3>
-      <p>Spike 02 found every <code>remote-control</code> startup failure exits 1. The supervisor has
-      to read the message, and so does the card — one of these is retryable and three are not.</p>
-      <h3>Why this is a UI problem</h3>
-      <p>Collapsing them into "session failed to start" makes the one that recovers by itself
-      indistinguishable from the one that needs a rebuild and the one that needs a sign-in. The
-      classification arrives from the API as a signature, not as prose to match on
-      (<span class="ref">§4.5 #9</span>).</p>`,
-
-    workspace: `<h3>The bind address is the diagnosis</h3>
+    workspace: `<h3>Every action, and the way in from a laptop</h3>
+      <p>The page shows the Claude Code section in full: every action the line allows, the version (marked
+      <em>the Feature's fallback</em> when the session runs the pinned build), and
+      <code>drydock attach</code> for a VS Code terminal attached to the workspace. A secret changed since
+      the session started puts <em>Restart to apply secret changes</em> beside Restart session, the one
+      place a rotation's cost is told.</p>
+      <h3>The bind address is the diagnosis</h3>
       <p>Port 9090 is on loopback, so it is listed, greyed, and has <strong>no enable control at
       all</strong> — not a disabled one, which reads as "try again". The fix is in the row.</p>
       <h3>The full preview host is shown</h3>
@@ -1057,17 +958,13 @@
       <p>Ports appear in this panel and nowhere else. No toast, no badge — a prompt you see whenever a
       test opens a socket trains one reflex, and it is the wrong one.</p>`,
 
-    handshake: `<h3>A wrong code is not a dead end</h3>
-      <p>Submit <code>nonsense</code> and watch: the form stays open, the countdown keeps running, and
-      the URL stays valid. Spike 01 found the process waits at the paste prompt and accepts another
-      attempt, so tearing the handshake down on a bad verdict would discard a live PTY for the most
-      common user error there is.</p>
-      <h3>The shape is checked here</h3>
-      <p>The code is <code>code#state</code>. Paste a half and you are told instantly rather than after
-      a round trip through the container.</p>
-      <h3>It spans an app switch</h3>
-      <p>On a phone, step 1 backgrounds this page and iOS may discard it. The handshake therefore lives
-      on the server and this view re-reads it, so a reload mid-flow loses nothing.</p>`,
+    settings: `<h3>No fleet login</h3>
+      <p>Each workspace signs in on its own card, in its own container, on a volume of its own, so Settings
+      has nothing to sign in. Its Claude section says only that, and that deleting a workspace logs it
+      out.</p>
+      <h3>Tokens live here</h3>
+      <p><code>/settings#tokens</code> is where the VS Code extension's <em>Create a token in Drydock</em>
+      lands.</p>`,
 
     tokens: `<h3>Shown once, and only by the screen that asked</h3>
       <p>The mint's <code>201</code> is the one response in the API that carries a credential. The
@@ -1096,12 +993,10 @@
       <p>No second password prompt. On a single-operator system that buys habituation rather than
       safety; what actually happens is a misplaced tap, and the name stops that.</p>
       <h3>It says what survives, and what doesn't</h3>
-      <p>Stop keeps the clone and its worktrees and loses only the conversation. Delete takes all of
-      it, including worktrees the session server created without asking — which is why the delete
-      sentence is the longer one.</p>
+      <p>Stop keeps the clone and its worktrees. Delete takes all of it, unpushed work included, which is
+      why the delete sentence is the longer one; what was pushed is safe on GitHub.</p>
       <h3>A sheet, not a modal</h3>
-      <p>A modal plus a software keyboard plus a text input is the layout that breaks on a phone. The
-      live session count is shown because it is what makes this an informed choice.</p>`
+      <p>A modal plus a software keyboard plus a text input is the layout that breaks on a phone.</p>`
   };
 
   // ----- mount -----
@@ -1131,11 +1026,8 @@
     seg(document.getElementById("seg-screen"),
       Object.entries(SCREENS).map(([k, v]) => [k, v[0]]), state.screen, v => {
         state.screen = v;
-        if (v === "handshake") { state.hs = "absent"; state.hsErr = null; state.hsCode = ""; state.secs = 300; }
         render();
       });
-    seg(document.getElementById("seg-identity"),
-      Object.keys(IDENTITY).map(k => [k, k]), state.identity, v => { state.identity = v; render(); });
     seg(document.getElementById("seg-vp"),
       [["phone", "360 px"], ["desktop", "920 px"]], state.vp, v => { state.vp = v; render(); });
     seg(document.getElementById("seg-theme"),
@@ -1147,52 +1039,17 @@
       });
   }
 
-  // handshake interactions
+  // navigation
   app.addEventListener("click", e => {
-    const step = e.target.closest("[data-hs]");
-    if (step) {
-      state.hs = step.dataset.hs;
-      state.hsErr = null; state.hsCode = ""; state.secs = 300;
-      render();
-      return;
-    }
-    if (e.target.closest("[data-submit]")) {
-      const input = app.querySelector("#code");
-      const v = (input ? input.value : "").trim();
-      state.hsCode = v;
-      if (!/^[^#\s]+#[^#\s]+$/.test(v)) {
-        state.hs = "invalid_code";
-        state.hsErr = v.includes("#")
-          ? "That does not look like a login code. Copy the whole value from the browser."
-          : "That looks like only half the code — the part after # is missing. Copy the whole value.";
-      } else if (v.startsWith("bad")) {
-        state.hs = "invalid_code";
-        state.hsErr = "Claude rejected that code. The link above is still valid — paste it again.";
-      } else {
-        state.hs = "ok";
-        state.hsErr = null;
-      }
-      render();
-      const again = app.querySelector("#code");
-      if (again) again.focus();
-      return;
-    }
+    const go = e.target.closest("[data-goto]");
+    if (go) { state.screen = go.dataset.goto; render(); return; }
     const tab = e.target.closest("[data-tab]");
     if (tab) {
-      const map = { home: "home", secrets: "secret", settings: "handshake" };
+      const map = { home: "home", secrets: "secret", settings: "settings" };
       state.screen = map[tab.dataset.tab] || "home";
       render();
     }
   });
-
-  setInterval(() => {
-    if (state.screen !== "handshake") return;
-    if (state.hs !== "awaiting_code" && state.hs !== "invalid_code") return;
-    state.secs--;
-    if (state.secs <= 0) { state.hs = "timed_out"; render(); return; }
-    const b = app.querySelector(".countdown b");
-    if (b) b.textContent = mmss(state.secs);
-  }, 1000);
 
   render();
 })();

@@ -1,14 +1,14 @@
-// The web terminal's Sign in (per-workspace-claude design, stage 1): the
-// Settings section that opens it or offers View and End, the page that draws
-// the server's frames and sends a line, a key and End, and what it says when
-// the sign-in ends — against the mock backend's synthetic terminal.
+// The web terminal (per-workspace-claude design): a workspace's Sign in and
+// View session, the page that draws the server's frames and sends a line, a
+// key and End, and what it says when a sign-in ends — against the mock
+// backend's synthetic terminal.
 
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { nextTick } from 'vue'
 import {
-  dropMockTerminalStreams, emit, endMockTerminal, failMockTerminal, finishIdentityCheck, identityView, openMockTerminal,
+  dropMockTerminalStreams, emit, endMockTerminal, failMockTerminal, openMockTerminal,
   WS_FAILED, WS_RUNNING,
 } from '../mocks/backend'
 import { useStreamStore } from '../stores/stream'
@@ -26,17 +26,29 @@ async function until(what: string, ok: () => boolean): Promise<void> {
   throw new Error(`never ${what}`)
 }
 
-describe('Sign in, end to end against the mock', () => {
+// What the workspace's own check records (workspace.claude), dated `ms` from
+// now: after the sign-in's end when positive.
+function checked(signin: string, ms = 1000) {
+  return {
+    claude: {
+      signin, signin_checked_at: new Date(Date.now() + ms).toISOString(), session: null, session_started_at: null,
+      session_detail: null, version: null, version_fallback: false, secrets_changed: false,
+    },
+  }
+}
+
+describe("a workspace's Sign in, end to end against the mock", () => {
   it('opens the terminal, sends a key and a line as raw text, and says signed in after the check', async () => {
-    const b = freshBackend({ signedIn: true, identity: identityView('absent') })
-    const { wrapper, router } = await mountApp('/settings#claude')
+    const b = freshBackend({ signedIn: true })
+    const { wrapper, router } = await mountApp(`/ws/${WS_RUNNING}`)
     FakeEventSource.latest().open().pipe(b)
-    const open = wrapper.find('[data-test="signin-open"]')
-    expect(open.text()).toBe('Sign in to Claude')
-    await open.trigger('click')
+    emit(b, 'workspace.claude', { workspace_id: WS_RUNNING, message: 'Claude Code is signed out.', data: checked('signed_out', -60000) })
+    await until('the press', () => wrapper.find('[data-test="claude-signin"]').exists())
+    await wrapper.find('[data-test="claude-signin"]').trigger('click')
     await until('the terminal page', () => router.currentRoute.value.name === 'terminal')
     const id = String(router.currentRoute.value.params.id)
     expect(id).toBe(b.terminal?.id)
+    expect(b.terminal?.workspace_id).toBe(WS_RUNNING)
     await until('the first frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
 
     await wrapper.find('[data-test="key-enter"]').trigger('click')
@@ -56,6 +68,9 @@ describe('Sign in, end to end against the mock', () => {
     await field.setValue('/exit')
     await field.trigger('keydown', { key: 'Enter' })
     await until('the end', () => wrapper.find('[data-test="terminal-ended"]').exists())
+    // The verdict before the end is no verdict on this sign-in.
+    await until('checking', () => wrapper.find('[data-test="signin-checking"]').exists())
+    emit(b, 'workspace.claude', { workspace_id: WS_RUNNING, message: 'Claude Code is signed in.', data: checked('signed_in') })
     await until('the verdict', () => wrapper.find('[data-test="signin-ok"]').exists())
     expect(wrapper.find('[data-test="signin-not-claude"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="terminal-screen"]').text()).not.toContain('Type /exit')
@@ -64,8 +79,8 @@ describe('Sign in, end to end against the mock', () => {
   })
 
   it('a sign-in that leaves no Claude account login says so, naming the Console choice (S6)', async () => {
-    const b = freshBackend({ signedIn: true, identity: identityView('absent') })
-    const t = openMockTerminal(b)
+    const b = freshBackend({ signedIn: true })
+    const t = openMockTerminal(b, true, WS_RUNNING)
     const { wrapper } = await mountApp(`/terminal/${t.id}`)
     FakeEventSource.latest().open().pipe(b)
     await until('the first frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
@@ -77,42 +92,16 @@ describe('Sign in, end to end against the mock', () => {
     await until('the prompt', () => wrapper.find('[data-test="terminal-screen"]').text().includes('Type /exit'))
     await field.setValue('/exit')
     await wrapper.find('[data-test="terminal-send"]').trigger('click')
+    await until('checking', () => wrapper.find('[data-test="signin-checking"]').exists())
+    emit(b, 'workspace.claude', { workspace_id: WS_RUNNING, message: 'Claude Code is signed out.', data: checked('signed_out') })
     await until('the verdict', () => wrapper.find('[data-test="signin-not-claude"]').exists())
     expect(wrapper.find('[data-test="signin-not-claude"]').text()).toContain('Anthropic Console API key')
     expect(wrapper.find('[data-test="signin-ok"]').exists()).toBe(false)
   })
 
-  it("this device's open sign-in offers View and End; End ends it", async () => {
-    const b = freshBackend({ signedIn: true })
-    const t = openMockTerminal(b)
-    const { wrapper, router } = await mountApp('/settings#claude')
-    FakeEventSource.latest().open().pipe(b)
-    await until('the open one', () => wrapper.find('[data-test="signin-open-here"]').exists())
-    expect(wrapper.find('[data-test="signin-open"]').exists()).toBe(false)
-    await wrapper.find('[data-test="signin-view"]').trigger('click')
-    await until('the terminal page', () => router.currentRoute.value.name === 'terminal')
-    expect(router.currentRoute.value.params.id).toBe(t.id)
-    await until('the first frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
-    await wrapper.findAll('button').find((x) => x.text() === 'End')!.trigger('click')
-    await until('the end', () => wrapper.find('[data-test="terminal-ended"]').exists())
-    expect(b.terminal).toBeNull()
-  })
-
-  it("another device's sign-in is offered End alone, and nothing of it is shown", async () => {
-    const b = freshBackend({ signedIn: true })
-    openMockTerminal(b, false)
-    const { wrapper } = await mountApp('/settings#claude')
-    FakeEventSource.latest().open().pipe(b)
-    await until('the open one', () => wrapper.find('[data-test="signin-open-elsewhere"]').exists())
-    expect(wrapper.find('[data-test="signin-view"]').exists()).toBe(false)
-    await wrapper.find('[data-test="claude-signin"]').findAll('button').find((x) => x.text() === 'End')!.trigger('click')
-    await until('the sign-in button again', () => wrapper.find('[data-test="signin-open"]').exists())
-    expect(b.terminal).toBeNull()
-  })
-
   it("another device's terminal, opened by its URL, shows nothing of it and offers End", async () => {
     const b = freshBackend({ signedIn: true })
-    const t = openMockTerminal(b, false)
+    const t = openMockTerminal(b, false, WS_RUNNING)
     const { wrapper } = await mountApp(`/terminal/${t.id}`)
     FakeEventSource.latest().open().pipe(b)
     await until('the refusal', () => wrapper.find('[data-test="terminal-gone"]').text().includes('another device'))
@@ -125,27 +114,28 @@ describe('how a sign-in ends', () => {
   const S6 = '[data-test="signin-not-claude"]'
   const CHECKING = '[data-test="signin-checking"]'
 
-  it("a failed start says Drydock's own sentence, and no verdict on a sign-in that never ran", async () => {
-    const b = freshBackend({ signedIn: true, identity: identityView('absent') })
-    const t = openMockTerminal(b)
+  async function opened() {
+    const b = freshBackend({ signedIn: true })
+    const t = openMockTerminal(b, true, WS_RUNNING)
     const { wrapper } = await mountApp(`/terminal/${t.id}`)
     FakeEventSource.latest().open().pipe(b)
     await until('the first frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
-    failMockTerminal(b, 'The login could not start: the shared Claude volume holds files that belong to uid 1001.')
+    return { b, wrapper }
+  }
+
+  it("a failed start says Drydock's own sentence, and no verdict on a sign-in that never ran", async () => {
+    const { b, wrapper } = await opened()
+    failMockTerminal(b, "Drydock could not start Claude Code: the workspace's container is not running.")
     await until('the end', () => wrapper.find('[data-test="terminal-ended"]').exists())
     for (let i = 0; i < 5; i++) await settle()
-    expect(wrapper.find('[data-test="terminal-ended"]').text()).toContain('belong to uid 1001')
+    expect(wrapper.find('[data-test="terminal-ended"]').text()).toContain('container is not running')
     expect(wrapper.find(S6).exists()).toBe(false)
     expect(wrapper.find(CHECKING).exists()).toBe(false)
     expect(wrapper.find('[data-test="signin-ok"]').exists()).toBe(false)
   })
 
   it('End says it was closed, and no verdict', async () => {
-    const b = freshBackend({ signedIn: true, identity: identityView('absent') })
-    const t = openMockTerminal(b)
-    const { wrapper } = await mountApp(`/terminal/${t.id}`)
-    FakeEventSource.latest().open().pipe(b)
-    await until('the first frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
+    const { wrapper } = await opened()
     await wrapper.findAll('button').find((x) => x.text() === 'End')!.trigger('click')
     await until('the end', () => wrapper.find('[data-test="terminal-ended"]').exists())
     for (let i = 0; i < 5; i++) await settle()
@@ -154,25 +144,10 @@ describe('how a sign-in ends', () => {
     expect(wrapper.find(CHECKING).exists()).toBe(false)
   })
 
-  it("a check that fails after an /exit says the check failed, never a stale verdict", async () => {
-    const b = freshBackend({ signedIn: true, identity: identityView('absent'), identityCheckMode: 'manual' })
-    const t = openMockTerminal(b)
-    const { wrapper } = await mountApp(`/terminal/${t.id}`)
-    FakeEventSource.latest().open().pipe(b)
-    await until('the first frame', () => wrapper.find('[data-test="terminal-screen"]').text().includes('text style'))
-    await wrapper.find('[data-test="key-enter"]').trigger('click')
-    await until('the link', () => wrapper.find('[data-test="terminal-link"]').exists())
-    const field = wrapper.find('[data-test="terminal-line"]')
-    await field.setValue('console')
-    await wrapper.find('[data-test="terminal-send"]').trigger('click')
-    await until('the prompt', () => wrapper.find('[data-test="terminal-screen"]').text().includes('Type /exit'))
-    await field.setValue('/exit')
-    await wrapper.find('[data-test="terminal-send"]').trigger('click')
+  it('the control: an exit, unlike those, waits on the check', async () => {
+    const { b, wrapper } = await opened()
+    endMockTerminal(b, 'exited', 0)
     await until('checking', () => wrapper.find(CHECKING).exists())
-    finishIdentityCheck(b, 'fail')
-    await until('the failure', () => wrapper.find('[data-test="signin-check-failed"]').exists())
-    expect(wrapper.find(S6).exists()).toBe(false)
-    expect(wrapper.find('[data-test="signin-ok"]').exists()).toBe(false)
   })
 })
 
@@ -430,19 +405,17 @@ describe('the one-press /exit', () => {
     return { b, wrapper }
   }
 
-  for (const [what, ws] of [['the shared mode', undefined], ["a workspace's", WS_RUNNING]] as const) {
-    it(`${what} Sign in has it, and it sends exactly the /exit line`, async () => {
-      const { b, wrapper } = await open('signin', ws)
-      const btn = wrapper.find('[data-test="key-exit"]')
-      expect(btn.exists()).toBe(true)
-      expect(btn.text()).toBe('/exit')
-      await btn.trigger('click')
-      await until('the input', () => b.terminalInputs.length > 0)
-      expect(b.terminalInputs.map((x) => [x.query, x.body])).toEqual([['?type=line', '/exit']])
-      // Not disabled once the send has settled.
-      await until('settled', () => btn.attributes('disabled') === undefined)
-    })
-  }
+  it("a workspace's Sign in has it, and it sends exactly the /exit line", async () => {
+    const { b, wrapper } = await open('signin', WS_RUNNING)
+    const btn = wrapper.find('[data-test="key-exit"]')
+    expect(btn.exists()).toBe(true)
+    expect(btn.text()).toBe('/exit')
+    await btn.trigger('click')
+    await until('the input', () => b.terminalInputs.length > 0)
+    expect(b.terminalInputs.map((x) => [x.query, x.body])).toEqual([['?type=line', '/exit']])
+    // Not disabled once the send has settled.
+    await until('settled', () => btn.attributes('disabled') === undefined)
+  })
 
   it("View session never has it: /exit there would end the workspace's own session", async () => {
     const { wrapper } = await open('session', WS_RUNNING)

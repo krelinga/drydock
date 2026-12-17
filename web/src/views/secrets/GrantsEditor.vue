@@ -171,9 +171,12 @@ async function limit(): Promise<void> {
       </button>
     </div>
 
-    <!-- §6.4: a grant change is not a rotation, and must not read like one. -->
-    <p class="help" data-test="grants-no-restart">
-      A change here reaches each workspace's next command. Nothing needs restarting.
+    <!-- §6.4: a grant change is not a rotation, and must not read like one; but
+         a session's secrets are fetched at its start, so it reaches a live
+         session only through that card's restart (secrets_changed). -->
+    <p class="help" data-test="grants-restart">
+      A change here reaches a workspace's Claude Code session when it next starts.
+      A running session keeps what it started with until it restarts: its card offers Restart to apply secret changes.
     </p>
   </section>
 </template>

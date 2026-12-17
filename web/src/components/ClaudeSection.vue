@@ -5,8 +5,8 @@
 // work now — Sign in, New, View, Restart and End session, and Check now.
 //
 // Every line is the reducer's; every press is §4.2's: Sign in and View open a
-// terminal and go to it (the open's id is the one response read, as the
-// fleet sign-in's is); New, End and Restart are jobs, settled by their
+// terminal and go to it (the open's id is the one response read: the
+// terminal's id is no entity state); New, End and Restart are jobs, settled by their
 // workspace.job; Check now by its workspace.claude or workspace.claude_checked.
 // Compact (the running card) shows the line and the first press; the detail
 // view shows everything, the laptop's attach command included.

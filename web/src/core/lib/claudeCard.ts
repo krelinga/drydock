@@ -6,7 +6,7 @@
 // It says one line, what it is about, and the buttons that can work now, in
 // the order they are offered: Sign in while signed out; New session once
 // signed in; View, Restart and End while a session lives. A button that
-// cannot work is not shown disabled; it is not shown (frontend §6.6).
+// cannot work is not shown disabled; it is not shown (frontend §6.1).
 
 import { secretsChanged, sessionLive, type Entities, type Workspace } from '../reducer'
 import type { Tone } from './workspaceCard'

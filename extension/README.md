@@ -61,9 +61,8 @@ rewrites only the scheme of the server's own link, checks Remote - SSH and Dev C
 hands VS Code `vscode.openFolder` in a new window. The status bar (`src/status.ts`) is the running
 count, the stream's phase, and the one thing to act on: a token near expiry or a version mismatch.
 `test/fakeDrydock.ts` is a Drydock in memory for these flows' specs. The hub, the tree and a
-follow word a card as the web UI does in either Claude Code mode: per-workspace when `GET
-/api/meta`'s `claude_mode` says so (`Live.perWorkspace`) or the workspace's view carries its
-`claude` (`perWorkspaceCard`), so a running workspace there never reads *Container up, no session*.
+follow word a card as the web UI does (core's `cardStatus`). Drydock runs Claude Code per workspace
+only, so the extension reads no mode from `GET /api/meta`.
 
 (5) Host-access approvals (`src/review.ts`): *Review Host Access…* opens a read-only
 `drydock-approval:/<id>` document with exactly the web card's content (core's `lib/approval.ts`);
@@ -79,17 +78,16 @@ Drydock; and *Repositories* without a workspace, cloned from the context menu. A
 the stream. Only `drydock.connect` and `drydock.openInBrowser` take a workspace id (`takesId`),
 from a tree item or its node; a mutating command never does.
 
-The per-workspace mode's Claude presses (`src/claude.ts`, the owner's decision of 2026-12-17):
+A workspace's Claude presses (`src/claude.ts`, the owner's decision of 2026-12-17):
 *Check Claude Sign-in*, *New*, *End* and *Restart Claude Session*, the web card's presses on the
 same routes (contracted) and under the web store's mark keys. A press is offered only where it can
-work: in that mode, on a running workspace, Check always and New, End and Restart exactly when
+work: on a running workspace, Check always and New, End and Restart exactly when
 core's `claudeCard` shows them. That one rule (`claudePresses`) drives the pick, which lists only
 the workspaces offering the press; the *Workspaces* tree's context menu, through `contextValue`
 (`workspace.running claude.check claude.new …`); and the palette, through context keys the adapter
 sets (`claudeContext`): listed while the window knows nothing yet, and once its stream is live only
-when some workspace offers it. In the shared mode each is refused with one sentence before any pick,
-and hidden from the palette once the handshake says so; a server that has not said its mode gets a
-sentence saying that instead. What the pick offered is checked again after it, since the stream
+when some workspace offers it (`drydock.claudeKnown` is that live stream, nothing about a mode).
+What the pick offered is checked again after it, since the stream
 may have moved while it was open. They are mutating (rule 1), take no id (the
 operator picks, even from the context menu), and End and Restart confirm in a modal. A session
 press settles on its `workspace.job`, Check on its `workspace.claude` or `workspace.claude_checked`

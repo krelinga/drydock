@@ -34,8 +34,6 @@ const SENTENCES: Record<string, string> = {
   not_signed_in: 'Claude Code is not signed in in this workspace. Press Sign in first.',
   no_session: 'This workspace has no session to restart yet. Press New session.',
   not_running: 'The workspace is not running. Start it first.',
-  claude_per_workspace: 'Each workspace signs in to Claude Code on its own card in this mode.',
-  claude_shared: 'Every workspace shares one Claude Code login in this mode.',
   // Design §1: capacity is managed by hand, so the refusal says where the
   // workspaces holding the slots are and what frees one (frontend §9): Stop,
   // on the cards under Running, and that stopping costs nothing it cannot

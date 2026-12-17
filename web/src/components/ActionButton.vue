@@ -26,7 +26,7 @@ const props = defineProps<{
   /**
    * Not yet sendable: a form's own precondition, such as the delete sheet's
    * typed name (§6.5). Never "this action cannot work here" — that action is
-   * not rendered at all, and the one that can work is (§6.6).
+   * not rendered at all, and the one that can work is (§6.1).
    */
   blocked?: boolean
 }>()

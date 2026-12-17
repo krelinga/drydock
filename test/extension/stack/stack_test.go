@@ -134,6 +134,8 @@ func stackConfig(t *testing.T, c Config, f *githubtest.Fake) config.Config {
 	cfg.LabelPrefix = "test.extension." + hexID(4)
 	cfg.WorkspaceRoot = filepath.Join(c.Root, "ws")
 	cfg.ClaudeVolume = "drydock-extension-stack-no-volume"
+	// The only mode the extension runs (per-workspace-claude design, stage 3).
+	cfg.ClaudeMode = config.ClaudePerWorkspace
 	cfg.VSCodeSSHHost = SSHHost
 	cfg.Version = "dev"
 	keyPath := filepath.Join(c.Root, "app.pem")

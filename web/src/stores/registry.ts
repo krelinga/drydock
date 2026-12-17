@@ -12,7 +12,6 @@
 
 import type { Pinia } from 'pinia'
 import { useCatalogStore } from './catalog'
-import { useIdentityStore } from './identity'
 import { useSessionStore } from './session'
 import { useStreamStore } from './stream'
 import { useSecretsStore } from './secrets'
@@ -21,7 +20,7 @@ import { usePortsStore } from './ports'
 import { useReleaseStore } from './release'
 
 const ENTITY_STORES = [
-  useSessionStore, useStreamStore, useCatalogStore, useWorkspacesStore, useSecretsStore, useIdentityStore, usePortsStore,
+  useSessionStore, useStreamStore, useCatalogStore, useWorkspacesStore, useSecretsStore, usePortsStore,
   useReleaseStore,
 ] as const
 

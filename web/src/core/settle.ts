@@ -92,7 +92,7 @@ export const OVER = {
    * the decline's own state event, or any move — or the workspace gone.
    */
   decline: (o: Outcome) => o.gone || (o.state !== null && !o.awaitingApproval),
-  /** A session server (re)start, as far as the workspace can say: it left `running`, or went. */
+  /** A session press or sign-in check, as far as the workspace can say: it left `running`, or went. */
   session: (o: Outcome) => o.gone || (o.state !== null && o.state !== 'running'),
 } as const
 
@@ -100,7 +100,7 @@ export const OVER = {
  * A job's kind, as the server's `workspace.job` names it
  * (internal/provision's Job* kinds) — one per button that starts a job.
  */
-export type JobKind = 'create' | 'start' | 'rebuild' | 'approve' | 'stop' | 'delete' | 'supervisor'
+export type JobKind = 'create' | 'start' | 'rebuild' | 'approve' | 'stop' | 'delete'
   | 'session_new' | 'session_end' | 'session_restart'
 
 /**
@@ -202,26 +202,6 @@ export function settlesDelete(id: string): (ev: StreamEvent) => boolean {
 }
 
 /**
- * What settles a session server start or restart (POST …/supervisor): the
- * supervisor reporting any state but `exited` — a restart reports `exited`
- * first, as it stops the old server, and that is not the end of it — or the
- * workspace leaving `running`, which ends any session server with it.
- *
- * Only the second half has a snapshot form: the server writes nothing about
- * the supervisor before answering 202, so a body showing it `serving` cannot
- * say whether that is before the restart or after it. A session mark whose
- * settling event fell in a resync gap waits for the next supervisor.state.
- */
-export function settlesSession(id: string): (ev: StreamEvent) => boolean {
-  const workspaceOver = settlesBy(id, OVER.session)
-  return (ev) => {
-    if (workspaceOver(ev)) return true
-    return ev.workspace_id === id && ev.kind === 'supervisor.state' && typeof ev.data?.state === 'string' &&
-      ev.data.state !== 'exited'
-  }
-}
-
-/**
  * What settles an approval (design §6): the start or rebuild it continues
  * leaving its build (`OVER.build`) — running, failed, or stopped for an
  * approval again — as a start's does. Not `config.approved` or the move into
@@ -249,15 +229,4 @@ export function settlesJobOr(id: string, kind: JobKind, since: number, settles: 
 /** What settles a catalog refresh (POST /api/repos/refresh): its own outcome event. */
 export function settlesRefresh(ev: StreamEvent): boolean {
   return ev.kind === 'repo.refreshed' || ev.kind === 'repo.refresh_failed'
-}
-
-/**
- * The events that end a requested identity check (*Check now*): the verdict
- * changed or a failure cleared, the check failed, or — the common, healthy
- * case — it found nothing to announce. The caller also requires the event to
- * be newer than the press.
- */
-export const CHECK_SETTLERS: readonly string[] = ['auth.identity', 'auth.identity_check_failed', 'auth.identity_checked']
-export function settlesCheck(ev: StreamEvent): boolean {
-  return CHECK_SETTLERS.includes(ev.kind)
 }

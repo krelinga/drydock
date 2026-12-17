@@ -4,7 +4,7 @@
 
 **Status** living design document. Its history is the git log (`git log -p -- docs/design/vscode-extension/vscode-extension-design.md`). Phases R (the event-kind registry) and T (API tokens, server and Settings) are built; the extension itself is not.
 
-**Supplements** [`../overall/drydock-design.md`](../overall/drydock-design.md) (§5 the API, §6 *Opening a workspace in VS Code*, §13 security) · [`../frontend/frontend-design.md`](../frontend/frontend-design.md) (§2.1, §4, §6.5a, §6.6) · [`../testing/testing-design.md`](../testing/testing-design.md)
+**Supplements** [`../overall/drydock-design.md`](../overall/drydock-design.md) (§5 the API, §6 *Opening a workspace in VS Code*, §13 security) · [`../frontend/frontend-design.md`](../frontend/frontend-design.md) (§2.1, §4, §6, §6.5a) · [`../testing/testing-design.md`](../testing/testing-design.md)
 
 **Runtime** the operator's own VS Code, on the laptop (`extensionKind: ["ui"]`), talking HTTPS to Caddy at the UI origin
 
@@ -28,7 +28,7 @@
 | Version skew | A new authenticated `GET /api/meta` returns `{version, api}`. The extension declares the `api` range it speaks. A Go test pins the routes and event kinds the extension uses, the kinds against a new **event-kind registry** in `internal/events` (§9.1). The client tier checks the event kinds it reads were actually emitted. Outside the range, a mutation is replaced by *Install the matching extension*. | §9.1 |
 | Release | A `.vsix` uploaded to every Drydock release under a fixed name (`drydock-vscode.vsix`) by the existing release-please flow. Not the Marketplace, at least at first. | §9.2 |
 | Approvals | **In E1** (the owner's decision: docker-in-docker repositories stop at `needs_approval` right after clone, so clone → connect dead-ends without it). They come from a read-only **review document** showing exactly what the web card shows, and are confirmed by **typing the repository's full name**. They are allowed only from local and SSH windows. The approval sends the hash of the request that document rendered, never a hash it did not show. | §10.4 |
-| Phasing | **R** (server, a small PR first): the event-kind registry. **T** (server): API tokens, scopes, `GET /api/meta`. **E1**: sign in with a token, catalog, clone, follow, **host-access approval**, connect. **E2**: start, stop, rebuild, delete, logs, Claude status. **E3**: the Claude login, ports. **Secrets stay in the web UI.** | §10 |
+| Phasing | **R** (server, a small PR first): the event-kind registry. **T** (server): API tokens, scopes, `GET /api/meta`. **E1**: sign in with a token, catalog, clone, follow, **host-access approval**, connect. **E2**: start, stop, rebuild, delete, the build log. **E3**: the Claude sign-in, ports. **Secrets stay in the web UI.** | §10 |
 | Settled by the owner | One default keybinding, `ctrl+alt+shift+d` / `cmd+alt+shift+d` (§6.2). Updates from GitHub releases (§9.2). The SSH host is the server's `--vscode-ssh-host` alone, with no per-laptop override (§7.3). Off-LAN use is Tailscale's job, with no relay (§2.1). No standalone CLI for now (§3.3). An **event-kind registry, added now** (§9.1, §10.0), so the contract is checked statically and the context is in the code rather than in memory. One Drydock (§6.4). Mutations only from local and SSH windows (§8). Typed-name approval, revisited only if it proves too much friction (§10.4). Attaching accepts that a container window can run code on the laptop, a risk VS Code's own remote extensions also carry, on the condition that no running workspace's agent has been reading hostile input (§8.2, §14 question 1). | |
 | Testing | Unit (Vitest, no `vscode`) · manifest contract · **client tier** (the protocol client against real Drydock behind real Caddy, no VS Code) · **extension-host tier** (`@vscode/test-cli`, headless under xvfb, running the bundle unpacked from the `.vsix`) · a nightly keyboard smoke test on the installed `.vsix` · Spike 05 for the VS Code behaviour this design assumes and has not measured · and rituals for the real Remote-SSH attach, which CI cannot reach. | §12 |
 
@@ -41,7 +41,7 @@ The operator spends the working day in VS Code on a laptop, connected over Remot
 - **First two server phases: R, the event-kind registry, and T, API tokens** (§9.1, §4, §10.0, §10.0a). Then **E1, the extension's first iteration:** sign in with a token, see the repositories the GitHub App can reach (`GET /api/repos`), clone one (`POST /api/workspaces`), follow its eight steps to `running`, and connect: open the running container in a new VS Code window at the clone's folder. Also: the running workspaces, *Connect* to any of them, and *Open in Drydock* (the web UI page) for anything the extension does not do itself.
 - **From the keyboard alone.** Every action is a command. The hub is one quick pick reachable by one shortcut, and the whole of E1's flow (shortcut, type part of a name, Enter, Enter) needs no mouse.
 - **Host-access approval in E1.** A repository that uses docker-in-docker asks for `privileged`, and its first clone stops at `needs_approval` before any container exists (overall §6, step 3). Without approval in the extension, the E1 flow would end with *go to the browser* for exactly the repositories the owner uses most (§10.4).
-- **Eventually, most of the web UI.** E2 and E3 add the workspace lifecycle, logs, the Claude identity and login, and ports (§10). Secrets stay web-only (§10.6).
+- **Eventually, most of the web UI.** E2 and E3 add the workspace lifecycle, the build log, each workspace's Claude sign-in, and ports (§10). Secrets stay web-only (§10.6).
 - **Never a second opinion about state.** What the extension shows is what the server's event stream says, through the same reducer the web UI runs (§5). A clone pressed on the phone shows up in the editor, and the reverse.
 
 ### Non-goals
@@ -225,7 +225,7 @@ A directory, **`web/src/core/`**, holds everything above marked shareable, plus 
 - **`Marks` does not own the in-flight record.** Its owner does, through a `MarkState` (`get`/`set`), so the web UI keeps `inFlight` as Pinia state that `$reset` clears; `ownState()` is the self-held form the extension uses. The clock is a `Clock` of `now()` and `after(ms, fn) → cancel`. `settlesJobOr` is the job clause `mutate` adds, so the extension composes it the same way.
 - **The compiler half of the boundary needs `noResolve`.** `lib`/`types` alone leave `import 'vue'` resolving from `web/node_modules`; `noResolve` keeps the program to core's own files, so a package or a path outside core is `TS2307`. Specs are excluded from both rules: they read Go source with `node:fs`, and some drive the mock backend. A `/// <reference lib="dom" />` passes the compiler's rule, so the boundary spec also refuses every triple-slash directive in a core module.
 
-**What it buys.** The extension does not get "a similar reducer". It gets *the* reducer. Ordering by event id, idempotent replay, "only the workspace list drops a workspace", the snapshot-tag rule for marks in a `resync` gap and the fleet identity override are fixed once, for both clients, and tested once.
+**What it buys.** The extension does not get "a similar reducer". It gets *the* reducer. Ordering by event id, idempotent replay, "only the workspace list drops a workspace", the snapshot-tag rule for marks in a `resync` gap and each workspace's Claude Code line are fixed once, for both clients, and tested once.
 
 ### 5.3  The stream in Node
 
@@ -256,7 +256,7 @@ Activation is `onView:drydock.*` plus the implicit `onCommand`, so a window that
 
 *As built: a credential change.* A stream belongs to the credential it opened with: a sign-out, or a sign-in with another token, closes it, and the next hold opens one with the token now stored (`src/credentialWatch.ts`). `onDidChange` arrives some time after the write, so this window's own Sign In and Sign Out apply the change right after they write or clear it, before they show anything (a notification's promise settles only when the operator closes it, so their command may not have returned when the next one runs), and a check acts only on a credential other than the one it last acted on, one check at a time. Without that, a command run straight after a sign-in took its hold on the old stream, the late close stopped the stream under it, and a clone waited forever for its row's event (the host tier's docker-in-docker spec, flaky in CI, did exactly this). Any close under a waiting clone hung it the same way: another window signing in or out, `drydock.url` changing, a `401`. A stopped stream settles nothing, so it takes every mark with it, the in-flight record included, and a clone waiting on its mark ends as a follow does, saying why.
 
-**The cost, accepted for E1:** the status bar's fleet identity warning (§6.3, frontend §6.6) is only as current as the stream. It appears once the operator touches Drydock in a window, and goes quiet five minutes after they stop. So the extension is not a monitor. The web UI and the Claude app's own failure are where a `blanked` login is noticed. E2 adds an opt-in, `drydock.watch` (application scope, default off): with it on, activation also happens at `onStartupFinished`, and **the focused window alone** holds the stream (handing it over on `window.onDidChangeWindowState`), so the warning stays live for the cost of one connection, not one per window. With the setting off, an `onStartupFinished` activation reads the setting and does nothing else: no `SecretStorage` read, no timer, no listener but the configuration-change one, and no request. The extension-host tier asserts that with a recording `Secrets` and the tap, and that turning the setting on starts exactly one stream, in the focused window.
+**The cost, accepted for E1:** the status bar's warnings (§6.3) are only as current as the stream. It appears once the operator touches Drydock in a window, and goes quiet five minutes after they stop. So the extension is not a monitor. The web UI is where a workspace signed out is noticed, on its own card. E2 adds an opt-in, `drydock.watch` (application scope, default off): with it on, activation also happens at `onStartupFinished`, and **the focused window alone** holds the stream (handing it over on `window.onDidChangeWindowState`), so the warning stays live for the cost of one connection, not one per window. With the setting off, an `onStartupFinished` activation reads the setting and does nothing else: no `SecretStorage` read, no timer, no listener but the configuration-change one, and no request. The extension-host tier asserts that with a recording `Secrets` and the tap, and that turning the setting on starts exactly one stream, in the focused window.
 
 ## 6. Commands, quick picks, keybindings, views
 
@@ -276,20 +276,18 @@ Every action is a command with id `drydock.<verb>`, category *Drydock*, listed i
 | `drydock.refreshRepositories` | E1 | `POST /api/repos/refresh`, settled by `repo.refreshed`/`repo.refresh_failed`. |
 | `drydock.openInBrowser` — *Open in Drydock* | E1 | `env.openExternal(<ui-origin>/ws/<id>)` or the home page. The escape hatch for everything the extension does not do. |
 | `drydock.showLog` | E1 | The extension's own output channel (redacted, §12.8). |
-| `drydock.start` / `stop` / `rebuild` / `restartSession` | E2 | Pick, confirm (§8), send. Settled by `settlesJob` and the `OVER` predicates. |
+| `drydock.start` / `stop` / `rebuild` | E2 | Pick, confirm (§8), send. Settled by `settlesJob` and the `OVER` predicates. |
 | `drydock.delete` | E2 | Pick, then an input box that must receive the repository's full name, compared exactly and sent as `?confirm=` (overall §13.5's one friction). |
-| `drydock.showBuildLog` / `drydock.showSessionLog` | E2 | `GET …/build-log`, `GET …/logs?tail=n` into a read-only virtual document. |
-| `drydock.checkClaudeLogin` | E2 | `POST /api/auth/claude/check`, settled by `settlesCheck`. |
+| `drydock.showBuildLog` | E2 | `GET …/build-log` into a read-only virtual document. |
 | `drydock.checkClaudeSignIn` — *Check Claude Sign-in* | built (owner, 2026-12-17) | The per-workspace mode's *Check now*: pick a running workspace → `POST /api/workspaces/{id}/claude/check`, settled by `settlesClaudeCheck` (its `workspace.claude` or `workspace.claude_checked`, never a periodic check's). |
 | `drydock.newClaudeSession` / `endClaudeSession` / `restartClaudeSession` — *New*, *End*, *Restart Claude Session* | built (owner, 2026-12-17) | The per-workspace mode's session presses: pick a workspace offering the press → `POST`/`DELETE …/session`, `POST …/session/restart`; End and Restart confirm in a modal (§8 rule 4). Settled by the job's `workspace.job` (`settlesJobOr`, `OVER.session`). See *The per-workspace mode's Claude presses* below. |
-| `drydock.signInToClaude` | E3 | §10.3. |
 | `drydock.ports…` | E3 | List, enable, disable, open (§10.3). |
 
-**The per-workspace mode's Claude presses** (owner's decision, 2026-12-17, so a VS Code-first flow
+**A workspace's Claude presses** (owner's decision, 2026-12-17, so a VS Code-first flow
 needs the web UI only to sign in). The four routes are `lifecycle`-scoped and contracted; the
-commands are `src/claude.ts`. What is offered comes from one rule, `claudePresses`: nothing outside
-the per-workspace mode (`GET /api/meta`'s `claude_mode`, or a view carrying `claude`) or on a
-workspace that is not running; there, Check always, and New, End and Restart exactly when core's
+commands are `src/claude.ts`. Drydock runs Claude Code per workspace only, so the extension
+reads no mode from the server. What is offered comes from one rule, `claudePresses`: nothing on a
+workspace that is not running; on one that is, Check always, and New, End and Restart exactly when core's
 `claudeCard` shows them on the web card. It drives three surfaces. The **pick** lists only the
 workspaces offering the press, and with none the command says why rather than showing an empty or
 disabled list. The **tree's context menu** reads `contextValue`, which carries ` claude.<press>`
@@ -297,10 +295,8 @@ for each press the workspace offers (`workspace.running claude.check claude.new`
 still asks for its workspace (rule 2). The **palette** reads context keys the adapter sets from
 `claudeContext`: a press is listed while the window knows nothing yet (no live stream: hiding it
 then would hide it until the operator opened the hub or the tree), and once the stream is live, only
-when some workspace offers it. In the shared mode each command is refused with one sentence before
-any pick (*This Drydock shares one Claude Code login across every workspace…*), and hidden from the
-palette once the handshake says so; a server that has not said its mode (no handshake yet, or an
-older server) gets a sentence saying that, never the shared one. What the pick offered is checked
+when some workspace offers it (`drydock.claudeKnown` is that live stream, nothing about a mode).
+What the pick offered is checked
 again after it. A press settles as the web card's does, under the same mark keys, in a progress
 notification, then the card's line is said; dismissing the notification ends the mark, so it does
 not hold the stream open (§5.5) until the event; a refusal is core's sentence for
@@ -326,8 +322,8 @@ An earlier draft popped a *Connect now* quick pick. That was wrong: it arrives m
 ### 6.3  Views and the status bar (secondary)
 
 - **An activity-bar container, *Drydock*,** with two tree views, *Workspaces* and *Repositories*. Items carry `contextValue` (`workspace.running`, `workspace.stopped`, `repo.clonable`, …) for `view/item/context` menus, and a default command on Enter (connect, or open actions). A `viewsWelcome` shows *Sign In* when signed out and *Connect Drydock* (set `drydock.url`) before configuration.
-- **A status bar item**: `Drydock: 2 running`, with the stream's phase: the web UI's quiet marker after 5 s disconnected, and *idle* once the stream has closed (§5.5), so a stale count never looks live. **The fleet identity override (frontend §6.6) lives here**: a `blanked` login is one status-bar warning, *Signed out. Sign in again.*, with one action. Ten tree items each offering *Restart session server* would be the mistake §6.6 exists to prevent. `absent` gets its own sentence, *No one has signed in yet.*
-- **Never a disabled item.** An action that cannot work is replaced by the one that can (frontend §6.6): a `needs_approval` workspace shows *Review host access…* (§10.4), or *Review in Drydock* when the extension's token lacks `approve`, and a server outside the `api` range shows *Install the matching extension* (§9.1).
+- **A status bar item**: `Drydock: 2 running`, with the stream's phase: the web UI's quiet marker after 5 s disconnected, and *idle* once the stream has closed (§5.5), so a stale count never looks live. There is no fleet identity warning: each workspace signs in on its own, so its sign-in is its tree item's line, as the web card words it (frontend §6.1).
+- **Never a disabled item.** An action that cannot work is replaced by the one that can (frontend §6): a `needs_approval` workspace shows *Review host access…* (§10.4), or *Review in Drydock* when the extension's token lacks `approve`, and a server outside the `api` range shows *Install the matching extension* (§9.1).
 
 ### 6.4  Settings
 
@@ -524,7 +520,7 @@ Its tests: `internal/api` `scope_test.go` (the scope meta-tests), `bearer_test.g
 - **The hub reads, so its clone holds rule 1 itself**: `clone()` checks `mayMutate` as the dispatcher does for `drydock.clone`.
 - **Skew's *Install the matching extension* opens that release's `drydock-vscode.vsix` URL in the browser** (`vsixURL`, release versions only). §9.2's in-editor download, hash check and `installExtension` waits for the asset to exist (PR 6).
 - **Mutations are gated on skew** (`skewAllows`): clone and refresh. Reads, follow and connect work outside the range.
-- **The status bar has no fleet identity override yet**: that is E2's (§10.2), live only with `drydock.watch`. It shows the running count, *reconnecting* after the web UI's five seconds, *idle* once the stream has closed, a token within seven days of expiry, and a version mismatch.
+- **The status bar** shows the running count, *reconnecting* after the web UI's five seconds, *idle* once the stream has closed, a token within seven days of expiry, and a version mismatch.
 
 **Size.** Approval adds to E1:
 - the review document provider and its three commands (a few hundred lines);
@@ -538,7 +534,7 @@ It is the largest single addition to E1 after the test stack, and it is what mak
 
 ### 10.2  E2: the lifecycle
 
-`start`, `stop`, `rebuild`, `restartSession`, `delete` (typed name), the two logs, `checkClaudeLogin`, the fleet identity override in the status bar, and *Make room* at the cap. Every mutation follows §8.
+`start`, `stop`, `rebuild`, `delete` (typed name), the build log, and *Make room* at the cap. (A workspace's Claude presses are built already: §6.1.) Every mutation follows §8.
 
 **Done when:** each command's in-flight mark ends on its settling event in the extension-host tier, including after a forced `resync`. Rule 1's tests (§12.2, §12.5) show none of them sends from a container window, and the hostile-extension test (§12.8) shows none can be driven by another extension's arguments or accept commands.
 
@@ -565,7 +561,7 @@ No new credential: the operator's token needs `lifecycle` (the login and ports a
 *Review host access…* opens a **read-only virtual document** (`drydock-approval:/<workspace id>`, a `TextDocumentContentProvider`, never a webview, §8 rule 5) beside the editor. It has exactly the web card's content:
 
 - the title, *Needs approval: this configuration asks for host access*, with the repository and branch;
-- **the warning**: what approving lets the container do, as the drydock user or as root, with `--network host` reaching services on the server's loopback, that anything in the container, an agent included, can then use it without changing the configuration again, and that, while it runs, the agent in every other running workspace can very likely reach the server too (the closing line: approve only what you would trust in every running workspace);
+- **the warning**: what approving lets the container do, as the drydock user or as root, with `--network host` reaching services on the server's loopback, that anything in the container, an agent included, can then use it without changing the configuration again, and that, while it runs, the agent in every other running workspace can likely reach the server through it, since workspaces are one trust domain (one Claude account, whose sign-in can take over another workspace's session) (the closing line: approve only what you would trust in every running workspace);
 - **`privileged` is root on the host: Drydock's keys and every other workspace are in reach**, when `privileged` is new or changed;
 - **`initializeCommand` runs on this server, not in the container, as the drydock user, which can read Drydock's keys and is root through Docker**, when it is new or changed (the sentence PR #141 added to the web card);
 - *New*, *Changed since the last approval* (was / now) and *No longer asked for*, each setting with its source (*the repository's devcontainer.json* or *a Feature or the image*) and its value as JSON text, never the whole configuration.
@@ -623,13 +619,10 @@ The owner asked for eventual parity. This is the inventory (`web/src/routes.ts`,
 | Workspace page: state, the eight-step timeline | Progress notification while following; a tree item's children for steps | E1 |
 | Workspace page: the activity feed (last 50 events) | A read-only virtual document, *Show Activity* | E2 |
 | Start, Stop, Rebuild, Delete (typed name), *Make room* at the cap | Commands, §8 rules 1 and 4 | E2 |
-| Session server state, *Restart session server*, the environment link (`claude.ai/code?environment=…`, `Capacity: N/4`) | Tree item detail, `restartSession`, the link via `openExternal` | E2 |
 | The per-workspace card's Claude half: *New*, *End*, *Restart session*, *Check now* | `newClaudeSession`, `endClaudeSession`, `restartClaudeSession`, `checkClaudeSignIn` (§6.1); the card's line in the tree | **built** |
 | The per-workspace card's *Sign in* and *View session* (the web terminal) | *Open in Drydock* for now: the terminal routes are `session`-scoped, which no token reaches. *View session* from the laptop is `drydock attach` in a connected window's terminal, and *Sign in* `drydock signin` (per-workspace-claude design, decision 20) | E3 (§10.3) |
-| Logs (`/ws/:id/logs`), build log | Virtual documents | E2 |
+| Build log | A virtual document | E2 |
 | Resources: memory and disk per card, the disk banner | Tree item description (*"mem 1.2 GB · disk 3.4 GB"*, unknown is *"—"*); a status-bar warning at the disk limit | E2 |
-| Fleet identity banner, *Check now* | Status bar (§6.3), `checkClaudeLogin` | E2 (live only with `drydock.watch`, §5.5) |
-| Claude login handshake (Settings) | `signInToClaude` | E3 |
 | Ports panel: list, enable, disable, hide, relabel, host header, rescan, probe, diagnosis | `drydock.ports…`; diagnosis sentences from core's `lib/portDiagnosis.ts` | E3 |
 | Preview link | `openExternal`; the browser's own preview handshake | E3 |
 | Settings: signed-in devices, *Sign out* (this device), *Sign out everywhere* | Web-only: they are browser sessions, and every session route is outside any token's scope (§4.1) | never |

@@ -14,7 +14,7 @@ import {
   CLONE_FAILS_AT_UP, CLONE_OK, DELETE, ORPHAN, RECONCILE, REFRESH_FAILED, REFRESHED, RESTART_FAILS_EARLY,
   START_AFTER_FAIL, WS, WS2, catalogBody, detailBody, listBody, stateEvent, step, stepEvent, tokenIssued, ws2View, wsView,
   DELETE_OK, DELETE_RESUMED, DELETE_STUCK, STOP_FAILED_DETAIL, STOP_FAILS, STOP_OK, STOP_RETRIED, STUCK_DETAIL,
-  actionEvent, listWithCap, supEvent,
+  actionEvent, listWithCap,
 } from './reducer.fixtures'
 
 const events = (evs: StreamEvent[]): Action[] => evs.map((event) => ({ type: 'event', event }))
@@ -407,13 +407,11 @@ describe('the current run (frontend §6.1, steps after a start)', () => {
 
 describe('a step 8 closed at boot (design §6, reconciliation)', () => {
   // Drydock died inside step 8: the row is running with step 8 started, and
-  // the next boot fails the step with its sentence, then restarts the
-  // session server. The workspace stays running throughout.
+  // the next boot fails the step with its sentence. The workspace stays
+  // running throughout.
   const CLOSED = 'The session server step failed: Drydock stopped while this step was running.'
   const BOOT: StreamEvent[] = [
     stepEvent(20, WS, 'session_server', 'failed', CLOSED),
-    supEvent(21, 'starting', 'launching', 'Starting the session server.'),
-    supEvent(22, 'serving', 'connected', '', 'starting'),
   ]
   const DIED = [...CLONE_OK, stepEvent(14, WS, 'session_server', 'started')]
 
@@ -426,7 +424,6 @@ describe('a step 8 closed at boot (design §6, reconciliation)', () => {
     expect(w.state).toBe('running')
     expect(runSteps(w).session_server).toMatchObject({ status: 'failed', detail: CLOSED })
     expect(currentStep(w)).toMatchObject({ name: 'session_server', status: 'failed', detail: CLOSED })
-    expect(w.supervisor).toMatchObject({ state: 'serving' })
     // The earlier steps are still this run's: the close is the run's last row.
     expect(Object.keys(runSteps(w))).toContain('up')
 
@@ -646,7 +643,7 @@ describe('workspace.action: a stop\'s and a delete\'s sub-steps (Phase 6)', () =
     expect(ws(mid).state).toBe('running')
     expect(liveAction(ws(mid))).toMatchObject({ name: 'stop', last: { name: 'container', status: 'started' } })
     expect(statuses(mid)).toEqual({ session_server: 'done', container: 'started' })
-    expect(ws(mid).action!.steps.session_server!.detail).toContain('Nothing to do yet')
+    expect(ws(mid).action!.steps.session_server!.detail).toContain('No Claude Code session was running')
     const done = play([...CLONE_OK, ...STOP_OK])
     expect(ws(done).state).toBe('stopped')
     expect(liveAction(ws(done))).toBeNull()

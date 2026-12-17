@@ -2,7 +2,7 @@
 // What stands where Clone, Start or a Rebuild from stopped or failed would be
 // when Drydock is at its cap (design §1, frontend §9). Not the button
 // disabled: an action that cannot work is replaced by the one that can
-// (§6.6), and the one that can is Stop, on the cards under Running — which
+// (§6.1), and the one that can is Stop, on the cards under Running — which
 // sort the stoppable ones first. The numbers are the cap from GET
 // /api/workspaces and the count the stream keeps (lib/capacity.ts).
 import { computed } from 'vue'

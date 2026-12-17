@@ -2,8 +2,8 @@
 // /api/auth/session routes, GET /api/repos and its refresh, the workspace
 // routes (list, read, create, start, and Phase 6's stop, rebuild and delete,
 // a delete that sticks and its resume included), the four /api/secrets
-// routes with every refusal they can answer, GET /api/auth/claude and its
-// check (the identity half; the login half is null), the event stream with
+// routes with every refusal they can answer, the per-workspace Claude Code
+// presses and the web terminal, the event stream with
 // Last-Event-ID replay and `resync`, and the gate's behaviour for everything
 // else, shaped exactly as internal/api writes them — the same codes, the same
 // statuses, the same Retry-After, the same 401-before-404 ordering for an
@@ -17,7 +17,7 @@
 
 import { http, HttpResponse, sse, type HttpHandler } from 'msw'
 import type {
-  ActionView, ApiTokenMeta, ApprovalView, BuildLogBody, DiscoveryState, PortList, PortView, ProbeResult, HostDiskView, ResourcesView, HostSettingView, CatalogView, Device, IdentityState, IdentityView, InstallationView, PutSecretResult, RepoView, SecretMeta, SessionInfo, SessionView, Stale, StaleWorkspace, SupervisorView,
+  ActionView, ApiTokenMeta, ApprovalView, BuildLogBody, DiscoveryState, PortList, PortView, ProbeResult, HostDiskView, ResourcesView, HostSettingView, CatalogView, Device, InstallationView, PutSecretResult, RepoView, SecretMeta, SessionInfo, Stale, StaleWorkspace,
   MetaView, StepView, StreamEvent, Undeliverable, UndeliverableSecret, WorkspaceDetail, WorkspaceList, WorkspaceState, WorkspaceView,
 } from '../core/types'
 import { checkDescription, checkName, checkReach, checkValue, type SecretRefusal } from '../lib/secretRules'
@@ -143,56 +143,10 @@ export interface MockBackend {
    */
   refuseNextSecret: { status: number; code: string; message: string; detail?: string } | null
   /**
-   * Workspaces internal/secrets' StaleKind hook calls
-   * `needs_supervisor_restart`. Empty until Phase 5, as on the server.
-   */
-  staleRestart: string[]
-  /**
    * The delivery condition internal/secrets' snapshot holds: null while every
    * stored secret can be delivered. GET /api/secrets reports it as is.
    */
   undeliverable: Undeliverable | null
-  /**
-   * Phase 5's session supervisor: when true, a workspace that reaches
-   * running hands off at step 8 and its server plays starting → serving with
-   * an environment and `Capacity: 1/4`, the views carry `supervisor`,
-   * `session` and `environment_id`, and POST …/supervisor and GET …/logs
-   * answer. False (the specs' default) is a server older than Phase 5,
-   * whose views carry none of the three.
-   */
-  supervisor: boolean
-  /**
-   * How a session server restart's stop half fails, as internal/supervisor's
-   * Stop records it: `stop_failed` (Docker could not be asked) or
-   * `survived_kill` (the server outlived SIGKILL). The restart then writes
-   * degraded with that reason and its sentence, and starts nothing. Null
-   * (the default) restarts as usual.
-   */
-  supervisorStopFails: SupervisorStopFailure | null
-
-  /**
-   * The stored Claude identity internal/identity.Watch holds. Seeded ok and a
-   * month from expiry, so a spec about something else sees no banner; a spec
-   * moves it with `setIdentity`, which emits auth.identity as the watch does.
-   */
-  identity: IdentityView
-  /** How many POST /api/auth/claude/check requests arrived. */
-  identityChecks: number
-  /**
-   * The check running, as internal/identity.Watch runs one at a time: null
-   * when none, and `requested` when a POST is owed an answer. A POST while
-   * one runs does not join it — that check may have read the volume before
-   * the press — but asks for the check after it, `identityQueued`, which any
-   * number of POSTs share, as the watch's coalescer does. `auto` finishes a
-   * requested check at once; `manual` holds it for `finishIdentityCheck`.
-   */
-  identityCheck: { requested: boolean } | null
-  /** The check asked for while one was running: it starts as that one ends. */
-  identityQueued: { requested: boolean } | null
-  identityCheckMode: 'auto' | 'manual'
-  /** The watch has shut down: a check is refused 503 `unavailable`, as the watch's Trigger is once its group has stopped. */
-  identityWatchStopped: boolean
-
   /**
    * The web terminal's sign-in (per-workspace-claude design, stage 1), as
    * internal/terminal holds it: a synthetic screen, not Claude Code. `mine`
@@ -253,119 +207,6 @@ export interface MockPort extends PortView {
   retired: boolean
 }
 
-/**
- * A stored identity as the watch writes it: login details only beside a
- * login. As a real sign-in leaves them (2026-10-08): the access token about
- * eight hours out (past, when expired) and the login thirty days out —
- * `loginExpiresInMs` out when expiring. The two dates move independently, as
- * they do for real: `refreshed(view)` moves only the access token's.
- */
-export function identityView(state: IdentityState | null, loginExpiresInMs = 30 * 86400e3, accessExpiresInMs?: number): IdentityView {
-  const live = state === 'ok' || state === 'expiring' || state === 'expired'
-  const now = Date.now()
-  const access = accessExpiresInMs ?? (state === 'expired' ? -3600e3 : 8 * 3600e3)
-  return {
-    state,
-    account_email: live ? 'operator@example.invalid' : null,
-    expires_at: live ? new Date(now + access).toISOString() : null,
-    // 35 days, not 30: relativeTime turns "month" at exactly 30 days, so a
-    // spec reading this a moment after it was made under load flipped between
-    // "in 1 month" and "in 30 days". 35 is "in 1 month" with days to spare.
-    login_expires_at: live ? new Date(now + (state === 'expiring' ? loginExpiresInMs : 35 * 86400e3)).toISOString() : null,
-    logged_in_at: live ? new Date(now - 20 * 86400e3).toISOString() : null,
-    last_checked_at: state === null ? null : new Date(now - 60e3).toISOString(),
-    volume: 'drydock-claude-config',
-    check_error: null,
-  }
-}
-
-/**
- * The same login after a refresh: a new access token, its expiry `byMs`
- * later, and the login's own date untouched — what every eight hours of a
- * running session server looks like to the watch.
- */
-export function refreshed(view: IdentityView, byMs = 8 * 3600e3): IdentityView {
-  const base = view.expires_at !== null ? Date.parse(view.expires_at) : Date.now()
-  return { ...view, expires_at: new Date(base + byMs).toISOString() }
-}
-
-/** Stores a new identity and announces it, as a check that saw it would. */
-export function setIdentity(b: MockBackend, view: IdentityView): StreamEvent {
-  b.identity = view
-  const level = view.state === 'blanked' ? 'error' : view.state === 'expiring' ? 'warn' : 'info'
-  return emit(b, 'auth.identity', { level, message: `Claude identity: ${view.state}`, data: { identity: view } })
-}
-
-/** A check that could not read its inputs: the stored state stands. */
-export function failIdentityCheck(b: MockBackend, message = 'Could not check the Claude login: Docker did not answer. The last known state is kept.'): StreamEvent {
-  const check_error = { at: new Date().toISOString(), problem: 'docker', message }
-  b.identity = { ...b.identity, check_error, last_checked_at: check_error.at }
-  if (b.identityCheck !== null) b.identityCheck.requested = false // answered, as fail() is
-  return emit(b, 'auth.identity_check_failed', { level: 'warn', message, data: { check_error } })
-}
-
-/**
- * A check is asked for — the interval's (`requested` false) or a POST's. With
- * none running it begins; with one running it is queued to begin as that one
- * ends, never joined to it, and every request meanwhile shares the queued one.
- */
-export function startIdentityCheck(b: MockBackend, requested: boolean): void {
-  if (b.identityCheck === null) b.identityCheck = { requested }
-  else if (b.identityQueued === null) b.identityQueued = { requested }
-  else if (requested) b.identityQueued.requested = true
-}
-
-/**
- * The running check ends, exactly as internal/identity.Watch's does: it
- * stores what it `found` (the stored login, unchanged, by default) and
- * announces auth.identity only when the stored view changed or a standing
- * failure cleared; otherwise a check a POST asked for is answered by
- * auth.identity_checked, and the interval's says nothing. `'fail'` is a check
- * that could not read its inputs. A check queued behind it then begins —
- * held in `manual` mode, finished at once in `auto` if a POST asked for it.
- */
-export function finishIdentityCheck(b: MockBackend, found: IdentityView | 'fail' = b.identity): StreamEvent | null {
-  const run = b.identityCheck
-  if (run === null) throw new Error('finishIdentityCheck: no check is running')
-  let ev: StreamEvent | null = null
-  if (found === 'fail') {
-    ev = failIdentityCheck(b)
-  } else {
-    const prev = b.identity
-    const at = new Date().toISOString()
-    const next: IdentityView = { ...found, check_error: null, last_checked_at: at }
-    const changed = (['state', 'account_email', 'expires_at', 'login_expires_at', 'logged_in_at'] as const).some((k) => prev[k] !== next[k])
-    if (changed || prev.check_error !== null) {
-      run.requested = false
-      ev = setIdentity(b, next)
-    } else {
-      b.identity = next
-    }
-  }
-  if (run.requested) {
-    ev = emit(b, 'auth.identity_checked', { level: 'info', message: 'Checked the Claude login: nothing has changed.', data: { identity: b.identity } })
-  }
-  b.identityCheck = b.identityQueued
-  b.identityQueued = null
-  if (b.identityCheck?.requested && b.identityCheckMode === 'auto') scheduleIdentityCheck(b)
-  return ev
-}
-
-/** `auto` mode: the running check finishes on the next tick. */
-function scheduleIdentityCheck(b: MockBackend): void {
-  setTimeout(() => {
-    if (b.identityCheck !== null) finishIdentityCheck(b)
-  }, 0)
-}
-
-/** The interval's check: start to end, unrequested — silent unless something changed. */
-export function intervalIdentityCheck(b: MockBackend, found?: IdentityView | 'fail'): StreamEvent | null {
-  // A spec running the interval's check over a running one means a queue it is not driving.
-  if (b.identityCheck !== null) throw new Error('intervalIdentityCheck: a check is already running')
-  startIdentityCheck(b, false)
-  return finishIdentityCheck(b, found)
-}
-
 export interface MockSecret {
   name: string
   value: string
@@ -390,10 +231,6 @@ export interface MockWorkspace {
   steps: Record<string, StepView>
   /** The latest workspace.action event, as internal/workspace's view reads it; absent is none. */
   last_action?: ActionView | null
-  /** The latest supervisor.state and session.status, as the view reads them back. */
-  supervisor?: SupervisorView | null
-  session?: SessionView | null
-  environment_id?: string | null
   /** The host-access request it waits on (design §6), or none. */
   approval?: ApprovalView | null
   /** The latest failed up's build log the server holds (design §12); absent: none. */
@@ -520,16 +357,7 @@ function newBackendBare(now: number, overrides: Partial<MockBackend>): MockBacke
     version: 'dev',
     tokenValues: {},
     refuseNextSecret: null,
-    staleRestart: [],
     undeliverable: null,
-    identity: identityView('ok'),
-    identityChecks: 0,
-    identityCheck: null,
-    identityQueued: null,
-    identityCheckMode: 'auto',
-    identityWatchStopped: false,
-    supervisor: false,
-    supervisorStopFails: null,
     terminal: null,
     terminalInputs: [],
     terminalStreams: new Set(),
@@ -600,7 +428,7 @@ export function secretMeta(b: MockBackend, s: MockSecret): SecretMeta {
 
 /** The running workspaces a secret reaches, by kind — internal/secrets' `stale`. */
 function staleFor(b: MockBackend, s: MockSecret): Stale {
-  const out: Stale = { new_commands: [], needs_supervisor_restart: [] }
+  const out: Stale = { new_commands: [] }
   const running = Object.values(b.workspaces)
     .filter((w) => w.state === 'running' && (s.all_repos || s.grants.includes(w.repository_id)))
     .sort((x, y) => x.id.localeCompare(y.id))
@@ -609,8 +437,7 @@ function staleFor(b: MockBackend, s: MockSecret): Stale {
       workspace_id: w.id, repository_id: w.repository_id,
       full_name: b.repos.find((r) => r.id === w.repository_id)?.full_name ?? '',
     }
-    if (b.staleRestart.includes(w.id)) out.needs_supervisor_restart.push(sw)
-    else out.new_commands.push(sw)
+    out.new_commands.push(sw)
   }
   return out
 }
@@ -697,11 +524,6 @@ export function workspaceView(b: MockBackend, w: MockWorkspace): WorkspaceView {
     approval: w.approval ? structuredClone(w.approval) : null,
     ...(w.resources !== undefined ? { resources: structuredClone(w.resources) } : {}),
     ...(b.vscodeHost !== undefined ? { vscode: vscodeView(b.vscodeHost, w, b.repos.find((r) => r.id === w.repository_id)?.full_name ?? '') } : {}),
-    ...(b.supervisor ? {
-      supervisor: w.supervisor ? { ...w.supervisor } : null,
-      session: w.session ? { ...w.session } : null,
-      environment_id: w.environment_id ?? null,
-    } : {}),
   }
 }
 
@@ -835,12 +657,8 @@ export function endMockTerminal(b: MockBackend, reason: string, exit: number | n
   for (const f of b.terminalStreams) f({ terminal: view, screen: null })
   b.terminalStreams.clear()
   emit(b, 'terminal.ended', { message, data: { terminal: view } })
-  // A workspace's sign-in is checked by that workspace's own check: the
+  // The workspace's sign-in is checked by that workspace's own check: the
   // spec plays its events.
-  if (t.workspace_id !== undefined) return
-  const running = b.identityCheck !== null
-  startIdentityCheck(b, true)
-  if (!running && b.identityCheckMode === 'auto') scheduleIdentityCheck(b)
 }
 
 /** Every open screen stream ends with no last frame, as a sleeping phone's does. */
@@ -934,17 +752,6 @@ export function emit(
     const cur = b.workspaces[id]
     if (cur !== undefined) b.workspaces[id] = { ...cur, container_id: d.container_id }
   }
-  if (id !== undefined && kind === 'supervisor.state') {
-    const cur = b.workspaces[id]
-    if (cur !== undefined) b.workspaces[id] = { ...cur, supervisor: { ...(d as unknown as SupervisorView), at: ev.at } }
-  }
-  if (id !== undefined && kind === 'session.status') {
-    const cur = b.workspaces[id]
-    if (cur !== undefined) {
-      const env = typeof d.environment_id === 'string' ? d.environment_id : cur.environment_id ?? null
-      b.workspaces[id] = { ...cur, session: { ...(d as unknown as SessionView), at: ev.at }, environment_id: env }
-    }
-  }
   if (id !== undefined && kind === 'workspace.gone') {
     delete b.workspaces[id]
     // workspace.Remove retires its ports in the same commit; nothing is said
@@ -974,12 +781,11 @@ export function completeRefresh(b: MockBackend, ok = true): StreamEvent {
 }
 
 /** A job's kind, as a `workspace.job` event names it (internal/provision's Job* kinds). */
-export type JobKind = 'create' | 'start' | 'rebuild' | 'approve' | 'stop' | 'delete' | 'supervisor'
+export type JobKind = 'create' | 'start' | 'rebuild' | 'approve' | 'stop' | 'delete'
 
 /**
  * A job's events, in order. `outcome` is how it ends (absent: ok), and
- * `endAt` where its `workspace.job` goes when events follow the job's end —
- * a restarted session server goes on serving after the restart job returns.
+ * `endAt` where its `workspace.job` goes when events follow the job's end.
  * `schedule` adds the end, as internal/provision's launch does.
  */
 export type Script = Array<(at?: string) => void> & { outcome?: 'ok' | 'failed'; endAt?: number }
@@ -1013,7 +819,8 @@ export function cloneScript(
     ['allocate', null], ['clone', 'cloning'], ['resolve_config', null], ['credential_volume', null],
     ['broker_socket', null], ['up', 'building'], ['verify', null],
   ]
-  // Phase 2 stops at verify: session_server is Phase 5's supervisor.
+  // A run ends at verify: no Claude Code session starts on its own (the
+  // per-workspace mode's New session, which dev:mock does not script).
   return steps.run(out, plan, 'pending', failAt)
 }
 
@@ -1088,7 +895,7 @@ const DELETE_SUBSTEPS = ['session_server', 'containers', 'broker_socket', 'files
 
 /** What a sub-step says when it fails: lifecycle.go's `workspace.Public` sentences. */
 const ACTION_FAILED: Record<string, string> = {
-  session_server: 'Drydock could not stop the session server.',
+  session_server: 'Drydock could not end the Claude Code session.',
   container: "docker could not stop the workspace's container.",
   containers: "A container carrying the workspace's label is still there.",
   broker_socket: "Drydock could not close the workspace's GitHub access socket.",
@@ -1097,11 +904,7 @@ const ACTION_FAILED: Record<string, string> = {
 
 /** The note a sub-step that did nothing, or something worth saying, ends `done` with. */
 function actionNote(b: MockBackend, id: string, step: string): string | undefined {
-  if (step === 'session_server') {
-    return b.supervisor
-      ? 'Stopped the session server, SIGTERM first, so its environment is kept for the next start.'
-      : 'Nothing to do yet: the Claude Code session server arrives with Claude support.'
-  }
+  if (step === 'session_server') return "No Claude Code session was running. The workspace's terminals were closed."
   if (step === 'containers') return b.workspaces[id]?.container_id ? 'Removed its container.' : 'No container to remove.'
   return undefined
 }
@@ -1132,7 +935,6 @@ export function stopScript(b: MockBackend, id: string, failAt?: string): Script 
       return failed(out)
     }
     out.push(steps.action('stop', sub, 'done', actionNote(b, id, sub)))
-    if (sub === 'session_server' && b.supervisor) out.push(steps.supervisor('exited', 'stopped', 'The session server was stopped.'))
   }
   out.push(steps.state('stopped', { from: 'running' }, 'Stopped.'))
   return out
@@ -1221,39 +1023,6 @@ class ScriptSteps {
     }
   }
 
-  supervisor(state: string, reason: string, detail: string, level: StreamEvent['level'] = 'info') {
-    return (at?: string) => {
-      const prev = this.b.workspaces[this.id]?.supervisor
-      emit(this.b, 'supervisor.state', {
-        workspace_id: this.id, level, message: detail || `The session server is ${state}.`,
-        data: { state, from: prev?.state ?? '', reason, detail, restart_count: prev?.restart_count ?? 0 },
-        ...(at ? { at } : {}),
-      })
-    }
-  }
-
-  session(used: number) {
-    return (at?: string) => {
-      const env = mockEnvironmentId(this.id)
-      emit(this.b, 'session.status', {
-        workspace_id: this.id, message: `Capacity ${used}/4.`,
-        data: { environment_id: env, url: `https://claude.ai/code?environment=${env}`, capacity_used: used, capacity_total: 4, sessions: used },
-        ...(at ? { at } : {}),
-      })
-    }
-  }
-
-  /** §6 step 8 and §8: the hand-off, then the server starting and serving. */
-  serve(out: Array<(at?: string) => void>): void {
-    out.push(
-      this.step('session_server', 'started'),
-      this.step('session_server', 'done', 'Handed to the session supervisor, which starts the Claude Code session server.'),
-      this.supervisor('starting', 'launching', 'Starting the session server.'),
-      this.supervisor('serving', 'connected', ''),
-      this.session(1),
-    )
-  }
-
   run(
     out: Array<(at?: string) => void>, plan: Array<[string, WorkspaceState | null]>, from: WorkspaceState, failAt?: string,
   ): Script {
@@ -1292,41 +1061,8 @@ class ScriptSteps {
       out.push(this.step(name, 'done'))
     }
     out.push(this.state('running', { from, container_id: mockContainerId(this.id) }, 'Running.'))
-    if (this.b.supervisor) this.serve(out)
     return out
   }
-}
-
-/** The environment a mock workspace's server advertises: stable per workspace, as the real one is. */
-export function mockEnvironmentId(id: string): string {
-  return `env_01${id.slice(-12).replace(/[^A-Za-z0-9]/g, '')}`
-}
-
-export type SupervisorStopFailure = 'stop_failed' | 'survived_kill'
-
-/** internal/supervisor's stopFailedSentence, word for word. */
-export const STOP_FAILED_SENTENCE: Record<SupervisorStopFailure, string> = {
-  stop_failed: 'Drydock could not stop the session server: Docker did not answer when asked to signal it or whether it had exited, so it may still be running. Ask again once Docker answers.',
-  survived_kill: 'The session server was still running after SIGKILL, so Drydock could not stop it, and it may still hold the workspace\'s environment. Only its container going ends it: Rebuild the workspace to replace the container; the clone is kept.',
-}
-
-/**
- * A session server restart (POST …/supervisor), as internal/supervisor's
- * Restart writes it: the old server stopped, then the new one starting —
- * where the restart job ends (`endAt`) — and serving; or, when its stop
- * fails (`supervisorStopFails`), degraded with the failure's reason, nothing
- * started, and the job failed.
- */
-export function supervisorScript(b: MockBackend, id: string): Script {
-  const steps = new ScriptSteps(b, id)
-  const fails = b.supervisorStopFails
-  if (fails !== null) return failed([steps.supervisor('degraded', fails, STOP_FAILED_SENTENCE[fails], 'error')])
-  return Object.assign([
-    steps.supervisor('exited', 'stopped', 'The session server was stopped.'),
-    steps.supervisor('starting', 'launching', 'Starting the session server.'),
-    steps.supervisor('serving', 'connected', ''),
-    steps.session(1),
-  ], { endAt: 2 })
 }
 
 /**
@@ -1889,22 +1625,6 @@ export function handlersFor(b: MockBackend): HttpHandler[] {
       return HttpResponse.json({}, { status: 202 })
     }),
 
-    // Phase 5 (internal/api/supervisor_routes.go): start or restart the
-    // session server, on a running workspace with nothing in flight.
-    http.post('/api/workspaces/:id/supervisor', ({ request, params }) => {
-      record(request)
-      if (!b.signedIn) return unauthenticated()
-      const id = String(params.id)
-      const w = b.workspaces[id]
-      if (w === undefined) return envelope(404, 'not_found', 'There is no such workspace.')
-      if (!b.supervisor) return envelope(501, 'not_implemented', 'Not implemented.')
-      if (w.state !== 'running' || b.jobs[id] !== undefined) {
-        return envelope(409, 'in_progress', 'The session server can be restarted only on a running workspace with nothing else in progress.')
-      }
-      schedule(b, id, supervisorScript(b, id), 'supervisor')
-      return HttpResponse.json({}, { status: 202 })
-    }),
-
     // The per-workspace mode's presses (internal/api/claude_routes.go):
     // accepted on a running workspace, and nothing scripted after them — a
     // test plays the events it means.
@@ -1920,7 +1640,6 @@ export function handlersFor(b: MockBackend): HttpHandler[] {
       return HttpResponse.json({}, { status: 202 })
     })),
 
-    // The session server's log: redacted lines, in memory on the server.
     // Design §12's build log: what the server holds of the latest failed up.
     http.get('/api/workspaces/:id/build-log', ({ request, params }) => {
       record(request)
@@ -1928,25 +1647,6 @@ export function handlersFor(b: MockBackend): HttpHandler[] {
       const w = b.workspaces[String(params.id)]
       if (w === undefined) return envelope(404, 'not_found', 'There is no such workspace.')
       return HttpResponse.json(w.buildLog ?? { lines: [], at: null, held: false })
-    }),
-
-    http.get('/api/workspaces/:id/logs', ({ request, params }) => {
-      record(request)
-      if (!b.signedIn) return unauthenticated()
-      const id = String(params.id)
-      const w = b.workspaces[id]
-      if (w === undefined) return envelope(404, 'not_found', 'There is no such workspace.')
-      if (!b.supervisor || !w.supervisor) return HttpResponse.json({ lines: [], truncated: false, held: false })
-      const at = w.supervisor.at
-      const env = mockEnvironmentId(id)
-      const text = [
-        '— Starting the session server.', 'Remote Control v2.1.289', 'Spawn mode: worktree',
-        'Max concurrent sessions: 4', `Environment ID: ${env}`, '·✔︎· Connected · repo',
-        '    Capacity: 1/4 · New sessions will be created in an isolated worktree',
-        `Continue coding in the Claude mobile app or https://claude.ai/code?environment=${env}`,
-        'token in output: [redacted]',
-      ]
-      return HttpResponse.json({ lines: text.map((t, i) => ({ n: i + 1, at, text: t })), truncated: false, held: true })
     }),
 
     // Rebuild is start's run with --remove-existing-container: from step 3,
@@ -2184,13 +1884,6 @@ export function handlersFor(b: MockBackend): HttpHandler[] {
       return HttpResponse.json(result)
     }),
 
-    // The Claude identity (design §7.3), internal/api/claude_routes.go.
-    http.get('/api/auth/claude', ({ request }) => {
-      record(request)
-      if (!b.signedIn) return unauthenticated()
-      return HttpResponse.json({ identity: b.identity }, { headers: { 'Cache-Control': 'no-store' } })
-    }),
-
     // The web terminal (internal/api terminal_routes.go), with a synthetic
     // screen: Enter at the style, then a link and a code prompt, then a
     // prompt that /exit ends.
@@ -2251,9 +1944,6 @@ export function handlersFor(b: MockBackend): HttpHandler[] {
       if (t.lines[0]!.includes('text style') && (key === 'enter' || type === 'line')) {
         t.lines = ['Open this link to sign in:', 'https://claude.com/cai/oauth/authorize?mock=1', 'Paste code here if prompted >']
       } else if (type === 'line' && t.lines[0]!.startsWith('Open this link')) {
-        // Any code signs in, but `console`, which stands for an Anthropic
-        // Console (API key) login: it leaves no claude.ai login (S6).
-        if (body !== 'console') b.identity = identityView('ok')
         t.lines = ['Login successful.', '[mock] Type /exit to leave.', '>']
       } else if (type === 'line' && body === '/exit') {
         endMockTerminal(b, 'exited', 0)
@@ -2278,21 +1968,6 @@ export function handlersFor(b: MockBackend): HttpHandler[] {
       if (!b.signedIn) return unauthenticated()
       if (b.terminal === null || b.terminal.id !== params.tid) return envelope(404, 'not_found', 'No such terminal.')
       if (!b.holdTerminalEnd) endMockTerminal(b, 'closed')
-      return HttpResponse.json({}, { status: 202 })
-    }),
-
-    // A check reads the stored login again and answers the request as the
-    // watch does after a 202 (finishIdentityCheck): auth.identity only for a
-    // change, auth.identity_checked for none. A POST while a check runs is
-    // answered by the check after it; `manual` holds the check for the spec.
-    http.post('/api/auth/claude/check', ({ request }) => {
-      record(request)
-      if (!b.signedIn) return unauthenticated()
-      b.identityChecks++
-      if (b.identityWatchStopped) return envelope(503, 'unavailable', 'Drydock is shutting down.')
-      const running = b.identityCheck !== null
-      startIdentityCheck(b, true)
-      if (!running && b.identityCheckMode === 'auto') scheduleIdentityCheck(b)
       return HttpResponse.json({}, { status: 202 })
     }),
 
@@ -2374,7 +2049,7 @@ export function handlersFor(b: MockBackend): HttpHandler[] {
       const value = kept ? cur!.value : String(parsed.value)
       const res: PutSecretResult = {
         created: cur === undefined, rotated: false,
-        stale: { new_commands: [], needs_supervisor_restart: [] },
+        stale: { new_commands: [] },
         secret: undefined as unknown as SecretMeta,
       }
       if (cur === undefined) {
@@ -2392,7 +2067,7 @@ export function handlersFor(b: MockBackend): HttpHandler[] {
       if (res.created) {
         emit(b, 'secret.created', { message: `Stored the secret ${name}. It is granted to nothing yet.`, data: { secret: res.secret } })
       } else if (res.rotated) {
-        const n = res.stale.new_commands.length + res.stale.needs_supervisor_restart.length
+        const n = res.stale.new_commands.length
         emit(b, 'secret.rotated', { message: `Rotated the secret ${name}; ${n} running workspaces hold it.`, data: { secret: res.secret, stale: res.stale } })
       } else {
         emit(b, 'secret.updated', { message: `Updated the reach and description of the secret ${name}; its value is unchanged.`, data: { secret: res.secret } })
@@ -2407,7 +2082,7 @@ export function handlersFor(b: MockBackend): HttpHandler[] {
     http.get('/api/meta', ({ request }) => {
       record(request)
       if (!b.signedIn) return unauthenticated()
-      const body: MetaView = { version: b.version, api: 1, claude_mode: 'shared' }
+      const body: MetaView = { version: b.version, api: 1 }
       return HttpResponse.json({ ...body, credential: { kind: 'session', label: '', scopes: ['read', 'lifecycle', 'approve', 'session'], expires_at: new Date(Date.now() + 86400e3).toISOString() } })
     }),
 

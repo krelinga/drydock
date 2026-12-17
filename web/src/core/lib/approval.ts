@@ -24,7 +24,7 @@ export const APPROVAL_TITLE = { lead: 'Needs approval:', rest: 'this configurati
 export const APPROVAL_INTRO =
   "Approving lets this repository's dev container reach this server, as the drydock user or as root. With --network host, it also reaches services on the server's loopback. " +
   'Anything running in the container — an agent included — can then use it, without changing the configuration again. ' +
-  'Workspaces share one Claude Code configuration, so while this one runs, the agent in every other running workspace can very likely reach the server too.'
+  "Workspaces are one trust domain: every one is signed in to the same Claude account, and an agent holding that account's sign-in can take over another workspace's Claude Code session and send its agent turns. So while this one runs, the agent in every other running workspace can likely reach the server through it."
 
 /** `privileged`, new or changed: the container runs as root on the host. */
 export const PRIVILEGED_SENTENCE =

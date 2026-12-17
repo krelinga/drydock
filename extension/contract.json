@@ -1,5 +1,5 @@
 {
-  "$comment": "What the extension relies on (vscode-extension §9.1). internal/api's TestExtensionContract holds every route here to api.Table (name, method, pattern) and every kind to the event registry with scope read. The client (src/client.ts) sends nothing to a path no route here matches. A change the server makes to one of these is an `api` bump (internal/api APIVersion), or the route or kind is kept.",
+  "$comment": "What the extension relies on (vscode-extension §9.1). internal/api's TestExtensionContract holds every route here to api.Table (name, method, pattern) and every kind to the event registry with scope read. The client (src/client.ts) sends nothing to a path no route here matches. A change the server makes to one of these is an `api` bump (internal/api APIVersion), or the route or kind is kept; the one exception is removing a kind here that the server's only Claude Code mode never emits, which needs no bump: a released extension paired with a server still running the retired mode did receive it, and this extension no longer reads it, so the contract stops promising only what the server no longer sends.",
   "routes": [
     { "name": "meta.read", "method": "GET", "pattern": "/api/meta" },
     { "name": "auth.token.delete", "method": "DELETE", "pattern": "/api/auth/token" },
@@ -25,8 +25,6 @@
     "workspace.claude",
     "workspace.claude_checked",
     "config.approved",
-    "supervisor.state",
-    "session.status",
     "repo.refreshed",
     "repo.refresh_failed",
     "repo.removed"

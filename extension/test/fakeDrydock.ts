@@ -39,8 +39,6 @@ export class FakeDrydock {
   api = 1
   version = 'v0.12.2'
   scopes = ['read', 'lifecycle', 'approve', 'self']
-  /** GET /api/meta's `claude_mode`; undefined leaves the field out, as an older server does. */
-  claudeMode: string | undefined = undefined
   /** When set, an approval's events are left for the spec to emit: the stream lagging the 202. */
   holdApproveEvents = false
   /** The request the server holds (what the approve route checks a hash against), or null. */
@@ -82,8 +80,7 @@ export class FakeDrydock {
     const path = new URL(req.url).pathname
     if (req.method === 'GET') {
       if (path === '/api/meta') {
-        return jsonResponse(200, { version: this.version, api: this.api, credential: { kind: 'token', label: 'VS Code', scopes: this.scopes, expires_at: '2099-01-01T00:00:00Z' },
-          ...(this.claudeMode !== undefined ? { claude_mode: this.claudeMode } : {}) })
+        return jsonResponse(200, { version: this.version, api: this.api, credential: { kind: 'token', label: 'VS Code', scopes: this.scopes, expires_at: '2099-01-01T00:00:00Z' } })
       }
       if (path === '/api/repos') return jsonResponse(200, this.catalog)
       if (path === '/api/workspaces') {
@@ -136,14 +133,12 @@ export class FakeDrydock {
   }
 
   /**
-   * The per-workspace mode's presses (internal/api claude_routes.go): 409
-   * claude_shared outside that mode; a session press refused as the server
-   * refuses it, else 202 and, unless held, the session's workspace.claude then
+   * A workspace's Claude presses (internal/api claude_routes.go): a session
+   * press refused as the server refuses it, else 202 and, unless held, the session's workspace.claude then
    * its workspace.job; a check's verdict as workspace.claude.
    */
   private claudePress(method: string, id: string, what: string): HttpResponse {
     if (!this.scopes.includes('lifecycle')) return errorResponse(403, 'forbidden_scope')
-    if (this.claudeMode !== 'per-workspace') return errorResponse(409, 'claude_shared')
     const v = this.workspaces.find((w) => w.id === id)
     if (v === undefined) return errorResponse(404, 'not_found')
     if (v.state !== 'running') return errorResponse(409, 'not_running')
@@ -176,16 +171,15 @@ export class FakeDrydock {
   }
 }
 
-/** A per-workspace workspace's claude, signed in with no session yet. */
+/** A workspace's claude, signed in with no session yet. */
 export const CLAUDE_SIGNED_IN: ClaudeView = {
   signin: 'signed_in', signin_checked_at: at(1), session: 'none', session_started_at: null, session_detail: null,
   version: '2.1.289', version_fallback: false, secrets_changed: false,
 }
 
-/** The fake in the per-workspace mode, its one workspace running with `claude`. */
-export function perWorkspace(f: FlowWorld, claude: Partial<ClaudeView> = {}): void {
-  f.server.claudeMode = 'per-workspace'
-  f.server.workspaces[0] = { ...f.server.workspaces[0]!, supervisor: null, claude: { ...CLAUDE_SIGNED_IN, ...claude } } as WorkspaceView
+/** The fake's one workspace running with `claude`. */
+export function withClaude(f: FlowWorld, claude: Partial<ClaudeView> = {}): void {
+  f.server.workspaces[0] = { ...f.server.workspaces[0]!, claude: { ...CLAUDE_SIGNED_IN, ...claude } }
 }
 
 export interface FlowWorld extends FlowDeps {
