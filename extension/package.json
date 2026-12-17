@@ -72,6 +72,26 @@
         "icon": "$(close)"
       },
       {
+        "command": "drydock.checkClaudeSignIn",
+        "title": "Check Claude Sign-in",
+        "category": "Drydock"
+      },
+      {
+        "command": "drydock.newClaudeSession",
+        "title": "New Claude Session",
+        "category": "Drydock"
+      },
+      {
+        "command": "drydock.endClaudeSession",
+        "title": "End Claude Session",
+        "category": "Drydock"
+      },
+      {
+        "command": "drydock.restartClaudeSession",
+        "title": "Restart Claude Session",
+        "category": "Drydock"
+      },
+      {
         "command": "drydock.signIn",
         "title": "Sign In",
         "category": "Drydock"
@@ -138,6 +158,24 @@
       }
     ],
     "menus": {
+      "commandPalette": [
+        {
+          "command": "drydock.checkClaudeSignIn",
+          "when": "!drydock.claudeShared && !drydock.claudeKnown || drydock.claudeCheck"
+        },
+        {
+          "command": "drydock.newClaudeSession",
+          "when": "!drydock.claudeShared && !drydock.claudeKnown || drydock.claudeNew"
+        },
+        {
+          "command": "drydock.endClaudeSession",
+          "when": "!drydock.claudeShared && !drydock.claudeKnown || drydock.claudeEnd"
+        },
+        {
+          "command": "drydock.restartClaudeSession",
+          "when": "!drydock.claudeShared && !drydock.claudeKnown || drydock.claudeRestart"
+        }
+      ],
       "view/title": [
         {
           "command": "drydock.go",
@@ -153,13 +191,33 @@
       "view/item/context": [
         {
           "command": "drydock.connect",
-          "when": "view == drydock.workspaces && viewItem == workspace.running",
+          "when": "view == drydock.workspaces && viewItem =~ /^workspace\\.running( |$)/",
           "group": "inline"
         },
         {
           "command": "drydock.reviewApproval",
           "when": "view == drydock.workspaces && viewItem == workspace.needsApproval",
           "group": "inline"
+        },
+        {
+          "command": "drydock.checkClaudeSignIn",
+          "when": "view == drydock.workspaces && viewItem =~ / claude\\.check( |$)/",
+          "group": "claude@1"
+        },
+        {
+          "command": "drydock.newClaudeSession",
+          "when": "view == drydock.workspaces && viewItem =~ / claude\\.new( |$)/",
+          "group": "claude@2"
+        },
+        {
+          "command": "drydock.endClaudeSession",
+          "when": "view == drydock.workspaces && viewItem =~ / claude\\.end( |$)/",
+          "group": "claude@3"
+        },
+        {
+          "command": "drydock.restartClaudeSession",
+          "when": "view == drydock.workspaces && viewItem =~ / claude\\.restart( |$)/",
+          "group": "claude@4"
         },
         {
           "command": "drydock.openInBrowser",

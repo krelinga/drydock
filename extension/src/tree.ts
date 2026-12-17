@@ -7,13 +7,17 @@
 // connects (§8 rule 2): Enter on a running workspace connects, on any other
 // opens its page in Drydock. A repository has no default command; its
 // context menu's *Clone…* runs `drydock.clone`, which asks for itself which
-// repository. `contextValue` drives the menus (package.json).
+// repository. `contextValue` drives the menus (package.json): a running
+// workspace's is `workspace.running`, followed in the per-workspace mode by
+// ` claude.<press>` for each Claude press it offers now (claude.ts), so its
+// context menu lists exactly those; each asks for its workspace again (rule 2).
 
 import { WORKSPACE_STEPS } from '../../web/src/core/types'
 import { capacity } from '../../web/src/core/lib/capacity'
 import { cardStatus, stepTitle } from '../../web/src/core/lib/workspaceCard'
 import { repoHeld, runSteps, vscodeSSHHost, workspaceForRepo, type Entities, type Workspace } from '../../web/src/core/reducer'
 import { atCap, perWorkspaceCard, pickText } from './hub'
+import { claudePresses } from './claude'
 
 export interface TreeNode {
   /** Stable across renders. */
@@ -58,7 +62,8 @@ export function workspaceNodes(e: Entities, perWorkspace = false): TreeNode[] {
         tooltip: [s.note, w.branch !== null ? `Branch ${pickText(w.branch)}` : null, running && host !== null ? `Connects over SSH to ${pickText(host)}` : null]
           .filter((x) => x !== null).join('\n') || undefined,
         icon: running ? 'vm-running' : w.state === 'failed' ? 'vm-outline' : 'vm',
-        contextValue: w.approval !== null && w.state === 'stopped' ? 'workspace.needsApproval' : `workspace.${w.state}`,
+        contextValue: w.approval !== null && w.state === 'stopped' ? 'workspace.needsApproval'
+          : [`workspace.${w.state}`, ...claudePresses(w, e, perWorkspace).map((p) => `claude.${p}`)].join(' '),
         // Opening the review document reads; it never approves (§10.4).
         command: running ? { id: 'drydock.connect', arg: w.id }
           : w.approval !== null && w.state === 'stopped' ? { id: 'drydock.reviewApproval', arg: w.id }

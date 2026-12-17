@@ -6,7 +6,7 @@
 // the same shapes.
 
 import { CLONE_OK, WS, catalogBody, wsView } from '../../web/src/core/reducer.fixtures'
-import type { CatalogView, StreamEvent, WorkspaceView } from '../../web/src/core/types'
+import type { CatalogView, ClaudeView, StreamEvent, WorkspaceView } from '../../web/src/core/types'
 import { DrydockClient } from '../src/client'
 import { CredentialStore } from '../src/credential'
 import { Live } from '../src/live'
@@ -46,6 +46,13 @@ export class FakeDrydock {
   /** The request the server holds (what the approve route checks a hash against), or null. */
   pending: { id: string; hash: string } | null = null
   nextId = 100
+  /** Every Claude press the server accepted. */
+  claudePresses: Array<{ method: string; id: string; what: string }> = []
+  /** When set, an accepted Claude press's events wait for `releaseClaude`: the stream lagging the 202. */
+  holdClaudeEvents = false
+  heldClaude: StreamEvent[] = []
+  /** What a check finds. */
+  checkVerdict = 'signed_in'
   /** What a POST /api/workspaces writes to the stream: the create's own state event, by default. */
   onCreate: (repoId: number) => StreamEvent[] = (repoId) => [event(this.nextId++, 'workspace.state', NEW_WS, { state: 'pending', repository_id: repoId, branch: 'main' })]
 
@@ -118,6 +125,8 @@ export class FakeDrydock {
       queueMicrotask(() => this.emit(event(this.nextId++, 'workspace.state', id, { state: 'stopped', from: 'stopped', detail: 'declined' })))
       return jsonResponse(202, {})
     }
+    const cl = /^\/api\/workspaces\/([^/]+)\/(claude\/check|session|session\/restart)$/.exec(path)
+    if (cl) return this.claudePress(req.method, cl[1]!, cl[2]!)
     if (req.method === 'DELETE' && path === '/api/auth/token') return { status: 204, headers: { get: () => null }, text: async () => '' }
     if (req.method === 'POST' && path === '/api/repos/refresh') {
       queueMicrotask(() => this.emit(event(this.nextId++, 'repo.refreshed', undefined, { count: 2, added: 0, removed: 0 })))
@@ -125,6 +134,58 @@ export class FakeDrydock {
     }
     return errorResponse(404, 'not_found')
   }
+
+  /**
+   * The per-workspace mode's presses (internal/api claude_routes.go): 409
+   * claude_shared outside that mode; a session press refused as the server
+   * refuses it, else 202 and, unless held, the session's workspace.claude then
+   * its workspace.job; a check's verdict as workspace.claude.
+   */
+  private claudePress(method: string, id: string, what: string): HttpResponse {
+    if (!this.scopes.includes('lifecycle')) return errorResponse(403, 'forbidden_scope')
+    if (this.claudeMode !== 'per-workspace') return errorResponse(409, 'claude_shared')
+    const v = this.workspaces.find((w) => w.id === id)
+    if (v === undefined) return errorResponse(404, 'not_found')
+    if (v.state !== 'running') return errorResponse(409, 'not_running')
+    const c: ClaudeView = v.claude ?? { ...CLAUDE_SIGNED_IN }
+    const kind = what === 'claude/check' ? null
+      : what === 'session/restart' ? 'session_restart' : method === 'DELETE' ? 'session_end' : 'session_new'
+    if (kind === 'session_new' || kind === 'session_restart') {
+      if (c.signin !== 'signed_in') return errorResponse(409, 'not_signed_in')
+      if (kind === 'session_new' && c.session === 'running') return errorResponse(409, 'in_progress')
+      if (kind === 'session_restart' && c.session_started_at === null) return errorResponse(409, 'no_session')
+    }
+    this.claudePresses.push({ method, id, what })
+    const next: ClaudeView = kind === null ? { ...c, signin: this.checkVerdict, signin_checked_at: at(this.nextId % 60) }
+      : kind === 'session_end' ? { ...c, session: 'none' }
+      : { ...c, session: 'running', session_started_at: c.session_started_at ?? at(this.nextId % 60) }
+    v.claude = next
+    const events = kind === null
+      ? [event(this.nextId++, 'workspace.claude', id, { claude: next })]
+      : [event(this.nextId++, 'workspace.claude', id, { claude: next }), event(this.nextId++, 'workspace.job', id, { kind, outcome: 'ok' })]
+    if (this.holdClaudeEvents) this.heldClaude.push(...events)
+    else queueMicrotask(() => this.emit(...events))
+    return jsonResponse(202, {})
+  }
+
+  /** Writes the events a held press left. */
+  releaseClaude(): void {
+    const evs = this.heldClaude
+    this.heldClaude = []
+    this.emit(...evs)
+  }
+}
+
+/** A per-workspace workspace's claude, signed in with no session yet. */
+export const CLAUDE_SIGNED_IN: ClaudeView = {
+  signin: 'signed_in', signin_checked_at: at(1), session: 'none', session_started_at: null, session_detail: null,
+  version: '2.1.289', version_fallback: false, secrets_changed: false,
+}
+
+/** The fake in the per-workspace mode, its one workspace running with `claude`. */
+export function perWorkspace(f: FlowWorld, claude: Partial<ClaudeView> = {}): void {
+  f.server.claudeMode = 'per-workspace'
+  f.server.workspaces[0] = { ...f.server.workspaces[0]!, supervisor: null, claude: { ...CLAUDE_SIGNED_IN, ...claude } } as WorkspaceView
 }
 
 export interface FlowWorld extends FlowDeps {

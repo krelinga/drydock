@@ -79,6 +79,22 @@ Drydock; and *Repositories* without a workspace, cloned from the context menu. A
 the stream. Only `drydock.connect` and `drydock.openInBrowser` take a workspace id (`takesId`),
 from a tree item or its node; a mutating command never does.
 
+The per-workspace mode's Claude presses (`src/claude.ts`, the owner's decision of 2026-12-17):
+*Check Claude Sign-in*, *New*, *End* and *Restart Claude Session*, the web card's presses on the
+same routes (contracted) and under the web store's mark keys. A press is offered only where it can
+work: in that mode, on a running workspace, Check always and New, End and Restart exactly when
+core's `claudeCard` shows them. That one rule (`claudePresses`) drives the pick, which lists only
+the workspaces offering the press; the *Workspaces* tree's context menu, through `contextValue`
+(`workspace.running claude.check claude.new …`); and the palette, through context keys the adapter
+sets (`claudeContext`): listed while the window knows nothing yet, and once its stream is live only
+when some workspace offers it. In the shared mode each is refused with one sentence before any pick,
+and hidden from the palette once the handshake says so. They are mutating (rule 1), take no id (the
+operator picks, even from the context menu), and End and Restart confirm in a modal. A session
+press settles on its `workspace.job`, Check on its `workspace.claude` or `workspace.claude_checked`
+(never a periodic check's), in a progress notification; then the card's line is said. A refusal is
+core's sentence for its code, `409 not_signed_in` with *Open in Drydock*, where *Sign in* is. The
+extension shows no sign-in state of its own beyond the card's text.
+
 ## Rules the code holds (design §4, §8)
 
 - **The token is bound to its origin.** `src/credential.ts` stores `{origin, token}` in

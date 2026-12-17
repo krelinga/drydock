@@ -10,6 +10,10 @@
     { "name": "workspaces.read", "method": "GET", "pattern": "/api/workspaces/{id}" },
     { "name": "workspaces.approve", "method": "POST", "pattern": "/api/workspaces/{id}/config-approval" },
     { "name": "workspaces.decline", "method": "DELETE", "pattern": "/api/workspaces/{id}/config-approval" },
+    { "name": "workspaces.claude.check", "method": "POST", "pattern": "/api/workspaces/{id}/claude/check" },
+    { "name": "workspaces.session.new", "method": "POST", "pattern": "/api/workspaces/{id}/session" },
+    { "name": "workspaces.session.end", "method": "DELETE", "pattern": "/api/workspaces/{id}/session" },
+    { "name": "workspaces.session.restart", "method": "POST", "pattern": "/api/workspaces/{id}/session/restart" },
     { "name": "events.stream", "method": "GET", "pattern": "/api/events" }
   ],
   "kinds": [
@@ -18,6 +22,8 @@
     "workspace.action",
     "workspace.gone",
     "workspace.job",
+    "workspace.claude",
+    "workspace.claude_checked",
     "config.approved",
     "supervisor.state",
     "session.status",

@@ -280,8 +280,30 @@ Every action is a command with id `drydock.<verb>`, category *Drydock*, listed i
 | `drydock.delete` | E2 | Pick, then an input box that must receive the repository's full name, compared exactly and sent as `?confirm=` (overall §13.5's one friction). |
 | `drydock.showBuildLog` / `drydock.showSessionLog` | E2 | `GET …/build-log`, `GET …/logs?tail=n` into a read-only virtual document. |
 | `drydock.checkClaudeLogin` | E2 | `POST /api/auth/claude/check`, settled by `settlesCheck`. |
+| `drydock.checkClaudeSignIn` — *Check Claude Sign-in* | built (owner, 2026-12-17) | The per-workspace mode's *Check now*: pick a running workspace → `POST /api/workspaces/{id}/claude/check`, settled by `settlesClaudeCheck` (its `workspace.claude` or `workspace.claude_checked`, never a periodic check's). |
+| `drydock.newClaudeSession` / `endClaudeSession` / `restartClaudeSession` — *New*, *End*, *Restart Claude Session* | built (owner, 2026-12-17) | The per-workspace mode's session presses: pick a workspace offering the press → `POST`/`DELETE …/session`, `POST …/session/restart`; End and Restart confirm in a modal (§8 rule 4). Settled by the job's `workspace.job` (`settlesJobOr`, `OVER.session`). See *The per-workspace mode's Claude presses* below. |
 | `drydock.signInToClaude` | E3 | §10.3. |
 | `drydock.ports…` | E3 | List, enable, disable, open (§10.3). |
+
+**The per-workspace mode's Claude presses** (owner's decision, 2026-12-17, so a VS Code-first flow
+needs the web UI only to sign in). The four routes are `lifecycle`-scoped and contracted; the
+commands are `src/claude.ts`. What is offered comes from one rule, `claudePresses`: nothing outside
+the per-workspace mode (`GET /api/meta`'s `claude_mode`, or a view carrying `claude`) or on a
+workspace that is not running; there, Check always, and New, End and Restart exactly when core's
+`claudeCard` shows them on the web card. It drives three surfaces. The **pick** lists only the
+workspaces offering the press, and with none the command says why rather than showing an empty or
+disabled list. The **tree's context menu** reads `contextValue`, which carries ` claude.<press>`
+for each press the workspace offers (`workspace.running claude.check claude.new`), and the command
+still asks for its workspace (rule 2). The **palette** reads context keys the adapter sets from
+`claudeContext`: a press is listed while the window knows nothing yet (no live stream: hiding it
+then would hide it until the operator opened the hub or the tree), and once the stream is live, only
+when some workspace offers it. In the shared mode each command is refused with one sentence before
+any pick (*This Drydock shares one Claude Code login across every workspace…*), and hidden from the
+palette once the handshake says so. A press settles as the web card's does, under the same mark
+keys, in a progress notification, then the card's line is said; a refusal is core's sentence for
+its code, `409 not_signed_in` with *Open in Drydock*, since *Sign in* is the web terminal, which no
+token reaches. The extension shows no sign-in state as a feature of its own (owner): the card's
+words in the tree and the line after a press are all.
 
 ### 6.2  Keyboard: one default binding, conflicts tested
 
@@ -361,7 +383,7 @@ Instead, *Connect* checks `vscode.extensions.getExtension('ms-vscode-remote.remo
 1. **Primary control: outside an allowlist of window kinds, the extension does not mutate.** Each window's local extension host runs its own instance of our extension, and a command invoked from a window's remote host is served by *that window's* local instance. So the instance can decide from its own window what it may do. `mayMutate(vscode.env.remoteName)` is true only for `undefined` (a local window) and `ssh-remote` (whose remote host runs as the operator's own SSH user, who already has Docker and so the host). For anything else (`attached-container`, `dev-container`, `tunnel`, `codespaces`, a name VS Code adds later), every mutating command, **host-access approval above all**, is replaced by *Do this from a local or SSH window, or in Drydock*, with *Open in Drydock*. It is an allowlist, so an unknown kind of window fails closed. This closes the path from container code to our mutations completely, whatever the caller passes and whatever it can accept. Reading, the hub and connect still work there, since moving to another workspace is the common case.
 2. **Depth: a mutating command takes no meaningful arguments.** `drydock.stop(id)` called with an id ignores it and shows its own pick, so the operator, not the caller, chooses the target. Read and connect commands may take an id from a tree item. *As built:* `drydock.connect` and `drydock.openInBrowser` take a workspace id (a ULID, as a string or a tree node's `key`), and **any caller can aim them at any workspace id, with no picker** — the id is not an unforgeable handle, since VS Code passes a tree item's argument as plain data any other extension could send too. That is accepted because neither command changes anything: `connect` opens a new window on the server's own link for that workspace (as the operator could by picking it in the hub, and only from links that pass `vscodeURL`), and `openInBrowser` opens that workspace's page in the browser, where the browser's own session decides what it may do. A caller learns nothing back (rule 3). An unforgeable handle (a per-render nonce map) was considered and not built: it would protect only these two non-mutating commands, and the attach it guards is the operator's own risk already (§8.2).
 3. **Depth: every command returns `undefined`.** No caller can read back the workspace list, the repositories or a link.
-4. **Depth: E2's lifecycle mutations confirm in a modal.** Start, stop, rebuild and restart session show `showWarningMessage(…, { modal: true })`. Delete requires the typed full name. **Approve is confirmed by typing, not a modal** (§10.4). **E1's clone, sign out, refresh and *Check now* are not modal-confirmed**: they rely on rule 1 alone. Clone takes a slot and runs that repository's build, which is never more than any clone does: a host-access setting still stops at the approval gate (overall §6). The others are cheap to undo. Quick picks are not a confirmation by themselves, since the workbench's quick-input accept commands can be called by other extensions.
+4. **Depth: E2's lifecycle mutations confirm in a modal.** Start, stop, rebuild and restart session show `showWarningMessage(…, { modal: true })`. Delete requires the typed full name. **Approve is confirmed by typing, not a modal** (§10.4). **E1's clone, sign out, refresh and *Check now* are not modal-confirmed**: they rely on rule 1 alone. *As built* for the per-workspace mode's Claude presses (§6.1): *End* and *Restart Claude Session* confirm in a modal; *New Claude Session* and *Check Claude Sign-in* do not, since neither stops anything. Clone takes a slot and runs that repository's build, which is never more than any clone does: a host-access setting still stops at the approval gate (overall §6). The others are cheap to undo. Quick picks are not a confirmation by themselves, since the workbench's quick-input accept commands can be called by other extensions.
    **What the modal claim rests on:** that no command accepts a VS Code modal. For the native style that is measured (Spike 05 #4, on macOS: the modal stayed open through every acceptor tried). `window.dialogStyle: "custom"` renders it in the DOM, and whether anything can press it there is still unmeasured (the nightly keyboard suite's, §12.6). Until then rule 4 is depth on top of rule 1, not a control in its own right.
 5. **No ambient credential anywhere.** No webview ever holds the token or makes Drydock requests. All HTTP comes from one client module in the extension host, which sends the token only to the origin it was stored for (§4.2), validates the path against the route patterns it knows, and never follows a redirect to another origin with it.
 
@@ -599,6 +621,8 @@ The owner asked for eventual parity. This is the inventory (`web/src/routes.ts`,
 | Workspace page: the activity feed (last 50 events) | A read-only virtual document, *Show Activity* | E2 |
 | Start, Stop, Rebuild, Delete (typed name), *Make room* at the cap | Commands, §8 rules 1 and 4 | E2 |
 | Session server state, *Restart session server*, the environment link (`claude.ai/code?environment=…`, `Capacity: N/4`) | Tree item detail, `restartSession`, the link via `openExternal` | E2 |
+| The per-workspace card's Claude half: *New*, *End*, *Restart session*, *Check now* | `newClaudeSession`, `endClaudeSession`, `restartClaudeSession`, `checkClaudeSignIn` (§6.1); the card's line in the tree | **built** |
+| The per-workspace card's *Sign in* and *View session* (the web terminal) | *Open in Drydock* for now: the terminal routes are `session`-scoped, which no token reaches. *View session* from the laptop is `tmux attach -t drydock` in a connected window's terminal | E3 (§10.3) |
 | Logs (`/ws/:id/logs`), build log | Virtual documents | E2 |
 | Resources: memory and disk per card, the disk banner | Tree item description (*"mem 1.2 GB · disk 3.4 GB"*, unknown is *"—"*); a status-bar warning at the disk limit | E2 |
 | Fleet identity banner, *Check now* | Status bar (§6.3), `checkClaudeLogin` | E2 (live only with `drydock.watch`, §5.5) |
