@@ -167,10 +167,13 @@ func (e *cmdEnv) clients() []string {
 }
 
 // onPTY runs argv on a terminal of its own, as a VS Code terminal would.
+// done carries the process's exit; drained is closed once the reader has
+// seen the terminal's end, so every byte the process wrote is in out.
 type ptyRun struct {
-	mu   sync.Mutex
-	out  bytes.Buffer
-	done chan error
+	mu      sync.Mutex
+	out     bytes.Buffer
+	done    chan error
+	drained chan struct{}
 }
 
 func (p *ptyRun) output() string {
@@ -195,8 +198,9 @@ func (e *cmdEnv) onPTY(env []string, argv ...string) *ptyRun {
 		e.t.Fatal(err)
 	}
 	e.t.Cleanup(func() { m.Close() })
-	p := &ptyRun{done: make(chan error, 1)}
+	p := &ptyRun{done: make(chan error, 1), drained: make(chan struct{})}
 	go func() {
+		defer close(p.drained)
 		buf := make([]byte, 4096)
 		for {
 			n, err := m.Read(buf)
@@ -212,15 +216,26 @@ func (e *cmdEnv) onPTY(env []string, argv ...string) *ptyRun {
 	return p
 }
 
+// wait returns the process's exit once its output has been read to the
+// terminal's end. The exit alone is not enough: the reader can still be
+// behind the last bytes written (as `drydock signin`'s closing line was,
+// after tmux's teardown), and output() would then miss them.
 func (p *ptyRun) wait(t *testing.T) error {
 	t.Helper()
+	deadline := time.After(30 * time.Second)
+	var err error
 	select {
-	case err := <-p.done:
-		return err
-	case <-time.After(30 * time.Second):
+	case err = <-p.done:
+	case <-deadline:
 		t.Fatalf("still running after 30 s:\n%s", p.output())
-		return nil
 	}
+	p.done <- err // for running()
+	select {
+	case <-p.drained:
+	case <-deadline:
+		t.Fatalf("exited (%v), but its terminal still open after 30 s:\n%s", err, p.output())
+	}
+	return err
 }
 
 func (p *ptyRun) running() bool {
