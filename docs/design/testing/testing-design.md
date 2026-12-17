@@ -620,8 +620,7 @@ That line falls where it does because of the frontend design's central rule — 
 
 | Assertion | Tier | Why there |
 |---|---|---|
-| Every `(workspace, supervisor)` pair renders one status and one action | frontend | A parameterized table over a pure mapping. Thirteen cases, no server, milliseconds. |
-| A blanked credential replaces session-dependent cards but not a build failure | frontend | The §6.6 override is a function of one fleet-wide value; the interesting part is what it leaves *alone*. |
+| Every workspace state, and every running one's Claude Code view (sign-in, then session), renders one line and the actions that can work | frontend | Parameterized tables over two pure mappings (`cardStatus`, `claudeCard`). No server, milliseconds. |
 | A `202` response body is discarded rather than applied | frontend | The one rule whose violation looks like working code, so it wants a test that fails loudly in the fast lane. |
 | Out-of-order event ids, a replayed gap, an event for an unknown workspace | frontend | Reducer inputs. Constructing these against a real server would be elaborate; as fixtures they are three lines each. |
 | The four refused-start signatures each produce a different message | frontend | A mapping from a classified signature to a sentence — which is exactly why §9 of the frontend design asks the API to send the signature rather than prose. |

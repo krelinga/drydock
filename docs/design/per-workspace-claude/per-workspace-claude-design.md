@@ -587,7 +587,7 @@ has a shell in every workspace through the app.
 - **Sign-in state.** `claude auth status --json` (`loggedIn` and `orgId`) runs by `docker exec` in the workspace's container at
   each start, after each *Sign in* session ends, every six hours, and on *Check now*. Each check is one
   exec. The container could fake its own answer, which harms only its own card. A stopped workspace
-  shows its last state, dated. There is no fleet banner and no fleet override (frontend §6.6). Each
+  shows its last state, dated. There is no fleet banner and no fleet override (the frontend's §6.6, removed in stage 3). Each
   login lapses on its own schedule, with no advance warning (decision 6).
 - **Observation.** One exec per running workspace, every 15 s, reads `tmux has-session -t drydock` and
   the wrapper's state and version file. The agent could forge the file, which harms only its own card.
