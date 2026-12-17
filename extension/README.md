@@ -88,10 +88,13 @@ the workspaces offering the press; the *Workspaces* tree's context menu, through
 (`workspace.running claude.check claude.new …`); and the palette, through context keys the adapter
 sets (`claudeContext`): listed while the window knows nothing yet, and once its stream is live only
 when some workspace offers it. In the shared mode each is refused with one sentence before any pick,
-and hidden from the palette once the handshake says so. They are mutating (rule 1), take no id (the
+and hidden from the palette once the handshake says so; a server that has not said its mode gets a
+sentence saying that instead. What the pick offered is checked again after it, since the stream
+may have moved while it was open. They are mutating (rule 1), take no id (the
 operator picks, even from the context menu), and End and Restart confirm in a modal. A session
 press settles on its `workspace.job`, Check on its `workspace.claude` or `workspace.claude_checked`
-(never a periodic check's), in a progress notification; then the card's line is said. A refusal is
+(never a periodic check's), in a progress notification; then the card's line is said. Dismissing
+the notification ends the mark, so it does not keep the stream from idling. A refusal is
 core's sentence for its code, `409 not_signed_in` with *Open in Drydock*, where *Sign in* is. The
 extension shows no sign-in state of its own beyond the card's text.
 

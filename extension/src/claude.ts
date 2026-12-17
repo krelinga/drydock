@@ -46,6 +46,8 @@ export const claudeCheckKey = (id: string) => `workspace:${id}:claude-check`
 
 export const SHARED =
   'This Drydock shares one Claude Code login across every workspace, so a workspace has no Claude session of its own to check, start, end or restart. Drydock shows its session server.'
+export const MODE_UNKNOWN =
+  'Drydock has not said which Claude Code mode it runs, so no workspace\'s own Claude session can be checked, started, ended or restarted from here. Drydock shows each workspace\'s Claude Code.'
 export const ALREADY = 'that is already in progress.'
 
 interface PressDef {
@@ -146,7 +148,9 @@ export async function claudePress(d: FlowDeps, press: ClaudePress): Promise<void
   try {
     const per = perWorkspaceMode(d.live)
     if (!per) {
-      await offerDrydock(d, 'info', SHARED)
+      // Shared only when the server said so (as claudeContext reads it); a
+      // server that has not said (no handshake yet, or an older one) is not.
+      await offerDrydock(d, 'info', d.live.meta?.claude_mode === 'shared' ? SHARED : MODE_UNKNOWN)
       return
     }
     if (!(await skewAllows(d))) return
@@ -181,7 +185,8 @@ export async function claudePress(d: FlowDeps, press: ClaudePress): Promise<void
     }
     try {
       await d.client.send(def.method, pathFor(def.route, { id }))
-      d.live.marks.accepted(key)    } catch (e) {
+      d.live.marks.accepted(key)
+    } catch (e) {
       d.live.marks.end(key)
       if (e instanceof ApiError && e.code === 'not_signed_in') {
         // Sign in is Drydock's terminal, which no token reaches.
@@ -202,8 +207,14 @@ export async function claudePress(d: FlowDeps, press: ClaudePress): Promise<void
         await nextChange(d, 1_000)
       }
     })
-    // Dismissed: the press goes on, and its mark still ends on its event.
-    if (dismissed) return
+    // Dismissed: the press goes on in Drydock, but nothing here waits for it
+    // any more, so its mark ends now rather than hold the window's stream
+    // open (live.ts) until its event; a second press meets the server's
+    // own in_progress.
+    if (dismissed) {
+      d.live.marks.end(key)
+      return
+    }
     // A stopped stream takes every mark with it (live.ts) and will carry no
     // settling event: say why, never the card's line as if it had settled.
     if (!d.live.streaming) {

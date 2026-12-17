@@ -12,7 +12,7 @@ import { ApiError } from '../../web/src/core/errors'
 import type { WorkspaceView } from '../../web/src/core/types'
 import { wsView } from '../../web/src/core/reducer.fixtures'
 import {
-  ALREADY, PRESSES, SHARED, claudeCheckKey, claudeContext, claudePress, claudePresses, claudeSessionKey, type ClaudePress,
+  ALREADY, MODE_UNKNOWN, PRESSES, SHARED, claudeCheckKey, claudeContext, claudePress, claudePresses, claudeSessionKey, type ClaudePress,
 } from './claude'
 import { COMMANDS, type CommandId } from './commands'
 import { Dispatcher, type Handler } from './dispatch'
@@ -123,6 +123,66 @@ describe('offered only where it can work', () => {
     const f = world((f) => perWorkspace(f))
     await claudePress(f, 'check')
     expect(f.prompter.picks).toHaveLength(1)
+  })
+})
+
+describe('what the pick offered is checked again after it', () => {
+  /** A pick during which `during` runs, as if the stream moved while the operator chose. */
+  function pickWhile(f: FlowWorld, during: () => void) {
+    const pick = f.prompter.pick.bind(f.prompter)
+    f.prompter.pick = async (items, opts) => {
+      during()
+      await flush()
+      return pick(items, opts)
+    }
+  }
+
+  it('a session started elsewhere while the pick was open: New is not sent, and it says so; with no change, New is sent (control)', async () => {
+    const f = world((f) => perWorkspace(f))
+    pickWhile(f, () => f.server.emit(event(f.server.nextId++, 'workspace.claude', WS, { claude: { ...CLAUDE_SIGNED_IN, ...RUNNING } })))
+    await claudePress(f, 'new')
+    expect(f.server.mutations()).toEqual([])
+    expect(f.prompter.shown.at(-1)).toMatchObject({ text: 'krelinga/drydock cannot do that now. Session running.', actions: [OPEN_IN_DRYDOCK] })
+
+    const ok = world((f) => perWorkspace(f))
+    pickWhile(ok, () => {})
+    await claudePress(ok, 'new')
+    expect(presses(ok)).toEqual([`POST /api/workspaces/${WS}/session`])
+  })
+})
+
+describe('a dismissed wait', () => {
+  it('ends the mark, so the stream may go idle; while the wait is shown, the mark holds it (control)', async () => {
+    const shown = world((f) => perWorkspace(f))
+    shown.server.holdClaudeEvents = true
+    const done = claudePress(shown, 'new')
+    await flush()
+    expect(shown.live.marks.has(claudeSessionKey(WS))).toBe(true)
+    expect(shown.live.held).toBe(true)
+    shown.server.releaseClaude()
+    await done
+
+    const f = world((f) => perWorkspace(f))
+    f.server.holdClaudeEvents = true
+    f.prompter.dismissNow = true
+    await claudePress(f, 'new')
+    expect(f.server.claudePresses).toHaveLength(1)
+    expect(f.live.marks.has(claudeSessionKey(WS))).toBe(false)
+    expect(f.live.held).toBe(false)
+  })
+})
+
+describe('the mode not yet known', () => {
+  it('a server that has not said its mode gets an accurate sentence, not the shared one; one that says shared gets that (control)', async () => {
+    const old = world() // GET /api/meta with no claude_mode, as an older server answers, and no view carries claude
+    await claudePress(old, 'check')
+    expect(old.prompter.texts()).toEqual([MODE_UNKNOWN])
+    expect(old.prompter.picks).toEqual([])
+    expect(old.server.mutations()).toEqual([])
+
+    const shared = world((f) => { f.server.claudeMode = 'shared' })
+    await claudePress(shared, 'check')
+    expect(shared.prompter.texts()).toEqual([SHARED])
   })
 })
 

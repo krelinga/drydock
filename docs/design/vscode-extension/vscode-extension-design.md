@@ -299,8 +299,11 @@ still asks for its workspace (rule 2). The **palette** reads context keys the ad
 then would hide it until the operator opened the hub or the tree), and once the stream is live, only
 when some workspace offers it. In the shared mode each command is refused with one sentence before
 any pick (*This Drydock shares one Claude Code login across every workspace…*), and hidden from the
-palette once the handshake says so. A press settles as the web card's does, under the same mark
-keys, in a progress notification, then the card's line is said; a refusal is core's sentence for
+palette once the handshake says so; a server that has not said its mode (no handshake yet, or an
+older server) gets a sentence saying that, never the shared one. What the pick offered is checked
+again after it. A press settles as the web card's does, under the same mark keys, in a progress
+notification, then the card's line is said; dismissing the notification ends the mark, so it does
+not hold the stream open (§5.5) until the event; a refusal is core's sentence for
 its code, `409 not_signed_in` with *Open in Drydock*, since *Sign in* is the web terminal, which no
 token reaches. The extension shows no sign-in state as a feature of its own (owner): the card's
 words in the tree and the line after a press are all.
