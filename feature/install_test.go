@@ -47,11 +47,16 @@ func TestInstallAddsAFlockWithWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	const check = `flock -s -w 0 /dev/null true >/dev/null 2>&1 && echo flock-w=yes || echo flock-w=no`
-	out, err := exec.Command("docker", "run", "--rm", "-v", step+":/packages.sh:ro", alpineImage, "sh", "-c",
-		check+"\nsh /packages.sh >/tmp/log 2>&1 || { echo install-failed; cat /tmp/log; exit 0; }\n"+check).CombinedOutput()
+	// stdout alone: docker's pull progress, when the image is not cached,
+	// goes to stderr and must not land ahead of the first check's line.
+	cmd := exec.Command("docker", "run", "--rm", "-v", step+":/packages.sh:ro", alpineImage, "sh", "-c",
+		check+"\nsh /packages.sh >/tmp/log 2>&1 || { echo install-failed; cat /tmp/log; exit 0; }\n"+check)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	o := string(out)
 	if err != nil {
-		t.Fatalf("docker run: %v\n%s", err, o)
+		t.Fatalf("docker run: %v\n%s\nstderr:\n%s", err, o, stderr.String())
 	}
 	// Control: busybox's flock, before the step, has no -w.
 	if !strings.HasPrefix(o, "flock-w=no\n") {
