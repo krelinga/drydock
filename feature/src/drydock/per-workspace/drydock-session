@@ -1,9 +1,8 @@
 #!/bin/sh
-# drydock-session <uuid> <name> — the per-workspace mode's session wrapper
+# drydock-session <uuid> <name> — the workspace's session wrapper
 # (per-workspace-claude design, "The wrapper, drydock-session, is the loop";
-# decisions 4, 11, 12 and 14), installed by the Feature when claudeMode is
-# per-workspace. Drydock starts it by argv, with no shell string and no
-# secret anywhere in it:
+# decisions 4, 11, 12 and 14), installed by the Feature. Drydock starts it
+# by argv, with no shell string and no secret anywhere in it:
 #
 #   tmux new-session -d -s drydock -c <folder> -- drydock-session <uuid> <name>
 #
@@ -43,7 +42,8 @@
 # and fetched, the marker.
 #
 # DISABLE_AUTOUPDATER and CLAUDE_ENV_FILE are unset here as well as in the
-# shim, so the session never depends on which `claude` PATH finds first.
+# shim (the Feature sets neither, but an image or the Feature's major 1 may),
+# so the session never depends on which `claude` PATH finds first.
 #
 # Ctrl-C and Ctrl-\ typed in the pane never end the wrapper: it ignores INT
 # and QUIT, so a parked or backing-off session stays open (a running claude,

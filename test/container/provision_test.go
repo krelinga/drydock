@@ -350,16 +350,18 @@ func TestCreateWorkspaceThroughTheServer(t *testing.T) {
 	}
 
 	// Claude Code (design §7.1, §11). In every workspace: the pinned version
-	// is the claude found, a login shell included; CLAUDE_CONFIG_DIR is the
-	// one mount at the Feature's path; and exec (and so the session) runs in
-	// the workspace folder — step 7's, /workspaces/<repository name> in the
-	// name's own case, which every one of these has. The Feature seeds no
-	// .claude.json: Sign in answers the trust prompt (decision 8).
+	// is the claude found, a login shell included (a fresh volume runs the
+	// Feature's fallback); Feature 1's DISABLE_AUTOUPDATER and CLAUDE_ENV_FILE
+	// are unset; CLAUDE_CONFIG_DIR is the one mount at the Feature's path;
+	// and exec (and so the session) runs in the workspace folder — step 7's,
+	// /workspaces/<repository name> in the name's own case, which every one
+	// of these has. The Feature seeds no .claude.json: Sign in answers the
+	// trust prompt (decision 8).
 	for repo := range views {
 		folder := "/workspaces/" + folders[repo]
 		wantClaude := claudeimage.ClaudeCodeVersion + " (Claude Code)\n" + claudeimage.ClaudeCodeVersion + " (Claude Code)\n" +
-			"1\n/home/vscode/.claude\n1\n" + folder + "\n"
-		out, err := execIn(repo, `claude --version; bash -lc 'claude --version'; echo "$DISABLE_AUTOUPDATER"; echo "$CLAUDE_CONFIG_DIR"
+			"unset unset\n/home/vscode/.claude\n1\n" + folder + "\n"
+		out, err := execIn(repo, `claude --version; bash -lc 'claude --version'; echo "${DISABLE_AUTOUPDATER-unset} ${CLAUDE_ENV_FILE-unset}"; echo "$CLAUDE_CONFIG_DIR"
 awk '$5 == "/home/vscode/.claude"' /proc/self/mountinfo | wc -l
 pwd`)
 		if err != nil || out != wantClaude {
@@ -393,11 +395,12 @@ pwd`)
 		t.Errorf("what one workspace wrote to its volume, another read as %q (%v)", out, err)
 	}
 
-	// Secrets reach a provisioned container the way Claude Code would run a
-	// command: the Feature's CLAUDE_ENV_FILE, then the command. The granted
-	// repository's container gets the value; the other's prelude succeeds,
-	// silently, with nothing — its socket is its own, and the grant is not.
-	prelude := `eval "$(cat "$CLAUDE_ENV_FILE")" && printf '[%s]' "${PROVISION_CANARY-unset}"`
+	// Secrets reach a provisioned container the way the session wrapper
+	// starts claude: the Feature's secrets line, then the command. The
+	// granted repository's container gets the value; the other's line
+	// succeeds, silently, with nothing — its socket is its own, and the grant
+	// is not.
+	prelude := secretsLine + ` && printf '[%s]' "${PROVISION_CANARY-unset}"`
 	if out, err := execIn("101", prelude); err != nil || out != "["+canary+"]" {
 		t.Errorf("the granted workspace: exec %v, got %q", err, out)
 	}

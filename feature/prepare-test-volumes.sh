@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Prepares the shared credential volume each scenario in
-# test/drydock/scenarios.json mounts, the way Drydock's §6 step 4 does before any
-# workspace mounts one (design §7.1, "Who owns it"): owned by the uid that
-# runs the dev container CLI — Drydock's, here the test runner's — 0700, with
-# a marker inside so that Docker never copies an image directory's owner into
-# it.
+# Prepares the config volume each scenario in test/drydock/scenarios.json
+# mounts (one of its own, as each workspace has), the way Drydock's §6 step 4
+# does before a workspace mounts one (design §7.1, "Who owns it"): owned by
+# the uid that runs the dev container CLI — Drydock's, here the test
+# runner's — 0700, with a marker inside so that Docker never copies an image
+# directory's owner into it.
 #
 # Why the scenarios need it: `ubuntu-bare` runs as ubuntu, which is not
 # vscode, with the CLI's uid update on. Wherever the runner is not uid 1000

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/krelinga/drydock/internal/api"
+	"github.com/krelinga/drydock/internal/claudeimage"
 	"github.com/krelinga/drydock/internal/github/githubtest"
 	"github.com/krelinga/drydock/internal/subproc"
 	"github.com/krelinga/drydock/internal/sys"
@@ -83,8 +84,9 @@ esac
 // through the real server and socket (the gate lifted, as only a test can):
 //
 //   - /api/meta names no mode, and the shared login's routes are gone (404);
-//   - a workspace reaches running with the Feature asked for claudeMode
-//     per-workspace, a step 7 that takes any Claude Code version, and a
+//   - a workspace reaches running with the Feature asked for its
+//     claudeCodeVersion and no claudeMode (Feature 2 has one mode), a step
+//     7 that takes any Claude Code version, and a
 //     step 8 that starts no server but asks for its sign-in check, whose
 //     verdict reaches the view as `claude`;
 //   - *Check now* is 202 and checks again;
@@ -198,7 +200,7 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 		t.Errorf("step 8 says %q", d)
 	}
 	callsNow := func() string { b, _ := os.ReadFile(calls); return string(b) }
-	if c := callsNow(); !strings.Contains(c, `"claudeMode":"per-workspace"`) || strings.Contains(c, "remote-control") {
+	if c := callsNow(); !strings.Contains(c, `"claudeCodeVersion":"`+claudeimage.ClaudeCodeVersion+`"`) || strings.Contains(c, "claudeMode") || strings.Contains(c, "remote-control") {
 		t.Errorf("devcontainer calls:\n%s", c)
 	}
 	checks := strings.Count(callsNow(), "claude auth status --json")

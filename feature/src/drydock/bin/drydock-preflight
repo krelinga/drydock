@@ -1,6 +1,5 @@
 #!/bin/sh
-# drydock-preflight — the first half of the Feature's postCreateCommand
-# (design §11): refuse, loudly and by name, a container in which Claude Code's
+# drydock-preflight — the Feature's postCreateCommand (design §11): refuse, loudly and by name, a container in which Claude Code's
 # Remote Control would build and start and then never connect. Every check
 # here guards something that otherwise fails silently (§12, "everything
 # builds, nothing connects"):
@@ -13,12 +12,13 @@
 #     containerEnv and remoteEnv both, and in the env blocks of the settings
 #     files Claude Code reads, because an env block there sets the same
 #     variables for every session.
-#   * CLAUDE_CONFIG_DIR is the Feature's, and Drydock's shared credential
-#     volume is the one thing mounted there (§7.1). Another Feature or the
-#     repository setting CLAUDE_CONFIG_DIR elsewhere, or mounting a volume of
-#     its own over or inside it, gives this container a login of its own:
-#     nothing fails, it just never shares the fleet's (§11, "Relationship to
-#     the existing setup"). Two mounts at exactly the same path never get
+#   * CLAUDE_CONFIG_DIR is the Feature's, and the workspace's own config
+#     volume, which Drydock mounts, is the one thing mounted there. Another
+#     Feature or the repository setting CLAUDE_CONFIG_DIR elsewhere, or
+#     mounting a volume of its own over or inside it, gives this container a
+#     login of its own: nothing fails, but Drydock's Sign in, status check
+#     and logout never see it (§11, "Relationship to the existing setup").
+#     Two mounts at exactly the same path never get
 #     here — Docker refuses the container ("Duplicate mount point", measured
 #     on Docker 29 and CLI 0.89.0) — but a mount inside it, or the variable
 #     moved, would.
@@ -29,9 +29,9 @@
 #     and owns it. Drydock gives the volume to its own uid before any
 #     workspace mounts it, and the dev container CLI gives every remote user
 #     that uid (its updateRemoteUserUID, on by default); a remote user at any
-#     other uid could not read the credential the others share (mode 0600),
-#     so its container is refused here — that container alone — and the
-#     volume is left as it is (design §7.1, "Who owns it").
+#     other uid could not read the credential on it (mode 0600), so the
+#     container is refused here and the volume is left as it is (design
+#     §7.1, "Who owns it").
 #
 # Every failed check is reported, each on its own line naming what failed,
 # and then the command exits 1, which fails `devcontainer up`.
@@ -62,7 +62,7 @@ if [ -n "${ANTHROPIC_BASE_URL+x}" ]; then
 fi
 
 # --- and in the settings files whose env block Claude Code applies ---------
-# The user settings on the shared volume, the project's two in the workspace
+# The user settings on the config volume, the project's two in the workspace
 # folder (this runs there), and the managed policy file.
 for f in "$want/settings.json" "$PWD/.claude/settings.json" "$PWD/.claude/settings.local.json" \
 	/etc/claude-code/managed-settings.json; do
@@ -81,10 +81,10 @@ for f in "$want/settings.json" "$PWD/.claude/settings.json" "$PWD/.claude/settin
 	done
 done
 
-# --- the shared credential volume ------------------------------------------
+# --- the workspace's config volume ------------------------------------------
 dir=${CLAUDE_CONFIG_DIR-}
 if [ "$dir" != "$want" ]; then
-	fail "CLAUDE_CONFIG_DIR is '$dir', not the Drydock Feature's $want: something else in this dev container sets it, and Claude Code would keep a login of its own there instead of using Drydock's shared credential volume (design §7.1)."
+	fail "CLAUDE_CONFIG_DIR is '$dir', not the Drydock Feature's $want: something else in this dev container sets it, and Claude Code would keep a login there that Drydock's Sign in, status check and logout never see, instead of on the workspace's config volume."
 fi
 
 # /proc/self/mountinfo: field 5 is the mount point, and the field after the
@@ -95,12 +95,12 @@ mounts=$(awk -v d="$want" '$5 == d || index($5, d "/") == 1 {
 }' /proc/self/mountinfo)
 at=$(printf '%s\n' "$mounts" | awk -v d="$want" '$1 == d' | grep -c . || true)
 if [ "$at" = 0 ]; then
-	fail "nothing is mounted at $want: Drydock's shared credential volume is missing, so this container would need a login of its own (design §7.1). Drydock passes the mount to devcontainer up; this container was not made by Drydock, or the mount was dropped."
+	fail "nothing is mounted at $want: the workspace's config volume, which holds its Claude Code login and install, is missing. Drydock passes the mount to devcontainer up; this container was not made by Drydock, or the mount was dropped."
 elif [ "$at" != 1 ]; then
-	fail "$at filesystems are mounted at $want; only Drydock's shared credential volume may be (design §11)."
+	fail "$at filesystems are mounted at $want; only the workspace's config volume may be (design §11)."
 fi
 printf '%s\n' "$mounts" | awk -v d="$want" '$1 != "" && $1 != d { print $1 }' | while read -r m; do
-	echo "drydock feature: $m is a separate mount inside $want, so part of the shared Claude configuration would not be shared; remove that mount from the dev container (design §11)." >&2
+	echo "drydock feature: $m is a separate mount inside $want, so part of the workspace's Claude configuration would not be on its volume; remove that mount from the dev container (design §11)." >&2
 done
 if printf '%s\n' "$mounts" | awk -v d="$want" '$1 != "" && $1 != d { found = 1 } END { exit !found }'; then
 	failed=1
@@ -108,7 +108,7 @@ fi
 fstype=$(printf '%s\n' "$mounts" | awk -v d="$want" '$1 == d { print $2; exit }')
 case $fstype in
 nfs* | cifs | smb* | 9p | ceph* | glusterfs | lustre | gpfs | afs | fuse | fuse.*)
-	fail "$want is on a $fstype filesystem. Drydock's shared credential volume must be a local Docker volume: Claude Code's refresh lock relies on mkdir being atomic, which network filesystems do not guarantee (Spike 00)."
+	fail "$want is on a $fstype filesystem. the workspace's config volume must be a local Docker volume: Claude Code's refresh lock relies on mkdir being atomic, which network filesystems do not guarantee (Spike 00)."
 	;;
 esac
 
@@ -116,15 +116,15 @@ esac
 uid=$(id -u)
 user=$(id -un 2>/dev/null || echo "uid $uid")
 if [ "$uid" = 0 ]; then
-	fail "the dev container's remote user is root. Claude Code's sessions run as the remote user, and the shared credential volume belongs to the non-root user every workspace runs as (vscode in Drydock's own configuration); set remoteUser."
+	fail "the dev container's remote user is root. Claude Code's sessions run as the remote user, and the config volume belongs to the non-root user every workspace runs as (vscode in Drydock's own configuration); set remoteUser."
 elif [ ! -d "$want" ] || [ ! -x "$want" ]; then
 	# A parent the remote user cannot search (another user's 0750 home)
 	# hides the directory: report that, not a misleading owner.
-	fail "the remote user $user cannot reach $want, the shared credential volume's mount point. Every workspace's remote user must be able to use the shared Claude login (design §7.1)."
+	fail "the remote user $user cannot reach $want, the config volume's mount point, where its Claude Code login is kept."
 else
 	owner=$(stat -c %u "$want")
 	if [ "$owner" != "$uid" ]; then
-		fail "$want belongs to uid $owner (Drydock's), but the remote user $user is uid $uid, so it could not read the Claude login the other workspaces share. The dev container CLI gives the remote user Drydock's uid unless the configuration sets updateRemoteUserUID to false, or the image already has another user at that uid (design §7.1)."
+		fail "$want belongs to uid $owner (Drydock's), but the remote user $user is uid $uid, so it could not use the Claude Code login on it. The dev container CLI gives the remote user Drydock's uid unless the configuration sets updateRemoteUserUID to false, or the image already has another user at that uid (design §7.1)."
 	elif [ ! -w "$want" ]; then
 		fail "$want is not writable by the remote user $user."
 	fi

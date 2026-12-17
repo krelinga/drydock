@@ -1432,6 +1432,8 @@ unsupported.**
   does not touch laptops.
 - **6. Remove the shared volume** by hand, as the runbook says:
   `sudo docker volume rm drydock-claude-config`.
+- **7. Rebuild a workspace** to move it to Feature 2 (optional: `:1`'s per-workspace path is the
+  same).
 
 ### 10.2 Roll back
 

@@ -1,7 +1,8 @@
 # feature/ — the `drydock` devcontainer Feature
 
 `src/drydock/` is the Feature Drydock injects into every workspace (design §11), published to
-`ghcr.io/krelinga/drydock/drydock` by `feature-publish.yml` when its own version changes.
+`ghcr.io/krelinga/drydock/drydock` by `feature-publish.yml` when its own version changes. Drydock
+installs major `:2`.
 
 **Bump `version` in `src/drydock/devcontainer-feature.json` with any change under `src/`**, or it
 is not republished.
@@ -17,59 +18,52 @@ is not republished.
   fail the build. `feature/retry-test/run.sh` pins it with a fake `curl`.
 - System git config (helper, bot identity, `core.hooksPath`) and a `pre-push` guard for the
   `drydock/` prefix that passes every other hook through to the repo's own.
-- `containerEnv` points `CLAUDE_ENV_FILE` at `etc/claude-env.sh`, a shipped file whose whole text
-  is `eval "$(drydock-secrets export || echo exit 69)"`; nothing writes it at install or start.
+- `etc/feature.env`: the options as installed, and `CLAUDE_MODE=per-workspace`, which Drydock's
+  provision step 7 reads.
 
 **It must never declare `dependsOn`**: the CLI writes an injected Feature's dependencies into every
 repository's `devcontainer-lock.json` (design §6, §11).
 
-### The Claude half (Feature `1.1.0`, major `:1`)
+### Claude Code (Feature `2.0.0`, major `:2`)
 
-- Claude Code at exactly the `claudeCodeVersion` option (default `2.1.289`; Drydock passes
-  `classify.ClaudeCodeVersion`), downloaded from `downloads.claude.ai/claude-code-releases` and
-  checked against SHA-256s pinned in `install.sh` — never `claude.ai/install.sh`, which runs the
-  *latest* binary to install.
-- `containerEnv` sets `CLAUDE_CONFIG_DIR=/home/vscode/.claude` and `DISABLE_AUTOUPDATER=1`.
-- `postCreateCommand` is `drydock-preflight` then `drydock-claude-config`.
-  - `drydock-preflight` refuses, naming each: §2.1's five variables in the environment or a
-    settings `env` block, a moved `CLAUDE_CONFIG_DIR`, a missing/extra/nested/network mount there,
-    a root remote user, one that cannot reach the directory, or one that does not own it — the
-    volume is Drydock's uid, given by step 4, so that means a remote user the CLI did not move to
-    Drydock's uid, and the sentence says so.
-  - `drydock-claude-config` merges `remoteDialogSeen` and the workspace folder's
-    `hasTrustDialogAccepted` into `.claude.json` **under Claude Code's own `.claude.json.lock`**,
-    a mkdir lock it never steals; it never writes `oauthAccount`.
-- The major was bumped because it refuses a container without the shared volume an older Drydock
-  never mounts.
-- Everything above is `claudeMode: shared`, the default, and unchanged by the option's arrival.
+One mode: each workspace's `CLAUDE_CONFIG_DIR` is a config volume of its own (per-workspace-claude
+design). Major `2` is Feature `1`'s `claudeMode: per-workspace` path as it was, with the shared
+mode removed: no `claudeMode` option, no `DISABLE_AUTOUPDATER` or `CLAUDE_ENV_FILE` in
+`containerEnv`, no `etc/claude-env.sh`, and no `drydock-claude-config` (decision 8: nothing seeds
+the config). A container built from `:1` keeps working; a rebuild moves it to `:2`.
 
-### `claudeMode: per-workspace` (Feature `1.1.0`)
-
-The per-workspace-claude design's stage 2. Drydock passes it in that mode; each workspace's
-`CLAUDE_CONFIG_DIR` is then a volume of its own. `install.sh` differs from the shared mode in
-four places, and nothing else (and `drydock-probe` records the workspace folder only in this mode):
-
-- **The pinned build is out of `PATH`**, its path in `etc/claude-pinned`: it is only the first
-  boot's fallback (decision 11). **The shim**, `src/drydock/per-workspace/claude-shim`, is
-  installed as `claude` at both links (`/usr/local/drydock/bin`, `/usr/local/bin`) and as
-  `drydock-claude-which`. It unsets `DISABLE_AUTOUPDATER` and `CLAUDE_ENV_FILE` (a Feature's
-  `containerEnv` is static, so both are still set for every shell), and the five variables that
-  silently disable Remote Control (below), so in this mode an operator's own one-off `claude`
-  ignores a deliberate `DISABLE_TELEMETRY` or a gateway `ANTHROPIC_BASE_URL` too; acts on the
-  volume only as its
-  owner (root and any other uid run the fallback and write nothing); makes
-  `$HOME/.local/share/claude` and `$HOME/.local/state/claude` links into
-  `$CLAUDE_CONFIG_DIR/drydock-install/{share,state}` with `ln -sn`, tolerating `EEXIST` and
-  leaving an image's own alone, never touching `~/.local/bin`; and runs the installer's launcher's
-  version, else the highest non-empty executable `X.Y.Z` in `versions/` (decision 17), else the
-  fallback, by the link's path. `drydock-claude-which` prints `volume <v> <path>` or
-  `fallback <v> <path> (<why>)`.
+- `containerEnv` sets `CLAUDE_CONFIG_DIR=/home/vscode/.claude`, where Drydock mounts the
+  workspace's config volume.
+- `postCreateCommand` is `drydock-preflight`, which refuses, naming each: §2.1's five variables in
+  the environment or a settings `env` block, a moved `CLAUDE_CONFIG_DIR`, a missing/extra/nested/
+  network mount there, a root remote user, one that cannot reach the directory, or one that does
+  not own it — the volume is Drydock's uid, given by step 4, so that means a remote user the CLI
+  did not move to Drydock's uid, and the sentence says so.
+- `postStartCommand` is `drydock-probe`, which also records the workspace folder for `drydock
+  signin` (`~/.local/state/drydock/workspace-folder`).
+- **The pinned build**: Claude Code at exactly the `claudeCodeVersion` option (default `2.1.289`;
+  Drydock passes `claudeimage.ClaudeCodeVersion`), downloaded from
+  `downloads.claude.ai/claude-code-releases` and checked against SHA-256s pinned in `install.sh` —
+  never `claude.ai/install.sh`, which runs the *latest* binary to install. It is out of `PATH`, its
+  path in `etc/claude-pinned`: only the first boot's fallback (decision 11).
+- **The shim**, `src/drydock/per-workspace/claude-shim`, installed as `claude` at both links
+  (`/usr/local/drydock/bin`, `/usr/local/bin`) and as `drydock-claude-which`. It unsets
+  `DISABLE_AUTOUPDATER` and `CLAUDE_ENV_FILE` (the Feature sets neither, but an image, or a
+  container built from `:1`, may), and the five variables that silently disable Remote Control
+  (below), so an operator's own one-off `claude` ignores a deliberate `DISABLE_TELEMETRY` or a
+  gateway `ANTHROPIC_BASE_URL` too; acts on the volume only as its owner (root and any other uid
+  run the fallback and write nothing); makes `$HOME/.local/share/claude` and
+  `$HOME/.local/state/claude` links into `$CLAUDE_CONFIG_DIR/drydock-install/{share,state}` with
+  `ln -sn`, tolerating `EEXIST` and leaving an image's own alone, never touching `~/.local/bin`;
+  and runs the installer's launcher's version, else the highest non-empty executable `X.Y.Z` in
+  `versions/` (decision 17), else the fallback, by the link's path. `drydock-claude-which` prints
+  `volume <v> <path>` or `fallback <v> <path> (<why>)`.
 - **`drydock-session <uuid> <name>`** (`src/drydock/per-workspace/`) and **tmux**. The wrapper
   is the session's loop, started by Drydock as `tmux new-session -d -s drydock -c <folder> --
   drydock-session <uuid> <name>`: each start fetches the secrets into its own environment
-  (`eval "$(drydock-secrets export || echo exit 69)"`, then a fetch marker), records `claude
-  --version` and `drydock-claude-which` in `/tmp/drydock-session/version`, and runs `claude
-  --session-id <uuid> --remote-control <name>` until `<uuid>.jsonl` exists under
+  (`eval "$(drydock-secrets export || echo exit 69)"` in a fresh subshell, then a fetch marker),
+  records `claude --version` and `drydock-claude-which` in `/tmp/drydock-session/version`, and
+  runs `claude --session-id <uuid> --remote-control <name>` until `<uuid>.jsonl` exists under
   `$CLAUDE_CONFIG_DIR/projects/`, then `claude --continue --remote-control <name>` (decision 12).
   Exit `0` ends it; `69` with no marker parks it, open, saying why (decision 14); anything else
   is a crash, resumed after 2 s doubling to 60 s, the fifth consecutive one parking it (a
@@ -80,10 +74,8 @@ four places, and nothing else (and `drydock-probe` records the workspace folder 
   same two variables itself, and, like the shim, the five that silently disable Remote Control
   (`ANTHROPIC_BASE_URL`, `DISABLE_TELEMETRY`, `DO_NOT_TRACK`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`,
   `DISABLE_GROWTHBOOK`): the session inherits the tmux server's environment, which is whoever started it.
-- **`drydock-claude-config` writes nothing** (decision 8: no seeding), reading the mode from
-  `etc/feature.env`'s `CLAUDE_MODE`.
-- **`drydock`** (Feature `1.2.0`; `src/drydock/per-workspace/drydock`, at both links), so a
-  VS Code-first operator needs no web UI (decision 20):
+- **`drydock`** (`src/drydock/per-workspace/drydock`, at both links), so a VS Code-first operator
+  needs no web UI (decision 20):
   - `drydock signin` — the web's *Sign in*: `tmux new-session -A -d -s signin -c <folder>
     claude`, status line off, attached with the web terminal's client flags (`-u -T
     256,RGB,hyperlinks`, or `-2 -u` on a tmux before 3.2). Once the `signin` session is gone it
@@ -93,7 +85,7 @@ four places, and nothing else (and `drydock-probe` records the workspace folder 
     sign-in ends tmux detaches that client (and any other on it, a web Sign in included), and the
     command has said how to get back. It never sets `detach-on-destroy`, which would move them all
     elsewhere. It refuses any user but the owner of `CLAUDE_CONFIG_DIR`, and refuses without the
-    folder `drydock-probe` records at each start (`~/.local/state/drydock/workspace-folder`).
+    folder `drydock-probe` records at each start.
   - `drydock status` — Drydock's recorded sign-in and session, from one `GET-CLAUDE`.
   - `drydock attach` — `tmux attach-session -t =drydock` (status off, the same client flags),
     after one line on detaching; `switch-client` inside the same server; with no session, one line
@@ -105,7 +97,7 @@ four places, and nothing else (and `drydock-probe` records the workspace folder 
   interactive shell on a terminal (stdin, stdout and stderr) prints *Claude Code isn't signed in
   for this workspace. Run: drydock signin* when `GET-CLAUDE` says `signed_out` (a sentence of its
   own for `no_organization`). Any other shell returns before asking; any failure is silent; the
-  ask is `socat` under `timeout 0.5`. It never touches `CLAUDE_ENV_FILE`'s line.
+  ask is `socat` under `timeout 0.5`.
 
 ## The in-container clients: `src/drydock/bin/`
 
@@ -113,9 +105,9 @@ POSIX `sh`:
 
 - `drydock-broker` — the transport, over `socat` or `nc -U`. It turns `app_permission_missing`
   into a sentence that says what to check, and prints any reason it does not know as it came,
-  still exit `69`, so an older Feature fails cleanly against a newer server. In the
-  per-workspace mode it also carries `drydock`'s `GET-CLAUDE` and `SIGNIN-ENDED`; a shared-mode
-  server answers both `shared_mode`, an older one `bad_request`.
+  still exit `69`, so an older Feature fails cleanly against a newer server. It also carries
+  `drydock`'s `GET-CLAUDE` and `SIGNIN-ENDED`; an old Drydock still in the shared mode answers
+  both `shared_mode`, an older one `bad_request`.
 - `drydock-credential` — git's helper, for GitHub's host only.
 - the `gh` shim — fetches a token per call and execs the real `gh` with it in the environment,
   not argv.
@@ -132,11 +124,13 @@ git against the fake's git remote.
 ## Tests
 
 - `devcontainer features test -p feature --skip-autogenerated` in CI's `feature` job, against a
-  stand-in broker, after `prepare-test-volumes.sh` prepares each scenario's volume as step 4 would
-  (so `ubuntu-bare`, a non-`vscode` remote user with the uid update on, is exercised). That
-  script's line is compared against `internal/container`'s owner helper by a Go test.
-- The `per-workspace` scenario: the shim at both links, the fallback on a fresh volume, the links
-  into the volume, root writing nothing, and no seeding. The shared scenarios are its control.
+  stand-in broker, after `prepare-test-volumes.sh` prepares each scenario's own config volume as
+  step 4 would (so `ubuntu-bare`, a non-`vscode` remote user with the uid update on, is
+  exercised). That script's line is compared against `internal/container`'s owner helper by a Go
+  test. Every scenario (`_common.sh`) checks the shim at both links, the pinned build out of
+  `PATH`, the two variables unset, no seeding, the `drydock` command and the reminder, and the
+  wrapper's secrets line: silent with a broker, stopping what follows when the helper cannot run.
+  `debian` adds the fallback on a fresh volume, the links into the volume, and root writing nothing.
 - `go test ./feature` — the shim and the wrapper on the host against a stand-in `claude` (never
   Claude Code): the version rule, the guards, the `EEXIST` race, the resume rule, the exit
   table, the crash budget, End; the two variables unset, read from the running process's
@@ -145,9 +139,10 @@ git against the fake's git remote.
   Also `drydock` and the reminder (`drydock_test.go`), with the real `drydock-broker` over a
   stand-in socket and a tmux server of the test's own: `signin` asks once its session ends and
   never when detached, in the folder, switching clients inside tmux, where a second client on the sign-in ends with it rather than moves; the five Remote Control killers in the tmux server's environment never reach `claude`; `attach` with no session, a
-  session, and inside tmux; `status`'s lines; the reminder in an interactive bash and zsh on a
-  terminal, silent in every other shell and beside the `CLAUDE_ENV_FILE` prelude (the command
-  after it runs with nothing prepended), and silent and quick with no socket, a socket that never
-  answers, an older Drydock and the shared mode. Run with `DRYDOCK_REQUIRE_TMUX=1` in CI.
+  session, and inside tmux; `status`'s lines; the probe recording the folder; the reminder in an
+  interactive bash and zsh on a terminal, silent in every other shell and beside the wrapper's
+  secrets line (the command after it runs with nothing prepended), and silent and quick with no
+  socket, a socket that never answers, an older Drydock and one in the shared mode. Run with
+  `DRYDOCK_REQUIRE_TMUX=1` in CI.
 - `expect-fail/run.sh` — real builds that must fail, by name, beside a baseline that must come up,
   because the harness cannot express a scenario that should fail.

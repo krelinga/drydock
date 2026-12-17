@@ -15,16 +15,16 @@ What it covers:
 - **A Drydock restart under the running container** — `CloseAll` and a fresh `Broker` on the same
   directory, a new socket inode (the old one held by a hard link, as a file mount would hold it, so
   a reused inode number cannot fake the check) — after which `drydock-broker PING`, a push and the
-  prelude still work, and again over a symlink root in the container planted at the socket's name;
+  secrets line still work, and again over a symlink root in the container planted at the socket's name;
   mounting the socket file instead fails it with exit 69. `TestLegacyBrokerMountAsDockerReportsIt`
   checks the legacy-mount reading against real `docker inspect`.
-- **Secrets** (Phase 4): a suite run through the Feature's `CLAUDE_ENV_FILE` passes while a secret
+- **Secrets** (Phase 4): a suite run through the session wrapper's secrets line passes while a secret
   is granted and fails on the next command once it is not; a hostile value runs nothing; no value
   is in any `/proc/*/cmdline` or `docker inspect`.
 - **The walking skeleton** (Phase 2): `POST /api/workspaces` through the real server, signed in,
   for a repository with a config and one without, both reaching `running` with the published
   Feature, the clones untouched and no token anywhere in the tree or the database; a secret
-  granted to one reaches its `CLAUDE_ENV_FILE` prelude and not the other's. The configured one's
+  granted to one reaches its secrets line and not the other's. The configured one's
   `forwardPorts`, read by the real CLI, become the port registry's declared rows — labelled, off —
   and the minimal configuration declares none. Each clone is named after its repository, one with
   capitals and a dot among them: the container's `devcontainer.local_folder` and clone mount, the

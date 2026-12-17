@@ -1,5 +1,5 @@
 #!/bin/sh
-# drydock — the per-workspace mode's command in the container
+# drydock — Drydock's command in the workspace's container
 # (per-workspace-claude design, decision 20), so a VS Code-first flow needs
 # no web UI:
 #

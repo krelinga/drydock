@@ -28,16 +28,12 @@ func TestTheFeaturePinsTheRecordedVersion(t *testing.T) {
 		Options map[string]struct {
 			Default any `json:"default"`
 		} `json:"options"`
-		ContainerEnv map[string]string `json:"containerEnv"`
 	}
 	if err := json.Unmarshal(b, &f); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.Options["claudeCodeVersion"].Default; got != claudeimage.ClaudeCodeVersion {
 		t.Errorf("the Feature's claudeCodeVersion default is %v; the corpus is %s", got, claudeimage.ClaudeCodeVersion)
-	}
-	if f.ContainerEnv["DISABLE_AUTOUPDATER"] != "1" {
-		t.Errorf("the Feature's containerEnv does not set DISABLE_AUTOUPDATER=1: %v", f.ContainerEnv)
 	}
 
 	sh, err := os.ReadFile(filepath.Join(root, "feature", "src", "drydock", "install.sh"))

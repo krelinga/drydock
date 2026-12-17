@@ -224,11 +224,11 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 	previews.Revoked = func(portID string) {
 		s.Proxy.CloseWhere(func(t preview.Target) bool { return t.PortID == portID })
 	}
-	// The Feature runs the per-workspace mode, the only one. The pinned
-	// Claude Code version is its first-boot fallback only (decision 11):
-	// step 7 checks that claude runs, not which version, so the provisioner
-	// is given none to require.
-	feature := map[string]any{"claudeCodeVersion": claudeimage.ClaudeCodeVersion, "claudeMode": "per-workspace"}
+	// The Feature has one mode, the per-workspace one (Feature 2 has no
+	// claudeMode option). The pinned Claude Code version is its first-boot
+	// fallback only (decision 11): step 7 checks that claude runs, not which
+	// version, so the provisioner is given none to require.
+	feature := map[string]any{"claudeCodeVersion": claudeimage.ClaudeCodeVersion}
 	if cfg.BotName != "" {
 		feature["botName"] = cfg.BotName
 	}

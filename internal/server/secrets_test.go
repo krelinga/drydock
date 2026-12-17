@@ -128,16 +128,26 @@ func secretsServer(t *testing.T, dir string, masterKey []byte, seed ...string) *
 	return r
 }
 
-// export runs the prelude Claude Code runs — the Feature's env file, read
-// from the source tree so this is the line that ships — against a
-// workspace's socket, and returns what the next command's environment holds.
+// export runs the secrets line the session wrapper runs before each start of
+// claude — read from the Feature's drydock-session in the source tree, so
+// this is the line that ships — against a workspace's socket, and returns
+// what the next command's environment holds.
 func (r *running) export(t *testing.T, ws string) (env, stderr string, code int) {
 	t.Helper()
-	text, err := os.ReadFile(filepath.Join(featureBin, "..", "etc", "claude-env.sh"))
+	text, err := os.ReadFile(filepath.Join(featureBin, "..", "per-workspace", "drydock-session"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("sh", "-c", strings.TrimSpace(string(text))+"\nenv")
+	line := ""
+	for _, l := range strings.Split(string(text), "\n") {
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, `eval "$(drydock-secrets export`) {
+			line = l
+		}
+	}
+	if line == "" {
+		t.Fatal("drydock-session runs no drydock-secrets export line")
+	}
+	cmd := exec.Command("sh", "-c", line+"\nenv")
 	cmd.Env = []string{
 		"PATH=" + featureBin + ":" + os.Getenv("PATH"),
 		"DRYDOCK_BROKER_SOCK=" + r.srv.Broker.SocketPath(ws),
