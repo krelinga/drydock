@@ -216,6 +216,20 @@ func (s *Store) setSessionStarting(id string, on bool) {
 	s.starting[id] = true
 }
 
+// RunMark names the workspace's current run: the id of its newest
+// workspace.state event, 0 when it has none. Every move writes one — a stop,
+// a start, a rebuild's building and running — so a mark read while running
+// and read again unchanged means no move came between: the same run. The
+// session start after a Sign in carries the mark read when the sign-in
+// ended, and is refused when it moved (decision 19: never a session started
+// by itself after a stop and start or a rebuild, decision 10).
+func (s *Store) RunMark(ctx context.Context, id string) (int64, error) {
+	var mark sql.NullInt64
+	err := s.DB.QueryRowContext(ctx, `SELECT max(id) FROM event WHERE workspace_id = ? AND kind = ?`,
+		id, string(events.KindWorkspaceState)).Scan(&mark)
+	return mark.Int64, err
+}
+
 // EndSessionStarting clears a SessionStarting mark the start's own writes
 // left — a settling write that failed — announcing it, so no card shows the
 // session starting after its job has ended. With no mark it writes nothing.

@@ -435,14 +435,16 @@ func TestThePauseProbeIsBounded(t *testing.T) {
 
 // afterSignIns records each AfterSignIn call.
 type afterSignIns struct {
-	mu  sync.Mutex
-	ids []string
+	mu    sync.Mutex
+	ids   []string
+	marks []int64
 }
 
-func (a *afterSignIns) call(_ context.Context, id string) {
+func (a *afterSignIns) call(_ context.Context, id string, mark int64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.ids = append(a.ids, id)
+	a.marks = append(a.marks, mark)
 }
 
 func (a *afterSignIns) got() []string {
@@ -484,7 +486,7 @@ func TestOnlyASignInsSignedInCheckStartsTheSession(t *testing.T) {
 	// check is settled as not running.
 	f.clock.Advance(time.Minute)
 	for _, id := range []string{noOrg, out, stopped} {
-		if err := ch.CheckAfterSignIn(id); err != nil {
+		if err := ch.CheckAfterSignIn(id, 7); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -501,12 +503,18 @@ func TestOnlyASignInsSignedInCheckStartsTheSession(t *testing.T) {
 
 	// The control: the check after a sign-in, signed in.
 	f.clock.Advance(time.Minute)
-	if err := ch.CheckAfterSignIn(in); err != nil {
+	if err := ch.CheckAfterSignIn(in, 42); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the start", func() bool { return len(calls.got()) > 0 })
 	if got := calls.got(); !slices.Equal(got, []string{in}) || !f.signin(t, in).SignInCheckedAt.Equal(f.clock.Now()) {
 		t.Fatalf("after a signed-in sign-in: %v, %+v", got, f.signin(t, in))
+	}
+	calls.mu.Lock()
+	marks := slices.Clone(calls.marks)
+	calls.mu.Unlock()
+	if !slices.Equal(marks, []int64{42}) {
+		t.Errorf("the run mark handed on: %v, want the ask's own", marks)
 	}
 	// Its verdict is listed, never periodic: a sign-in's check is asked.
 	if k := f.kinds(t, in); k[len(k)-1] != string(events.KindWorkspaceClaude) {

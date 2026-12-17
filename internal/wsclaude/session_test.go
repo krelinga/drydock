@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -332,7 +333,7 @@ func TestTheSessionStartsAfterSignIn(t *testing.T) {
 
 	for _, state := range []string{"no_organization", "signed_out"} {
 		f.ws.SetClaudeSignIn(ctx, id, state, f.clock.Now(), false)
-		if err := s.AfterSignIn(ctx, door, id); !errors.Is(err, ErrNotSignedIn) || starts() != 0 || len(door.kinds) != 0 {
+		if err := s.AfterSignIn(ctx, door, id, runMark(t, f, id)); !errors.Is(err, ErrNotSignedIn) || starts() != 0 || len(door.kinds) != 0 {
 			t.Fatalf("%s: %v, %d starts", state, err, starts())
 		}
 	}
@@ -349,7 +350,7 @@ func TestTheSessionStartsAfterSignIn(t *testing.T) {
 	}
 	mark, _ := f.log.Latest(ctx)
 	os.WriteFile(filepath.Join(dir, "obs"), []byte("tmux=up\nstate=running\n"), 0o600)
-	if err := s.AfterSignIn(ctx, door, id); err != nil {
+	if err := s.AfterSignIn(ctx, door, id, runMark(t, f, id)); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(during, []bool{true}) {
@@ -375,7 +376,7 @@ func TestTheSessionStartsAfterSignIn(t *testing.T) {
 	}
 
 	// A second sign-in's check: the session is running, so none is started.
-	if err := s.AfterSignIn(ctx, door, id); !errors.Is(err, ErrSessionRunning) || starts() != 1 || len(door.kinds) != 1 {
+	if err := s.AfterSignIn(ctx, door, id, runMark(t, f, id)); !errors.Is(err, ErrSessionRunning) || starts() != 1 || len(door.kinds) != 1 {
 		t.Errorf("beside a running session: %v, %d starts", err, starts())
 	}
 
@@ -389,13 +390,95 @@ func TestTheSessionStartsAfterSignIn(t *testing.T) {
 		cancel()
 		return container.SessionSpec{}, ctx.Err()
 	}
-	if err := s.AfterSignIn(cut, door, other); err == nil {
+	if err := s.AfterSignIn(cut, door, other, runMark(t, f, other)); err == nil {
 		t.Fatal("a start cut off reported none")
 	}
 	v, _ := f.ws.View(ctx, other)
 	evs, _ = f.log.ForWorkspace(ctx, other, 1)
 	if v.Claude.SessionStarting || len(evs) != 1 || strings.Contains(string(evs[0].Data), "session_starting") {
 		t.Errorf("after a start cut off: %+v; last event %+v", v.Claude, evs)
+	}
+}
+
+// runMark is the workspace's current run mark.
+func runMark(t *testing.T, f *fixture, id string) int64 {
+	t.Helper()
+	m, err := f.ws.RunMark(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// TestNoSessionStartsAfterAStopAndStartBehindTheCheck (decision 10 within
+// 19): the check after a Sign in is answered by the next run that begins,
+// which can be minutes later; the workspace may meanwhile have been stopped
+// and started again, or rebuilt, and is running when the check reads it.
+// Here the check is held while the workspace stops and starts, then answers
+// signed in: no session is started, the run having moved since the sign-in
+// ended (ErrRunChanged). The control is the same ask, held, with no move
+// in between, which starts one; and a rebuild's moves (building, running)
+// refuse it as a stop and start do.
+func TestNoSessionStartsAfterAStopAndStartBehindTheCheck(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		moves []workspace.State
+		start bool
+	}{
+		{"no move", nil, true},
+		{"stop and start", []workspace.State{workspace.Stopped, workspace.Building, workspace.Running}, false},
+		{"rebuild", []workspace.State{workspace.Building, workspace.Running}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			id := f.workspace(t, 1, workspace.Running)
+			ctx := context.Background()
+			f.ws.SetClaudeSignIn(ctx, id, "signed_out", f.clock.Now(), false)
+			s, dir := newSessions(t, f)
+			os.WriteFile(filepath.Join(dir, "obs"), []byte("tmux=up\nstate=running\n"), 0o600)
+			door := &doorStandIn{}
+			var mu sync.Mutex
+			var results []error
+			held, release := make(chan struct{}), make(chan struct{})
+			x := &fakeExec{answers: map[string]string{id: signedIn}, during: func(string) {
+				close(held)
+				<-release // the slow check: the moves happen while it is out
+			}}
+			ch := &Checker{Workspaces: f.ws, Clock: f.clock, Exec: x.exec, Events: f.log,
+				AfterSignIn: func(ctx context.Context, id string, mark int64) {
+					err := s.AfterSignIn(ctx, door, id, mark)
+					mu.Lock()
+					results = append(results, err)
+					mu.Unlock()
+				}}
+			start(t, ch)
+
+			// The sign-in ends: its run's mark is read then, as the server does.
+			if err := ch.CheckAfterSignIn(id, runMark(t, f, id)); err != nil {
+				t.Fatal(err)
+			}
+			<-held
+			for _, to := range c.moves {
+				if _, err := f.ws.Move(ctx, id, to, ""); err != nil {
+					t.Fatalf("move to %s: %v", to, err)
+				}
+			}
+			close(release)
+			waitFor(t, "the start's verdict", func() bool { mu.Lock(); defer mu.Unlock(); return len(results) == 1 })
+			mu.Lock()
+			err := results[0]
+			mu.Unlock()
+			if v, _ := f.ws.Get(ctx, id); v.State != workspace.Running {
+				t.Fatalf("setup: the workspace is %s, want running again", v.State)
+			}
+			started := strings.Count(read(filepath.Join(dir, "calls")), "drydock-session ")
+			if c.start && (err != nil || started != 1 || len(door.kinds) != 1) {
+				t.Fatalf("control: %v, %d starts", err, started)
+			}
+			if !c.start && (!errors.Is(err, ErrRunChanged) || started != 0 || len(door.kinds) != 0) {
+				t.Fatalf("after the run moved: %v, %d starts, jobs %v", err, started, door.kinds)
+			}
+		})
 	}
 }
 

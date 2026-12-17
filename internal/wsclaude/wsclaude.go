@@ -72,7 +72,10 @@
 //     decision 19): the same job kind, gate and body, through
 //     provision.SessionJobFrom with the gate read under its lock, the job's
 //     end marked events.SourceAfterSignIn, and the view's session_starting
-//     set until the start settles; refused (never owed) when the gate or
+//     set until the start settles; refused when the workspace's run has
+//     moved since the sign-in ended (ErrRunChanged: the ask carries its
+//     RunMark, so a check answered after a stop and start, or a rebuild,
+//     starts nothing); refused (never owed) when the gate or
 //     the door would refuse the press. A stop,
 //     rebuild or delete ends the session as End does (EndForStop), never
 //     failing the action. Every ObserveInterval (15 s) every running,
@@ -160,8 +163,12 @@ type Checker struct {
 	// it --remote-control would run silently without Remote Control). The
 	// server wires it to the session start after a Sign in (decision 19),
 	// through provision's job door — a call, not an event subscription.
-	// Under the run's context: it must only admit work, never do it.
-	AfterSignIn func(ctx context.Context, id string)
+	// Under the run's context: it must only admit work, never do it. mark
+	// is the workspace's run when the sign-in ended (workspace.Store's
+	// RunMark), as CheckAfterSignIn was given it: the start is refused once
+	// the workspace has moved since, so a check that ran after a stop and a
+	// start, or a rebuild, starts nothing (decision 10).
+	AfterSignIn func(ctx context.Context, id string, mark int64)
 
 	c life.Coalescer[struct{}, ask]
 	// lastSweep is when the last sweep of every running workspace began;
@@ -188,14 +195,18 @@ func (c *Checker) Check(id string) error {
 // terminal ended: the one check whose signed_in verdict also calls
 // AfterSignIn. A Check of the same workspace coalesced into the same run
 // takes nothing from it: the run began after the sign-in ended either way.
-func (c *Checker) CheckAfterSignIn(id string) error {
-	return c.ask(ask{id: id, afterSignIn: true})
+// mark is the workspace's run when the sign-in ended (RunMark), handed to
+// AfterSignIn; of two such asks in one run, the newer sign-in's (the larger
+// mark) is kept.
+func (c *Checker) CheckAfterSignIn(id string, mark int64) error {
+	return c.ask(ask{id: id, afterSignIn: true, mark: mark})
 }
 
 // ask is one request for a workspace's check.
 type ask struct {
 	id          string
 	afterSignIn bool
+	mark        int64
 }
 
 func (c *Checker) ask(a ask) error {
@@ -233,11 +244,12 @@ func (c *Checker) logf(f string, a ...any) {
 }
 
 func (c *Checker) work(ctx context.Context, all []ask) (struct{}, error) {
-	var asks, afterSignIn []string
+	var asks []string
+	afterSignIn := map[string]int64{} // workspace → its sign-in's run mark
 	for _, a := range all {
 		asks = append(asks, a.id)
-		if a.afterSignIn {
-			afterSignIn = append(afterSignIn, a.id)
+		if m, ok := afterSignIn[a.id]; a.afterSignIn && (!ok || a.mark > m) {
+			afterSignIn[a.id] = a.mark
 		}
 	}
 	// A sweep of every running workspace: the interval's own run, or an
@@ -276,16 +288,17 @@ func (c *Checker) work(ctx context.Context, all []ask) (struct{}, error) {
 		}
 		slots <- struct{}{}
 		wg.Add(1)
-		go func(id string, afterSignIn bool) {
+		mark, afterSignIn := afterSignIn[w.ID]
+		go func(id string, afterSignIn bool, mark int64) {
 			defer func() { <-slots; wg.Done() }()
 			state, why := c.checkOne(ctx, id, !asked)
 			if why != "" && asked && ctx.Err() == nil {
 				c.skipped(ctx, id, why)
 			}
 			if why == "" && state == string(classify.SignedIn) && afterSignIn && c.AfterSignIn != nil && ctx.Err() == nil {
-				c.AfterSignIn(ctx, id)
+				c.AfterSignIn(ctx, id, mark)
 			}
-		}(w.ID, slices.Contains(afterSignIn, w.ID))
+		}(w.ID, afterSignIn, mark)
 	}
 	// The run ends with its checks: a ticket is answered only once the
 	// checks it asked for are recorded.

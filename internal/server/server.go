@@ -320,11 +320,12 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 		// door. A start the door or the gate refuses is not made, and not
 		// owed: the workspace was stopped, already has a session, or is
 		// held by a job whose own end decides what it should have.
-		s.SignIns.AfterSignIn = func(ctx context.Context, id string) {
-			err := s.Sessions.AfterSignIn(ctx, s.Provisioner, id)
+		s.SignIns.AfterSignIn = func(ctx context.Context, id string, mark int64) {
+			err := s.Sessions.AfterSignIn(ctx, s.Provisioner, id, mark)
 			switch {
 			case err == nil, ctx.Err() != nil,
 				errors.Is(err, wsclaude.ErrNotSignedIn), errors.Is(err, wsclaude.ErrSessionRunning),
+				errors.Is(err, wsclaude.ErrRunChanged),
 				errors.Is(err, provision.ErrNotRunning), errors.Is(err, workspace.ErrNotFound),
 				errors.Is(err, provision.ErrShuttingDown), errors.Is(err, provision.ErrNotStarted):
 			case errors.Is(err, workspace.ErrInProgress):
@@ -558,11 +559,20 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 				// session (decision 19), unless the sign-in ended because
 				// the workspace is going (wsclaude.StartsAfterSignIn).
 				if v.WorkspaceID != nil {
+					id := *v.WorkspaceID
 					check := s.SignIns.Check
 					if v.Reason != nil && wsclaude.StartsAfterSignIn(*v.Reason) {
-						check = s.SignIns.CheckAfterSignIn
+						// The run the sign-in ended in, read now: a check
+						// that answers after a stop and start, or a
+						// rebuild, then starts nothing (decision 10). A
+						// mark that cannot be read asks a plain check.
+						if mark, err := s.Workspaces.RunMark(ctx, id); err == nil {
+							check = func(id string) error { return s.SignIns.CheckAfterSignIn(id, mark) }
+						} else {
+							fmt.Fprintf(os.Stderr, "drydock: workspace %s: reading its run after a sign-in: %v\n", id, err)
+						}
 					}
-					if err := check(*v.WorkspaceID); err != nil {
+					if err := check(id); err != nil {
 						fmt.Fprintf(os.Stderr, "drydock: the check after a sign-in: %v\n", err)
 					}
 				}

@@ -56,6 +56,10 @@ var (
 	ErrSessionRunning = errors.New("wsclaude: a session is already running")
 	// ErrNoSession: Restart of a workspace that never had a New session.
 	ErrNoSession = errors.New("wsclaude: the workspace has no session to restart")
+	// ErrRunChanged: the session start after a Sign in, refused because
+	// the workspace has moved (stopped, started, rebuilt) since the sign-in
+	// ended (decision 10).
+	ErrRunChanged = errors.New("wsclaude: the workspace has stopped, started or rebuilt since the sign-in ended")
 )
 
 // Session kinds, as the provisioner's job kinds name them.
@@ -188,9 +192,26 @@ type Jobs interface {
 // workspace, shutting down). Each is the start not made, never owed: the
 // job holding the workspace decides what it should be (a press, an End,
 // a stop), and New session stays on the card.
-func (s *Sessions) AfterSignIn(ctx context.Context, jobs Jobs, id string) error {
+//
+// mark is the workspace's run when the sign-in ended (workspace.Store's
+// RunMark), and the gate first requires it unmoved (ErrRunChanged): the
+// check after a sign-in can run minutes later, behind a run in progress, by
+// when the workspace may have been stopped and started, or rebuilt — and
+// decision 10 says neither brings a session back by itself. Read under the
+// provisioner's lock with no job holding the workspace, the mark cannot move
+// between the gate and the job.
+func (s *Sessions) AfterSignIn(ctx context.Context, jobs Jobs, id string, mark int64) error {
 	return jobs.SessionJobFrom(ctx, id, JobSessionNew, events.SourceAfterSignIn,
-		func(ctx context.Context, id string) error { return s.Allowed(ctx, id, JobSessionNew) },
+		func(ctx context.Context, id string) error {
+			now, err := s.Workspaces.RunMark(ctx, id)
+			if err != nil {
+				return err
+			}
+			if now != mark {
+				return ErrRunChanged
+			}
+			return s.Allowed(ctx, id, JobSessionNew)
+		},
 		s.newAfterSignIn)
 }
 
