@@ -424,7 +424,12 @@ func startWrapper(t *testing.T, broker, name string, env ...string) *wrapperRun 
 	if err := os.WriteFile(filepath.Join(bin, "drydock-broker"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	// Every bound here is a failure detector, never a measurement: a run of
+	// the wrapper forks a score of processes (the secrets fetch, --version,
+	// the stand-in's own), and a loaded CI runner was seen taking 4-9 s over
+	// one near-instant run, which timed out a 10 s wait for five runs. So the
+	// bounds are generous; a passing test never waits on them.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*wrapperBound)
 	t.Cleanup(cancel)
 	w.cmd = exec.CommandContext(ctx, abs(t, "drydock-session"), testUUID, name)
 	w.cmd.Env = append(os.Environ(),
@@ -449,6 +454,9 @@ func startWrapper(t *testing.T, broker, name string, env ...string) *wrapperRun 
 	return w
 }
 
+// wrapperBound is how long wait and until allow (see startWrapper).
+const wrapperBound = 60 * time.Second
+
 // wait for the wrapper to exit; its status.
 func (w *wrapperRun) wait() int {
 	w.t.Helper()
@@ -460,8 +468,8 @@ func (w *wrapperRun) wait() int {
 			w.t.Fatalf("wrapper: %v", err)
 		}
 		return 0
-	case <-time.After(25 * time.Second):
-		w.t.Fatalf("the wrapper did not exit within 25 s; log:\n%s", w.file(w.state, "log"))
+	case <-time.After(wrapperBound):
+		w.t.Fatalf("the wrapper did not exit within %v; log:\n%s", wrapperBound, w.file(w.state, "log"))
 		return -1
 	}
 }
@@ -471,16 +479,19 @@ func (w *wrapperRun) file(dir, name string) string {
 	return string(b)
 }
 
-// until polls cond for up to 10 s.
+// until polls cond for up to wrapperBound.
 func (w *wrapperRun) until(what string, cond func() bool) {
 	w.t.Helper()
-	for i := 0; i < 200; i++ {
+	for deadline := time.Now().Add(wrapperBound); time.Now().Before(deadline); {
 		if cond() {
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	w.t.Fatalf("timed out waiting for %s; log:\n%s", what, w.file(w.state, "log"))
+	if cond() {
+		return
+	}
+	w.t.Fatalf("timed out waiting for %s after %v; log:\n%s", what, wrapperBound, w.file(w.state, "log"))
 }
 
 func (w *wrapperRun) stateIs(s string) bool { return strings.TrimSpace(w.file(w.state, "state")) == s }
@@ -518,11 +529,12 @@ func TestWrapperParksOnTheFifthCrash(t *testing.T) {
 		t.Fatalf("a parked wrapper exited (%v): the session would close and View session show nothing", err)
 	default:
 	}
-	// A run's duration is whole seconds of the wall clock, so a near-instant
-	// run that straddles a second boundary logs 1s: the durations are not
-	// compared, only the count, the statuses and the backoffs.
+	// A run's duration is whole seconds of the wall clock, from before the
+	// secrets fetch, so a near-instant run logs 1s across a second boundary
+	// and more on a loaded machine (2s seen at one core): the durations are
+	// not compared, only the count, the statuses and the backoffs.
 	sum := strings.TrimSpace(libSh(t, `budget_summary < '`+filepath.Join(w.state, "log")+`'`))
-	re := regexp.MustCompile(`^parked after 5 runs; runs: (exit 1 after [01]s, ){4}exit 1 after [01]s; backoffs \(s\): 2,4,8,16$`)
+	re := regexp.MustCompile(`^parked after 5 runs; runs: (exit 1 after [0-9]+s, ){4}exit 1 after [0-9]+s; backoffs \(s\): 2,4,8,16$`)
 	if !re.MatchString(sum) {
 		t.Fatalf("budget: %q\nwant     %s", sum, re)
 	}
@@ -542,8 +554,11 @@ func TestWrapperParksOnTheFifthCrash(t *testing.T) {
 // parks. The control: the same plan without the reset parks at run five.
 func TestWrapperResetsAfterALongRun(t *testing.T) {
 	// The reset is 2 s and the long run 2.3 s: a run is timed in whole
-	// seconds, so a near-instant run can read 1 s but never 2, and the long
-	// one reads 2 or 3. So only the long run resets the count.
+	// seconds, so on an idle machine a near-instant run reads 0 or 1 s and
+	// only the long one (2 or 3) resets the count. On a loaded one a
+	// near-instant run can read 2 s too and reset it as well, which only
+	// makes a park less likely: the half that must not park still holds, and
+	// the control, at the design's 600 s, still parks at run five.
 	plan := "DDS11_STANDIN_PLAN=0:1,0:1,0:1,0:1,2.3:1,0:1,0:1,0:1,0:0"
 	w := startWrapper(t, "up", "n", plan, "DDS11_RESET_AFTER=2")
 	if rc := w.wait(); rc != 0 {
@@ -585,8 +600,9 @@ func TestWrapperBrokerOutage(t *testing.T) {
 // End session: SIGTERM to the wrapper reaches claude, and the wrapper ends.
 func TestWrapperEndForwardsSIGTERM(t *testing.T) {
 	w := startWrapper(t, "up", "n", "DDS11_STANDIN_PLAN=20:0")
-	w.until("the stand-in running", func() bool { return w.file(w.standin, "pid.1") != "" })
-	time.Sleep(200 * time.Millisecond)
+	// ready.1, not pid.1: the stand-in writes its pid before it traps
+	// SIGTERM, and a loaded machine was seen landing the signal between.
+	w.until("the stand-in's SIGTERM trap", func() bool { return w.file(w.standin, "ready.1") != "" })
 	start := time.Now()
 	if err := w.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)

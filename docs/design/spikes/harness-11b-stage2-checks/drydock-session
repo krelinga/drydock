@@ -93,6 +93,20 @@ on_term() {
 }
 trap on_term TERM HUP
 
+# adopt and wait_child are the Feature's (feature/src/drydock/per-workspace/
+# drydock-session, #270): a TERM landing between a job's `&` and `child=$!`
+# found nothing to kill, and the wrapper then waited on that job (an hour,
+# parked); and a job signalled just after fork can swallow the TERM.
+adopt() {
+	child=$!
+	if [ "$stopping" != 0 ]; then
+		kill -TERM "$child" 2>/dev/null
+		sleep 0.1 2>/dev/null
+		kill -TERM "$child" 2>/dev/null
+	fi
+	return 0
+}
+
 wait_child() {
 	while :; do
 		caught=0
@@ -100,6 +114,10 @@ wait_child() {
 		rc=$?
 		if [ "$rc" -le 128 ] || [ "$caught" = 0 ]; then
 			return 0
+		fi
+		if [ "$stopping" != 0 ]; then
+			sleep 0.1 2>/dev/null
+			kill -TERM "$child" 2>/dev/null
 		fi
 	done
 }
@@ -111,7 +129,7 @@ hold() {
 	state parked
 	while [ "$stopping" = 0 ]; do
 		sleep 3600 &
-		child=$!
+		adopt
 		wait_child
 		child=''
 	done
@@ -158,7 +176,7 @@ while :; do
 		log "start $n $mode version=${v:-unknown} which=${w%% *}"
 		exec "$claude" "$@" 0<&3 3<&-
 	) &
-	child=$!
+	adopt
 	wait_child
 	child=''
 	dur=$(($(date +%s) - start))
@@ -193,7 +211,7 @@ while :; do
 	state backoff
 	log "backoff ${delay}s after crash $crashes of $park"
 	$nap "$delay" &
-	child=$!
+	adopt
 	wait_child
 	child=''
 	if [ "$stopping" = 1 ]; then

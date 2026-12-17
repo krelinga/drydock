@@ -17,7 +17,8 @@
 # DDS11_STANDIN_TRANSCRIPT=1: on --session-id <uuid>, write
 # $CLAUDE_CONFIG_DIR/projects/standin/<uuid>.jsonl, as a first turn would.
 # On SIGTERM it records "TERM" in term.<n> and exits 0, as a clean
-# Remote Control teardown does.
+# Remote Control teardown does; ready.<n> appears once that trap is set (a
+# SIGTERM before it ends the run as sh's default would).
 set -u
 if [ "${1:-}" = --version ]; then
 	echo "0.0.0 (standin-claude)"
@@ -45,5 +46,6 @@ status=${entry#*:}
 sleep "$secs" &
 nap=$!
 trap 'kill "$nap" 2>/dev/null; echo TERM >"$d/term.$n"; exit 0' TERM
+echo "$$" >"$d/ready.$n"
 wait "$nap"
 exit "$status"
