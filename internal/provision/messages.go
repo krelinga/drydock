@@ -87,11 +87,11 @@ func upFailure(stderr []byte) string {
 
 // BuildLog is the last lines of a workspace's latest failed `devcontainer up`
 // (§12, *Image build fails*: "the last 50 build lines"), held in memory only —
-// like the session server's log, never persisted — and cleared when the next
+// like a terminal's screen, never persisted — and cleared when the next
 // `up` starts or the workspace is deleted. A Drydock restart loses it.
 //
-// Masked twice, with the one redactor the session server's log uses
-// (internal/redact: granted secret values first, then credential shapes):
+// Masked twice, with the one redactor (internal/redact)
+// (granted secret values first, then credential shapes):
 //
 //   - when it is kept, with the values granted then — and only that masked
 //     copy is held, so the raw log never stays in memory, and a value later

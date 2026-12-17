@@ -901,10 +901,9 @@ That restart is the upgrade, so back up the database first, as for any upgrade
     listed or removed. Usually Docker access, as above.
   - `drydock: broker: …`: the broker sockets of running workspaces were not reopened, so those
     workspaces have no GitHub access until they are stopped and started.
-  - `drydock: session servers: …`: running workspaces' Claude session servers were not resumed.
+  - `drydock: Claude Code checks: …`: running workspaces' Claude Code sign-in checks were not
+    resumed. Each workspace's **Check now** asks again.
   - `drydock: secrets: …`: the stored secrets could not be checked at boot.
-  - `drydock: identity: Could not check the Claude login: … (…)`: the shared Claude login could
-    not be read. The sentence says why; the first check builds an image and needs the network.
   - `drydock: catalog refresh: github: GET /app/installations: 401 …`: the App ID and key do not
     belong together, or the clock is off.
   - `drydock: workspace <id>: …`: one workspace's step or session server failed; its page in the
@@ -979,14 +978,12 @@ should stay quiet.
 - [ ] Open it (the repository name is a link to `/ws/<id>`). Note the **id** in the URL: it is a
   26-character ULID. **Steps** lists the eight steps from
   [§6](../design/overall/drydock-design.md#6-clone--container): allocating, cloning, resolving
-  config (B gets Drydock's minimal config, and the step says so), preparing credentials (it
-  creates the shared Claude volume, `drydock-claude-config`, the first time), opening the broker
-  socket, starting the container, verifying, and starting the session server (*"Handed to the
-  session supervisor…"*). Each step reaches *done*. **Recent events** shows the same.
-- [ ] The card's line is now the **session server's**, not the container's. Until someone has
-  signed in to Claude it reads *Claude is not signed in* (or, once the expiry watch has looked,
-  *Waiting on Claude sign-in*) with no button: that is expected, and [8.6](#86-a-claude-session-phase-5)
-  fixes it for every workspace at once.
+  config (B gets Drydock's minimal config, and the step says so), the credential volume
+  (*Created the workspace's Claude Code volume `drydock-claude-<id>`*), opening the broker socket,
+  starting the container, verifying, and the Claude Code start (*"No Claude Code session starts on
+  its own…"*). Each step reaches *done*. **Recent events** shows the same.
+- [ ] The card's Claude line says *Checking Claude Code’s sign-in…*, then *Claude Code is signed out*, with **Sign in**: that is expected,
+  and [8.10](#810-claude-code-per-workspace) signs this workspace in.
 - [ ] Do the same for **A**. If A commits a `devcontainer-lock.json` that is stale, the
   *starting the container* step says that `devcontainer up` rewrote it in the clone. That is
   expected, and it is what VS Code would do too
@@ -1673,6 +1670,14 @@ nothing when it does. Do these in order, on the server:
   ```
   The start works because step 1 ran the installer. This backup is your only safety net. The
   Ansible play takes it itself.
+- [ ] **3. Drop the shared mode's flags from anything that passes them.** With Ansible, remove the
+  task's `--claude-mode` argument and `drydock_claude_mode`, and bump `drydock_version` to v0.27.0,
+  in one change ([its counterpart](first-deployment-ansible.md#upgrading-to-v0270), step 4). A
+  unit written by hand rather than by the installer loses `--claude-mode`, `--claude-volume`,
+  `--identity-expiring-window` and `--identity-check-timeout`: v0.27.0 does not know them, and
+  `drydock serve` stops at the first with `flag provided but not defined`. `--identity-interval`
+  stays, and now sets how often each running workspace's sign-in is checked. The installer's own
+  unit needs nothing: step 4 rewrites it.
 - [ ] **4. Run the line with no flags** (or the play), and no `--claude-mode`:
   ```sh
   sudo -v
@@ -1686,6 +1691,15 @@ nothing when it does. Do these in order, on the server:
   leaves it installed and does not roll back:
   `error: drydock v0.27.0 did not start, and is left installed: there is no rollback to an older release from this upgrade …`.
   Read `journalctl -u drydock -b`, fix what it says, and run the line again.
+- [ ] **5. Install the v0.27.0 `drydock-vscode.vsix` on each laptop**
+  ([the extension's README](../../extension/README.md#installing)):
+  ```sh
+  curl -fsSLO https://github.com/krelinga/drydock/releases/download/v0.27.0/drydock-vscode.vsix
+  code --install-extension drydock-vscode.vsix
+  ```
+  An older extension keeps working, and offers this one itself when it signs in, but only the new
+  one reads no mode: until a workspace's first sign-in check lands, an older one shows it as plain
+  *Running* and answers a Claude command as if the mode were unknown.
 - [ ] **6. Remove the shared volume.** It holds the shared mode's Claude login, and nothing reads
   it now:
   ```sh
@@ -1823,7 +1837,7 @@ do not want.
 | Installer, or `drydock serve` refusing to start: `This database records the shared Claude Code mode, which this Drydock no longer runs. …` | The database was left in the shared mode by v0.26.1 or earlier, and v0.27.0 runs only the per-workspace mode | Switch on v0.26.1 first: step 1 of [Upgrading to v0.27.0](#upgrading-to-v0270). The installer changed nothing. |
 | Installer: `error: --claude-mode was removed in v0.27.0, …` | The flag is still passed, or with Ansible, the task's `--claude-mode` argument and `drydock_claude_mode` | Run it again without it. Nothing was changed. |
 | Installer: `error: drydock v0.27.0 did not start, and is left installed: there is no rollback to an older release from this upgrade …` | The upgrade from v0.26.1 failed to start; that upgrade is never rolled back | Read `journalctl -u drydock -b`, fix the cause, and run the installer again ([10.2](#102-roll-back)) |
-| `drydock claude-mode … per-workspace`, or `drydock serve --claude-mode shared`: `The shared Claude Code mode was retired after v0.26.1; …` | A mode was given; this release runs only the per-workspace mode and switches nothing | Without a mode, `drydock claude-mode --db /var/lib/drydock/drydock.db` prints the recorded one. A shared database switches on v0.26.1 ([Upgrading to v0.27.0](#upgrading-to-v0270)). |
+| `drydock claude-mode … per-workspace`: `The shared Claude Code mode was retired after v0.26.1; …` | A mode was given; this release runs only the per-workspace mode and switches nothing | Without a mode, `drydock claude-mode --db /var/lib/drydock/drydock.db` prints the recorded one. A shared database switches on v0.26.1 ([Upgrading to v0.27.0](#upgrading-to-v0270)). |
 | Installer: `Drydock is installed and running, and answers through Caddy, but this host could not verify the certificate …` | Everything works except certificate verification. `unable to get local issuer certificate`: a private CA without `--ca-cert`, or the wrong CA file, or a public certificate whose `--cert` file lacks the intermediates. `no alternative certificate subject name matches`: the certificate is for another name | Option A: re-run with `--ca-cert /etc/caddy/certs/drydock-ca.pem` ([4.2](#42-the-tls-certificate-and-key)). Otherwise check the SAN and the full chain ([1.3](#13-a-tls-certificate-every-client-trusts-for-that-hostname)). Everything else is installed, so a re-run with the fix is all it takes. |
 | Installer: `… could not verify the certificate Caddy serves for drydock-check.<preview-domain> …`, or `end-to-end check failed: https://drydock-check.<preview-domain>/ answered …` (it wants `'302 https://drydock-check.<preview-domain>/.drydock/denied'`) | The UI is fine; the preview site is not. Either the preview certificate does not carry `*.<preview-domain>` or is not the full chain, or (option A) it is from a CA other than `--ca-cert`; or Caddy is not serving the preview site | Check the preview certificate as in [1.3](#13-a-tls-certificate-every-client-trusts-for-that-hostname) — the SAN must show `DNS:*.<preview-domain>` — and re-run with the right `--preview-cert`/`--preview-key` ([8.7](#87-optional-enable-previews)). Or turn previews off with `--no-preview`. |
 | Browser: a preview URL goes to Drydock's sign-in page every time, even signed in | The device's Drydock session is gone (signed out, *Sign out everywhere*, a password change, or 14 days unused) — a preview sign-in dies with it, by design | Sign in on the UI host and open the preview again. If it still loops, check the device allows cookies for both the UI host and the preview domain. |
@@ -1874,10 +1888,9 @@ do not want.
 | `git push` in a container: `GitHub access unavailable …` | The workspace is not *Running* in Drydock (its socket is closed), or GitHub refused | Start it in the UI. A container started by hand with `docker start` gets no GitHub access, by design. |
 | Pushing a workflow file is rejected | The App lacks `workflows: write` | Add the permission on the App, then accept the new permissions on the installation |
 | Secret check prints `drydock: secrets unavailable: …`, exit 69 | Broker unreachable, or a stored secret no longer decrypts (a replaced master key) | **Secrets** lists any *undeliverable* secret. Restore the master key, or store those values again. |
-| Workspace fails at *preparing credentials*: *The shared Claude credential volume drydock-claude-config holds files that belong to uid N, not to Drydock's uid…*, or the sign-in says *…holds files that belong to uid N, and Drydock runs as uid M* | The volume was written by another user: made by hand, or by an earlier Drydock whose first workspace's remote user was not `vscode`. An empty volume is fixed by itself; one with files in it is not, because re-owning a login is a decision Drydock does not make for you | Re-own it to Drydock's user, keeping whatever login is in it: `sudo docker run --rm -v drydock-claude-config:/v busybox chown -R "$(id -u drydock):$(id -g drydock)" /v`. Then **Start** or **Rebuild** the workspace, or sign in again. |
+| Workspace fails at *credential volume*: *The workspace's Claude Code volume drydock-claude-<id> holds files that belong to uid N, not to Drydock's uid…* | The volume was written by another user, by hand. An empty volume is fixed by itself; one with files in it is not, because re-owning a login is a decision Drydock does not make for you | Re-own it to Drydock's user, keeping whatever login is in it: `sudo docker run --rm -v drydock-claude-<id>:/v busybox chown -R "$(id -u drydock):$(id -g drydock)" /v`. Then **Start** or **Rebuild** the workspace. |
 | Workspace fails at *starting the container*, and the journal's `workspace <id>` lines say `drydock feature: /home/vscode/.claude belongs to uid N (Drydock's), but the remote user … is uid M` | The repository's dev container runs as a user the dev container CLI did not move to Drydock's uid: its `devcontainer.json` sets `"updateRemoteUserUID": false`, or the image already has another user at Drydock's uid. That container could not read the shared login, so it alone is refused; every other workspace is unaffected | Remove `"updateRemoteUserUID": false` from the repository's configuration, or use an image without a user at Drydock's uid (`id -u drydock`). |
 | Banner, right after a sign-in: *The Claude login expires in 8 hours. Sign in again before then.* (or 7, 6 … hours), and a dot on every card | Drydock v0.4.4 or earlier read the **access token's** expiry, which is about eight hours after every sign-in and every refresh, as the login's ([design §7.3](../design/overall/drydock-design.md#73--expiry-watch)). The login was fine | Upgrade to v0.4.5 or later (re-run the installer). The first check after the upgrade clears the banner; signing in again does not. |
 | Banner: *The Claude login expires in N days. Sign in again before then.*, and a dot on every card | The login itself — Claude Code's own record of when the refresh token ends — is at most three days off. It is what Claude Code would tell you in a terminal (*Your login expires in N days · run /login to renew*) | **Sign in to Claude** (Settings) before then: one sign-in renews every workspace. **Not now** hides it on this page until the date changes; it is held in the page's memory only, so a reload or another device shows it again. |
 | Settings: *Signed in. The access token has lapsed; the next session server to start renews it.* | Normal. The file records when the short-lived access token runs out, and Claude Code renews it from the stored login whenever it next runs | Nothing. Session servers still start. If the login itself has ended, the next start turns this into *Signed out. Sign in again.* |
-| Banner: *Could not check the Claude login: reading the shared volume did not finish in the time allowed…* | Docker stopped answering, or something in a workspace replaced `.credentials.json` on the shared volume with something that cannot be read to its end. The last known state is kept, and the next check runs as usual | `sudo docker ps` answers? Then look inside the volume: `sudo docker run --rm -v drydock-claude-config:/v:ro busybox ls -la /v`. A `.credentials.json` that is not a plain file is not Claude Code's: remove it and sign in again. |
 | A delete is stuck in *Deleting…* at a sub-step | A container still holds the mount, or the cleanup image cannot be pulled | The sub-step's detail. Press **Delete again**. A restart also resumes it. |

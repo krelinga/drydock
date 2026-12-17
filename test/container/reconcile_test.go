@@ -64,8 +64,8 @@ func prefix(t *testing.T) string {
 				exec.Command("docker", append([]string{"rm", "-f"}, ids...)...).Run()
 			}
 		}
-		// The shared credential volume step 4 made, found by the label it
-		// carries — after the containers that mounted it are gone.
+		// The workspaces' config volumes step 4 made, found by the label
+		// they carry — after the containers that mounted them are gone.
 		out, _ := exec.Command("docker", "volume", "ls", "-q", "--filter", "label="+p+".claude-config").Output()
 		if vs := strings.Fields(string(out)); len(vs) > 0 {
 			exec.Command("docker", append([]string{"volume", "rm", "-f"}, vs...)...).Run()
@@ -74,13 +74,9 @@ func prefix(t *testing.T) string {
 	return p
 }
 
-// claudeVolume is the test Drydock's shared credential volume: its own, so
-// no test touches another's login, or the devcontainer's.
-func claudeVolume(p string) string { return p + ".claude" }
-
 // manager is the container manager as the server builds it: this test's
-// prefix, the pinned cleanup image, this process's uid as the owner of the
-// shared credential volume (§7.1), and this test binary as the docker guard
+// prefix, the pinned cleanup image, this process's uid as the owner of
+// each workspace's config volume (§7.1), and this test binary as the docker guard
 // (main_test.go), as the server's is its own binary.
 func manager(p string) container.Manager {
 	self, _ := os.Executable()

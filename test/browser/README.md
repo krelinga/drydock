@@ -9,10 +9,9 @@ shipped Caddyfile. Run by `run.sh`, which resolves `@playwright/test` from `web/
 Caddy, the CA, the tap and the process helpers are `test/harness/`'s, shared with the VS Code
 extension's client tier; `harness.ts` is this tier's stack around them.
 
-- `drydock serve` runs `--claude-mode per-workspace`, the only mode the UI knows, with a
-  **stand-in `docker`** on its PATH, so it can never reach the host's Docker. That stand-in answers
-  boot's questions (the shared volume and the image, which the identity watch still reads until
-  the server drops it, its credential always absent) and a preview's container. A **stand-in
+- `drydock serve` runs Claude Code per workspace, its only mode, with a **stand-in `docker`** on
+  its PATH, so it can never reach the host's Docker. That stand-in answers boot's one question (the
+  Claude image it warms) and a preview's container. A **stand-in
   `devcontainer`** beside it answers only a workspace's *Sign in* (a terminal that stays open until
   Drydock kills it or `/exit` is typed, with echo off as Claude Code's login prompt has it, logging
   each typed line's SHA-256 and never the line: `Stack.typedHashes()`), the `tmux kill-session` an

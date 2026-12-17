@@ -29,7 +29,7 @@ func TestARebuildCutOffInUpDoesNotRepause(t *testing.T) {
 			ctx := context.Background()
 			e := lifecycleEnv(t)
 			v := e.running(t, alpha)
-			e.p.StopSupervisor = func(context.Context, workspace.Workspace) error {
+			e.p.StopClaude = func(context.Context, workspace.Workspace) error {
 				if stopFails {
 					os.WriteFile(filepath.Join(e.cli.dir, "docker-fail-stop"), nil, 0o600)
 				}

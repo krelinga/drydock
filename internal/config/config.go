@@ -13,20 +13,15 @@
 // public suffix is refused rather than guessed at). The installer asks the
 // same function through `drydock check-preview-domain`.
 //
-// The shared Claude volume's name (ClaudeVolume, default
-// drydock-claude-config), the Claude image's digest-pinned base, and the
-// identity watch's interval and expiring window live here too, as does
-// VSCodeSSHHost, the Open in VS Code link's SSH address: ParseSSHHost holds
-// it to [user@]host[:port], since it is spliced into a URL, and the installer
-// asks the same function through `drydock check-vscode-ssh-host`.
+// The Claude image's digest-pinned base and the interval of each running
+// workspace's periodic sign-in check live here too, as does VSCodeSSHHost,
+// the Open in VS Code link's SSH address: ParseSSHHost holds it to
+// [user@]host[:port], since it is spliced into a URL, and the installer asks
+// the same function through `drydock check-vscode-ssh-host`.
 //
-// ClaudeMode (--claude-mode) is recorded at first run like LabelPrefix
-// (store.ClaimInstance). Its default is per-workspace, the only mode serve
-// runs: the shared mode was retired after v0.26.1, and cmd/drydock refuses
-// it at its boundaries (a --claude-mode shared, a database that recorded
-// it, any argument to `drydock claude-mode`). Validate, ParseClaudeMode and
-// ClaimInstance still accept shared until the flag itself goes
-// (per-workspace-claude design, *Stage 3, as planned*).
+// The instance's Claude Code mode is no longer configuration: the shared
+// mode was retired after v0.26.1, and every instance runs one Claude Code per
+// workspace (per-workspace-claude design, *Stage 3, as planned*).
 package config
 
 import (
@@ -158,39 +153,17 @@ type Config struct {
 	// Configuration so a host with a registry mirror can name its own copy.
 	CleanupImage string
 
-	// ClaudeVolume is the shared Claude credential volume (§7.1): the local
-	// Docker volume every workspace container mounts at its CLAUDE_CONFIG_DIR
-	// (§6 step 4) — one login, shared by all of them — and the one the
-	// identity watch reads (§7.3). Step 4 creates it with the local driver
-	// and labels it with LabelPrefix, and refuses one of this name that lacks
-	// the label or is not a plain local volume — the refresh lock inside it
-	// needs mkdir to be atomic, which NFS and CIFS do not give (Spike 00);
-	// the watch refuses to read one without the label. Configuration so a
-	// test Drydock, with its own prefix, never touches the real login. Where
-	// it is mounted is not configuration: it is the Feature's
-	// CLAUDE_CONFIG_DIR (container.ClaudeConfigMountPoint).
-	ClaudeVolume string
 	// ClaudeBaseImage is the image Drydock builds its Claude image from —
-	// the short-lived container that runs `claude auth status --json`
-	// against the volume, read-only (§7.3), and that the login handshake
-	// will reuse (§7.2). Pinned by digest, as CleanupImage is; Claude Code
-	// itself is pinned by version (classify.ClaudeCodeVersion).
+	// the short-lived helpers that run Claude Code outside a workspace
+	// container (a stopped workspace's logout at delete). Pinned by digest, as CleanupImage is; Claude Code
+	// itself is pinned by version (claudeimage.ClaudeCodeVersion).
 	ClaudeBaseImage string
-	// IdentityInterval is how often the identity watch reads the volume
-	// (§7.3: six hours). It also runs at boot and on demand.
+	// IdentityInterval is how often each running workspace's sign-in is
+	// checked unasked (`claude auth status --json` in its container,
+	// internal/wsclaude): six hours. A check also runs at start, after Sign
+	// in and on Check now. The name is the retired identity watch's, kept
+	// with its flag (--identity-interval) so an existing unit still starts.
 	IdentityInterval time.Duration
-	// IdentityExpiringWindow is §7.3's warning window: a login whose
-	// refresh token (Claude Code's refreshTokenExpiresAt) expires within it
-	// is `expiring` rather than `ok`. Three days, which is when Claude Code
-	// itself starts warning (§2.4). Never measured against the access
-	// token's expiresAt, which a real login sets about eight hours out.
-	IdentityExpiringWindow time.Duration
-	// IdentityCheckTimeout bounds each read an identity check makes (the
-	// credential file, `auth status`): each is a container that should be
-	// done in seconds, and every workspace can write the file it reads, so
-	// one made never to end must cost one failed check, not the watch
-	// (§7.3). The Claude image's first build has its own, longer bound.
-	IdentityCheckTimeout time.Duration
 	// PreviewMaxConnections bounds how many requests the preview socket
 	// serves at once, an upgraded connection (an HMR websocket) counting
 	// for its whole life, and the handshake's redirects counting too (PF
@@ -199,17 +172,6 @@ type Config struct {
 	// PreviewIdleTimeout closes an upgraded preview connection after this
 	// long with no byte in either direction (PF §10.7).
 	PreviewIdleTimeout time.Duration
-
-	// ClaudeMode is how workspaces run Claude Code (per-workspace-claude
-	// design): ClaudeShared, every workspace on one login in the shared
-	// volume with a `claude remote-control` server each, or
-	// ClaudePerWorkspace, each workspace on its own config volume with its
-	// own login and one conversation in tmux. Recorded at first run, like
-	// LabelPrefix, and a boot with another is refused
-	// (store.ClaimInstance): the two layouts share no containers, rows or
-	// volumes. The default is ClaudePerWorkspace; serve refuses
-	// ClaudeShared (cmd/drydock), retired after v0.26.1.
-	ClaudeMode ClaudeMode
 
 	// VSCodeSSHHost is where the operator's VS Code reaches this server
 	// over Remote-SSH, [user@]host[:port] (ParseSSHHost): with it each
@@ -276,49 +238,6 @@ func (h SSHHost) String() string {
 	return s
 }
 
-// ClaudeMode is the instance's Claude Code layout (Config.ClaudeMode).
-type ClaudeMode string
-
-const (
-	// ClaudeShared is the retired layout: one login on the shared volume
-	// (ClaudeVolume) for every workspace. serve refuses it; it is still
-	// spelled here for the package tests that build it, until the flag
-	// goes.
-	ClaudeShared ClaudeMode = "shared"
-	// ClaudePerWorkspace gives each workspace a config volume and a login
-	// of its own (per-workspace-claude design, stage 2): the default.
-	ClaudePerWorkspace ClaudeMode = "per-workspace"
-)
-
-// ParseClaudeMode reads a --claude-mode value, refusing anything but the two
-// spellings.
-func ParseClaudeMode(s string) (ClaudeMode, error) {
-	switch m := ClaudeMode(s); m {
-	case ClaudeShared, ClaudePerWorkspace:
-		return m, nil
-	}
-	return "", fmt.Errorf("claude mode %q must be %q or %q", s, ClaudeShared, ClaudePerWorkspace)
-}
-
-// String is the flag's spelling.
-func (m ClaudeMode) String() string { return string(m) }
-
-// Set reads the flag (flag.Value).
-func (m *ClaudeMode) Set(s string) error {
-	v, err := ParseClaudeMode(s)
-	if err != nil {
-		return err
-	}
-	*m = v
-	return nil
-}
-
-// PerWorkspace reports whether each workspace has its own Claude config.
-func (m ClaudeMode) PerWorkspace() bool { return m == ClaudePerWorkspace }
-
-// DefaultClaudeVolume is the shared Claude credential volume's name (§6).
-const DefaultClaudeVolume = "drydock-claude-config"
-
 // DefaultClaudeBaseImage is node 22 on bookworm-slim by its multi-arch index
 // digest: npm is how Claude Code is installed at an exact version, and the
 // binary it installs needs glibc.
@@ -328,7 +247,7 @@ const DefaultClaudeBaseImage = "node:22-bookworm-slim@sha256:43ac6c60b8f89723f74
 // that could read as an option or a second --mount field.
 var volumeNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]+$`)
 
-// ValidVolumeName reports whether name can be the shared credential volume.
+// ValidVolumeName reports whether name can be a workspace's Claude Code volume.
 // The one rule: Validate, step 4 (internal/container) and the identity watch
 // all ask it.
 func ValidVolumeName(name string) bool { return volumeNamePattern.MatchString(name) }
@@ -373,12 +292,8 @@ func Default() Config {
 		ProvisionTimeout: 30 * time.Minute,
 		CleanupImage:     DefaultCleanupImage,
 
-		ClaudeMode:             ClaudePerWorkspace,
-		ClaudeVolume:           DefaultClaudeVolume,
-		ClaudeBaseImage:        DefaultClaudeBaseImage,
-		IdentityInterval:       6 * time.Hour,
-		IdentityExpiringWindow: 72 * time.Hour,
-		IdentityCheckTimeout:   2 * time.Minute,
+		ClaudeBaseImage:  DefaultClaudeBaseImage,
+		IdentityInterval: 6 * time.Hour,
 
 		PreviewMaxConnections: 512,
 		PreviewIdleTimeout:    30 * time.Minute,
@@ -457,31 +372,13 @@ func (c Config) Validate() error {
 	if !cleanupImagePattern.MatchString(c.CleanupImage) {
 		return fmt.Errorf("cleanup image %q must be pinned by digest (name@sha256:<64 hex>): it runs as root with a host directory mounted", c.CleanupImage)
 	}
-	if _, err := ParseClaudeMode(string(c.ClaudeMode)); err != nil {
-		return err
-	}
-	// Without the shared volume every workspace would need its own login,
-	// and the Feature refuses a container with nothing at CLAUDE_CONFIG_DIR.
-	if !ValidVolumeName(c.ClaudeVolume) {
-		return fmt.Errorf("claude volume %q must be a Docker volume name", c.ClaudeVolume)
-	}
-	// The Claude image reads the login every container runs on, as root
-	// with DAC_READ_SEARCH; a tag can be moved to different content.
+	// The Claude image mounts a workspace's own login; a tag can be moved
+	// to different content.
 	if !cleanupImagePattern.MatchString(c.ClaudeBaseImage) {
-		return fmt.Errorf("claude base image %q must be pinned by digest (name@sha256:<64 hex>): it reads the shared login", c.ClaudeBaseImage)
+		return fmt.Errorf("claude base image %q must be pinned by digest (name@sha256:<64 hex>): it mounts a workspace's login", c.ClaudeBaseImage)
 	}
 	if c.IdentityInterval < time.Minute {
-		return fmt.Errorf("identity interval %s is shorter than a minute: each check starts a container", c.IdentityInterval)
-	}
-	// Zero would make `expiring` unreachable, and the banner would go from
-	// nothing straight to "signed out" — the one warning §2.4 says to give.
-	if c.IdentityExpiringWindow <= 0 {
-		return fmt.Errorf("identity expiring window %s must be positive", c.IdentityExpiringWindow)
-	}
-	// Zero would be no bound at all — the hang it exists for — and a few
-	// seconds would fail a healthy check on a busy daemon.
-	if c.IdentityCheckTimeout < 10*time.Second {
-		return fmt.Errorf("identity check timeout %s is shorter than ten seconds: each read starts a container", c.IdentityCheckTimeout)
+		return fmt.Errorf("identity interval %s is shorter than a minute: each check execs into every running workspace", c.IdentityInterval)
 	}
 	// Zero would refuse every preview request (or, read as "no cap", undo
 	// the bound §10.7 requires); a timeout under a minute would close a

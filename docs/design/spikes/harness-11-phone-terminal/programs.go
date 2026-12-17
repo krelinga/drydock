@@ -56,12 +56,6 @@ var replays = []replayMode{
 	},
 	rc("replay:serve", "Replay: remote-control status block", claudetest.Step{Mode: claudetest.RCServe, SessionDelay: claudetest.Duration(3 * time.Second)}),
 	rc("replay:serve-delayed", "Replay: remote-control, a second session later", claudetest.Step{Mode: claudetest.RCServeDelayedSession, SessionDelay: claudetest.Duration(5 * time.Second)}),
-	rc("replay:hang-trust", "Replay: Trust <dir>? [y/N] (hangs)", claudetest.Step{Mode: claudetest.RCHangTrust}),
-	rc("replay:hang-remote-dialog", "Replay: Enable Remote Control? (y/n) (hangs, synthetic)", claudetest.Step{Mode: claudetest.RCHangRemoteDialog}),
-	rc("replay:refuse-wait", "Replay: refusal, already served by a terminal", claudetest.Step{Mode: claudetest.RCRefuseWaitRegistration, ExitAfter: claudetest.Duration(5 * time.Second)}),
-	rc("replay:refuse-not-trusted", "Replay: refusal, workspace not trusted", claudetest.Step{Mode: claudetest.RCRefuseNotTrusted, ExitAfter: claudetest.Duration(2 * time.Second)}),
-	rc("replay:refuse-no-org", "Replay: refusal, no organization", claudetest.Step{Mode: claudetest.RCRefuseNoOrganization, ExitAfter: claudetest.Duration(2 * time.Second)}),
-	rc("replay:crash", "Replay: crash after start (synthetic)", claudetest.Step{Mode: claudetest.RCCrash, ExitAfter: claudetest.Duration(3 * time.Second)}),
 }
 
 func rc(name, label string, st claudetest.Step) replayMode {

@@ -21,18 +21,16 @@
 //
 // A second piece is not production either: **`docker` and `devcontainer` are
 // stand-ins**. This tier's subject is the browser, not Docker. Drydock runs
-// Claude Code per workspace (`--claude-mode per-workspace`, the only mode the
-// UI knows), and the one container-backed thing the tier drives is a
-// workspace's *Sign in* in the web terminal (claudemode.spec.ts), which runs
+// Claude Code per workspace (its only mode), and the one container-backed
+// thing the tier drives is a workspace's *Sign in* in the web terminal (claudemode.spec.ts), which runs
 // by `devcontainer exec` in the workspace's container. The stand-in
 // devcontainer answers that alone — a terminal that turns echo off, as
 // Claude Code's login prompt does, records the SHA-256 of each line typed,
 // and stays open until Drydock kills it or /exit is typed — plus the `tmux
 // kill-session` an End runs, the sign-in check and the session's start, and
 // refuses every other exec. The stand-in docker answers the few questions
-// boot still asks Docker (the volume, the Claude image, a credential that is
-// never there) and a preview's container, so the tier can never reach the
-// host's Docker or anything on it.
+// boot still asks Docker (the Claude image it warms) and a preview's
+// container, so the tier can never reach the host's Docker or anything on it.
 //
 // One piece is not production: a **tap** between Caddy and each Drydock socket.
 // It forwards bytes unchanged and records what arrived — above all whether the
@@ -238,14 +236,6 @@ export class Stack implements CaddySite {
 S='${state}'
 printf '%s\\n' "$*" >>"$S/argv.log"
 case "$1 $2" in
-"volume ls") [ -e "$S/volume" ] && cat "$S/volume"; exit 0 ;;
-"volume create") for a; do last=$a; done; echo "$last" >"$S/volume"; echo "$6" | sed 's/=.*//' >"$S/label"; echo "$last"; exit 0 ;;
-"volume inspect")
-	case " $* " in
-	*" --format "*) printf '{"%s":"true"}\\n' "$(cat "$S/label")" ;;
-	*) printf '[{"Name":"%s","Driver":"local","Labels":{"%s":"true"}}]\\n' "$(cat "$S/volume")" "$(cat "$S/label")" ;;
-	esac
-	exit 0 ;;
 "image inspect") echo sha256:${'b'.repeat(64)}; exit 0 ;;
 esac
 # A preview's container (preview.spec.ts, previewContainer()): running, at
@@ -271,12 +261,6 @@ case "$1" in
 ps|rm|stop|inspect) exit 0 ;;
 run) ;;
 *) exit 0 ;;
-esac
-case " $* " in
-*" DRYDOCK_UID="*) exit 0 ;;
-# The shared volume's credential, which nothing here ever makes: absent.
-*".credentials.json"*) exit 3 ;;
-*" auth status "*) cat '${fx}/authstatus/absent.json'; exit 1 ;;
 esac
 exit 0
 `, { mode: 0o755 })
@@ -401,8 +385,6 @@ exit 1
       // a container another Drydock — or a developer — owns (testing §5.4).
       '--label-prefix', this.labelPrefix,
       '--secrets-key', this.secretsKey,
-      // The only mode the UI knows (per-workspace-claude design, stage 3).
-      '--claude-mode', 'per-workspace',
     ], { stdio: ['ignore', out, out], env: { ...process.env, PATH: `${this.fakeBin}:${process.env.PATH ?? ''}` } })
     const sock = path.join(this.run, 'http.sock')
     await waitFor('drydock serve', () => unixAnswers(sock, UI_HOST), log)

@@ -110,7 +110,7 @@ func jobMessage(kind, source, outcome string) string {
 	}
 	what := map[string]string{
 		"create": "The create", "start": "The start", "rebuild": "The rebuild", "approve": "The approved run",
-		"stop": "The stop", "delete": "The delete", "supervisor": "The session server restart",
+		"stop": "The stop", "delete": "The delete",
 	}[kind]
 	if what == "" {
 		what = "The job"

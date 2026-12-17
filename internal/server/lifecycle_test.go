@@ -59,6 +59,7 @@ func appServer(t *testing.T, dir string) (*Server, func() *running) {
 	return srv, func() *running {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
+		srv.claudeImage.Run = refuseImageBuild{} // boot's image warm only logs
 		go func() { done <- srv.Serve(ctx) }()
 		var once sync.Once
 		stop := func() { once.Do(func() { cancel(); <-done }) }
@@ -142,7 +143,7 @@ func TestWorkspaceLifecycleThroughTheServer(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	// Boot's work (reconciliation, then resuming session servers through
-	// the held seam) is over before the first create, so no StartSupervisor
+	// the held seam) is over before the first create, so no StartClaude
 	// call but the runs' own reaches the hold.
 	select {
 	case <-srv.reconciled:

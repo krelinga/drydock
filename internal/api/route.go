@@ -353,19 +353,6 @@ var Table = []Route{
 		Name: "workspaces.decline", Doc: "DELETE /api/workspaces/:id/config-approval",
 	},
 	{
-		Method: "POST", Pattern: "/api/workspaces/{id}/supervisor", Mux: MuxAPI,
-		Auth: AuthRequired, Mutating: true, Scope: auth.ScopeLifecycle,
-		Name: "workspaces.supervisor", Doc: "POST /api/workspaces/:id/supervisor",
-	},
-	{
-		Method: "GET", Pattern: "/api/workspaces/{id}/logs", Mux: MuxAPI,
-		// Frontend §4.5 #4: the supervisor's ring buffer is in process
-		// memory by design (§8), so the UI has no other way in. Redacted,
-		// never persisted.
-		Auth: AuthRequired, Scope: auth.ScopeRead,
-		Name: "workspaces.logs", Doc: "GET /api/workspaces/:id/logs?tail=n",
-	},
-	{
 		Method: "GET", Pattern: "/api/workspaces/{id}/build-log", Mux: MuxAPI,
 		// Design §12, *Image build fails*: the last 50 lines of the latest
 		// failed `devcontainer up`, held in memory, redacted, never
@@ -451,36 +438,22 @@ var Table = []Route{
 		Name: "secrets.grants.put", Doc: "PUT /api/secrets/:name/grants",
 	},
 
-	// ---- Claude identity (design §7.3); signing in is the web terminal's --
-	{
-		Method: "GET", Pattern: "/api/auth/claude", Mux: MuxAPI,
-		Auth: AuthRequired, Scope: auth.ScopeRead,
-		Name: "claude.identity.read", Doc: "GET /api/auth/claude",
-	},
-	{
-		Method: "POST", Pattern: "/api/auth/claude/check", Mux: MuxAPI,
-		// Check the login now rather than at the next six-hourly poll
-		// (§7.3): after fixing something from a shell, or to see a login
-		// made in a workspace's terminal. Joins a check already running.
-		Auth: AuthRequired, Mutating: true, Scope: auth.ScopeLifecycle,
-		Name: "claude.identity.check", Doc: "POST /api/auth/claude/check",
-	},
+	// ---- a workspace's own Claude Code (per-workspace-claude design) ------
 	{
 		Method: "POST", Pattern: "/api/workspaces/{id}/claude/check", Mux: MuxAPI,
-		// The per-workspace mode's *Check now*: the workspace's own sign-in,
-		// read by `claude auth status --json` in its container. 202, settled
-		// by its workspace.claude event; 409 claude_shared in the shared
-		// mode, not_running for a workspace with no container up.
+		// *Check now*: the workspace's own sign-in, read by `claude auth
+		// status --json` in its container. 202, settled by its
+		// workspace.claude event; 409 not_running for a workspace with no
+		// container up.
 		Auth: AuthRequired, Mutating: true, Scope: auth.ScopeLifecycle,
 		Name: "workspaces.claude.check", Doc: "POST /api/workspaces/:id/claude/check",
 	},
-	// ---- the per-workspace mode's session (per-workspace-claude design) --
+	// ---- the workspace's session (per-workspace-claude design) ----------
 	//
 	// One conversation per workspace in tmux, started, ended and restarted
 	// by these presses, each a provisioner job (202, settled by
 	// workspace.job; the session's state is workspace.claude). View session
-	// is the web terminal's `session` kind. 409 claude_shared in the shared
-	// mode.
+	// is the web terminal's `session` kind.
 	{
 		Method: "POST", Pattern: "/api/workspaces/{id}/session", Mux: MuxAPI,
 		// New session: refused unless signed in (409 not_signed_in), and

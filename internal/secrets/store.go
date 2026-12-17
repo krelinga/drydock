@@ -30,23 +30,6 @@ var ErrNotFound = errors.New("secrets: no such secret")
 // it could not be recovered (frontend §6.4).
 var ErrExists = errors.New("secrets: a secret by that name already exists")
 
-// StaleKind is which kind of stale a live workspace is after a rotation
-// (§10.3, frontend §4.5 #5). The UI must not infer it: guessing wrong is the
-// twenty minutes of confusion the §10.3 warning is about.
-type StaleKind string
-
-const (
-	// StaleNewCommands: the next Bash command picks the new value up on its
-	// own, because CLAUDE_ENV_FILE runs `drydock-secrets export` per
-	// command (Spike 03). Nothing to restart.
-	StaleNewCommands StaleKind = "new_commands"
-	// StaleNeedsSupervisorRestart: something in the workspace holds the
-	// environment it was started with — an MCP server, which Claude Code
-	// launches itself — and only re-exec'ing the remote-control server
-	// re-launches it (§10.3's warning: ending a session is not enough).
-	StaleNeedsSupervisorRestart StaleKind = "needs_supervisor_restart"
-)
-
 // Store is the secret, secret_grant and secret_access tables, plus the
 // decrypted snapshot the broker reads.
 type Store struct {
@@ -54,14 +37,6 @@ type Store struct {
 	Key    *Key
 	Events *events.Log // may be nil in tests
 	Env    sys.Env
-	// StaleKind decides, per live workspace, which kind of stale a rotation
-	// leaves it. Nil means StaleNewCommands for every one — which is the
-	// truth until Phase 5: with no supervised remote-control server there is
-	// no Drydock-started process holding a frozen environment, and the
-	// prelude reaches every command. Phase 5 supplies one that answers
-	// needs_supervisor_restart for a workspace whose resolved configuration
-	// declares MCP servers and whose supervisor is running.
-	StaleKind func(ctx context.Context, workspaceID string) StaleKind
 
 	aeadOnce sync.Once
 	aead     cipher.AEAD
@@ -309,10 +284,12 @@ type PutResult struct {
 	Stale   Stale `json:"stale"`
 }
 
-// Stale is the workspaces a rotation reached, split by what it costs them.
+// Stale is the workspaces a rotation reached (§10.3). NewCommands is the
+// name the shared mode gave them, when its next Bash command read the new
+// value; a per-workspace session takes it at its next start (the view's
+// secrets_changed), which the UI says.
 type Stale struct {
-	NewCommands            []StaleWorkspace `json:"new_commands"`
-	NeedsSupervisorRestart []StaleWorkspace `json:"needs_supervisor_restart"`
+	NewCommands []StaleWorkspace `json:"new_commands"`
 }
 
 // StaleWorkspace names one.
@@ -374,7 +351,7 @@ func (s *Store) put(ctx context.Context, name string, value *string, reach, desc
 			e, err = events.NewEvent("", events.Info, events.KindSecretCreated, "Stored the secret "+name+". It is granted to nothing yet.", map[string]any{"secret": res.Secret})
 		case res.Rotated:
 			e, err = events.NewEvent("", events.Info, events.KindSecretRotated, fmt.Sprintf("Rotated the secret %s; %d running workspaces hold it.",
-				name, len(res.Stale.NewCommands)+len(res.Stale.NeedsSupervisorRestart)),
+				name, len(res.Stale.NewCommands)),
 				map[string]any{"secret": res.Secret, "stale": res.Stale})
 		default:
 			e, err = events.NewEvent("", events.Info, events.KindSecretUpdated, "Updated the reach and description of the secret "+name+"; its value is unchanged.", map[string]any{"secret": res.Secret})
@@ -444,7 +421,7 @@ func (s *Store) putTx(ctx context.Context, tx *sql.Tx, now time.Time, name strin
 			return PutResult{}, err
 		}
 	}
-	res.Stale = Stale{NewCommands: []StaleWorkspace{}, NeedsSupervisorRestart: []StaleWorkspace{}}
+	res.Stale = Stale{NewCommands: []StaleWorkspace{}}
 	var err error
 	if res.Rotated {
 		if res.Stale, err = s.stale(ctx, tx, id); err != nil {
@@ -457,11 +434,11 @@ func (s *Store) putTx(ctx context.Context, tx *sql.Tx, now time.Time, name strin
 	return res, nil
 }
 
-// stale lists the running workspaces a secret reaches, by kind. Running only:
+// stale lists the running workspaces a secret reaches. Running only:
 // a stopped or building workspace has no command shell yet, and its next
 // start reads current values anyway.
 func (s *Store) stale(ctx context.Context, db querier, secretID string) (Stale, error) {
-	out := Stale{NewCommands: []StaleWorkspace{}, NeedsSupervisorRestart: []StaleWorkspace{}}
+	out := Stale{NewCommands: []StaleWorkspace{}}
 	rows, err := db.QueryContext(ctx, `
 		SELECT w.id, w.repository_id, r.full_name FROM workspace w JOIN repository r ON r.id = w.repository_id
 		WHERE w.state = 'running' AND (
@@ -471,31 +448,16 @@ func (s *Store) stale(ctx context.Context, db querier, secretID string) (Stale, 
 	if err != nil {
 		return out, err
 	}
-	var list []StaleWorkspace
 	for rows.Next() {
 		var w StaleWorkspace
 		if err := rows.Scan(&w.WorkspaceID, &w.RepositoryID, &w.FullName); err != nil {
 			rows.Close()
 			return out, err
 		}
-		list = append(list, w)
+		out.NewCommands = append(out.NewCommands, w)
 	}
 	rows.Close()
-	if err := rows.Err(); err != nil {
-		return out, err
-	}
-	for _, w := range list {
-		kind := StaleNewCommands
-		if s.StaleKind != nil {
-			kind = s.StaleKind(ctx, w.WorkspaceID)
-		}
-		if kind == StaleNeedsSupervisorRestart {
-			out.NeedsSupervisorRestart = append(out.NeedsSupervisorRestart, w)
-		} else {
-			out.NewCommands = append(out.NewCommands, w)
-		}
-	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // Delete removes a secret and, by the foreign key's cascade, every grant. Its

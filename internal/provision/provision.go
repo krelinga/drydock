@@ -57,89 +57,66 @@
 // --remove-existing-container under the cap; DeclineConfig drops the request.
 // Drydock's own override config is checked without the clone path checks.
 //
-// Step 4 makes the shared credential volume (config.ClaudeVolume) if an
-// exact-name listing lacks it — local driver, <prefix>.claude-config label —
-// and refuses one without that label or with a non-local driver or driver
-// options (NFS/CIFS through the local driver); up mounts it at
-// container.ClaudeConfigMountPoint, the Feature's CLAUDE_CONFIG_DIR. In the
-// per-workspace mode (PerWorkspaceClaude) step 4 makes the workspace's own
-// volume instead, <prefix>-claude-<id> labelled <prefix>.claude-config=<id>,
-// by the same rules (container.EnsureWorkspaceClaudeVolume), up mounts that,
-// a rebuild keeps it, and a delete removes it in a claude_volume sub-step
-// after its broker socket closes — refusing, and keeping, one labelled for
-// anything else. Provisioning then never makes, mounts or removes the shared
-// volume (Sign in and the sign-in check are the workspace's own, in its
-// container: internal/wsclaude). Step 7
-// also reads the Feature's own record of its options (FeatureEnvPath),
-// refusing requireBroker false and a claudeMode other than Drydock's — a
-// repository can declare the Drydock Feature and set its options itself —
-// then runs `claude --version` and requires ClaudeCodeVersion (empty in the
-// per-workspace mode, whose pin is only the fallback). Step 8 hands the
-// running workspace to the supervisor (StartSupervisor) and does not wait
-// for serving; in the per-workspace mode StartSupervisor asks for the
-// workspace's sign-in check instead, and the step's note says no session
-// starts on its own (decision 10); SessionSpec is how the supervisor execs in (the override
-// decided as step 3 decides it, the remote env passed again, the session-name
-// prefix the repository's short name). RestartSupervisor (POST …/supervisor)
-// is a job under the same ownership, and ResumeSupervisors is boot adoption's
-// half.
+// Step 4 makes the workspace's own Claude Code volume, <prefix>-claude-<id>
+// labelled <prefix>.claude-config=<id> (container.EnsureWorkspaceClaudeVolume),
+// if an exact-name listing lacks it — local driver — and refuses one labelled
+// for anything else or with a non-local driver or driver options (NFS/CIFS
+// through the local driver); up mounts it at container.ClaudeConfigMountPoint,
+// the Feature's CLAUDE_CONFIG_DIR, a rebuild keeps it, and a delete removes it
+// in a claude_volume sub-step after its broker socket closes. Provisioning
+// never makes, mounts or removes the volume the retired shared mode used
+// (Sign in and the sign-in check are the workspace's own, in its container:
+// internal/wsclaude). Step 7 also reads the Feature's own record of its
+// options (FeatureEnvPath), refusing requireBroker false and a claudeMode
+// other than per-workspace — a repository can declare the Drydock Feature and
+// set its options itself, and an older Feature's record without the key
+// reads as the shared mode — then runs `claude --version`, requiring
+// ClaudeCodeVersion when one is set (the pin is only the fallback). Step 8
+// (session_server, a wire name kept from the shared mode) asks for the
+// workspace's sign-in check (StartClaude) and does not wait for it; its note
+// says no session starts on its own (decision 10). SessionSpec is how
+// internal/wsclaude execs in (the override decided as step 3 decides it, the
+// remote env passed again, the session-name prefix the repository's short
+// name).
 //
-// In the per-workspace mode a delete also runs claude_logout (ClaudeLogout,
-// before claude_volume: by exec in a running container right after
-// session_server, else after broker_socket), whose Outcome ends it done with
-// an outcome word whatever it found, so a logout never halts a delete.
+// A delete also runs claude_logout (ClaudeLogout, before claude_volume: by
+// exec in a running container right after session_server, else after
+// broker_socket), whose Outcome ends it done with an outcome word whatever it
+// found, so a logout never halts a delete.
 //
-// SessionJob runs the per-workspace mode's session presses (New, End and
-// Restart session) as jobs under the same ownership, so a press never races
-// a stop, a rebuild or a delete; ErrNotRunning refuses one on a workspace
-// that is not running. SessionJobFrom is the same door for the session
-// start after a Sign in (decision 19): the press's gate read under p.mu
-// once the workspace is running and free, a workspace another job holds
-// refused rather than owed, and the job's workspace.job end carrying its
-// source. In that mode StopSupervisor ends the session and says so, and
-// stopSupervisor unpauses nothing.
+// SessionJob runs the session presses (New, End and Restart session) as jobs
+// under the same ownership, so a press never races a stop, a rebuild or a
+// delete; ErrNotRunning refuses one on a workspace that is not running.
+// SessionJobFrom is the same door for the session start after a Sign in
+// (decision 19): the press's gate read under p.mu once the workspace is
+// running and free, a workspace another job holds refused rather than owed,
+// and the job's workspace.job end carrying its source.
 //
-// **One door per workspace**: every change to a workspace's session server
-// after a sign-in is a job too. ResumeAwaitingLogin — called by the identity
-// watch's OnChange when a live login is stored, never from an event
-// subscription — launches a supervisor job for each workspace whose server is
-// waiting on one (SupervisorsAwaitingLogin, SupervisorResume), admitted like
-// any job: refused once shutting down, and never beside another job on the
-// same workspace. A workspace busy at that moment is owed the resume, launched
-// as the busy job releases it (owedResume, under the same lock, after that
-// job's end), since a restart or a run's step 8 may have parked the server on
-// the identity it read just before the sign-in; a delete forgets it. Boot's
-// ReopenSockets and ResumeSupervisors are not jobs: they act under the same
-// lock, from the row read again there, only for a workspace with no job in
-// flight and never once shutting down — the door's exclusion — and run before
-// anything else asks, in the order the socket must precede the server; as
+// Boot's ReopenSockets and ResumeClaude are not jobs: they act under the
+// same lock, from the row read again there, only for a workspace with no job
+// in flight and never once shutting down — the door's exclusion — and run
+// before anything else asks, the socket before the Claude Code check; as
 // jobs they would write a workspace.job end per running workspace at every
-// boot that settles no press, and the two would have to be one job to keep
-// that order.
+// boot that settles no press.
 //
 // **A container an earlier Drydock made, with the broker socket mounted as a
-// file** (container.LegacyBrokerMount), is named, never left to exit 69:
-// ResumeSupervisors calls ParkSupervisor instead of starting it (the server
-// wires supervisor.Park with stale_broker_mount, which the card reads as
-// *Container misconfigured* + Rebuild), and a start — not a rebuild — fails at
-// up with LegacyMountSentence before running it. Up mounts Broker.SocketDir; a
-// stop Closes the socket and keeps the directory; a delete's broker_socket
-// sub-step is Broker.Remove, and its ErrLeftover is a note, not a stuck
-// delete.
+// file** (container.LegacyBrokerMount), is named, never left to exit 69: a
+// start — not a rebuild — fails at up with LegacyMountSentence before running
+// it. Up mounts Broker.SocketDir; a stop Closes the socket and keeps the
+// directory; a delete's broker_socket sub-step is Broker.Remove, and its
+// ErrLeftover is a note, not a stuck delete.
 //
 // **A running workspace whose container boot finds paused** (PausedAtBoot,
 // one listing shared by both follow-ups) gets no broker socket from
-// ReopenSockets, and ResumeSupervisors parks its session server as
-// container_paused with ContainerPausedSentence rather than starting it, so
-// the card says the access and the session are off and why; a stop and a
-// start, or a rebuild, restores both.
+// ReopenSockets and no Claude Code check from ResumeClaude, since Docker will
+// not exec into it; a stop and a start, or a rebuild, restores both.
 //
 // Unowned(id, act) is reconciliation's Exclusive: it runs act under the lock
 // every job starts under, only if this process has started no job for the
 // workspace, so a create in the first seconds after boot is not marked
 // "interrupted" and a stop or start asked during boot is never acted against
 // by a plan made before it (a check and then the act left that window).
-// ReopenSockets and ResumeSupervisors, boot's follow-ups, likewise decide from
+// ReopenSockets and ResumeClaude, boot's follow-ups, likewise decide from
 // the row read again under the lock.
 //
 // Every job is a goroutine of the life.Group RunIn is given — Serve's
@@ -176,18 +153,15 @@
 //
 // A run that ends failed closes its broker socket (§9.1: access follows
 // Drydock's state; a failed postCreateCommand's container is still up, but not
-// handed over), and start or rebuild reopens it at step 5. StopSupervisor is
-// the supervisor's Stop, run *before* the container in a stop, a rebuild and a
-// delete — after unpausing the workspace's container if it is paused
-// (container.Unpause), since each of those ends the container anyway and a
-// server ended with its container never deregisters (Spike 02). The broker
-// socket is closed before the unpause, so nothing the unpause resumes can
-// fetch a new token or secret; a pause that lands after the unpause is unpaused and
-// the stop asked once more, and one that stays paused carries on to the
-// container step with PausedNote. An action that then stops short of ending
-// the container — a halted or cancelled stop or delete, a rebuild failing
-// before step 3 — pauses it again (repause; a stop also reopens the socket)
-// and says so in its detail. The supervisor's own restart never unpauses.
+// handed over), and start or rebuild reopens it at step 5. StopClaude ends
+// the workspace's Claude Code session and closes its web terminals, run
+// *before* the container in a stop, a rebuild and a delete. A rebuild first
+// unpauses a paused container (container.Unpause), since the session's end is
+// a docker exec Docker refuses into a paused container; the broker socket is
+// closed before the unpause, so nothing the unpause resumes can fetch a new
+// token or secret. A rebuild that then stops short of ending the container —
+// failing before step 3 — pauses it again (repause) and says so in its
+// detail. A stop and a delete unpause nothing.
 // ResumeDelete is reconciliation's.
 // A failed stop annotates the still-running row (StopFailedDetail), so a list
 // snapshot says it as the live events did; a stop asked again, and a resumed
@@ -198,7 +172,7 @@
 // of a workspace with a job in flight, under the lock.
 //
 // Every job — a create's, start's, rebuild's or approval's run, a stop, a
-// delete, a session server restart or a sign-in's resume — ends with exactly
+// delete or a session press — ends with exactly
 // one workspace.job event ({kind, outcome}: ok, failed, cancelled), written
 // by launch rather than by each path through the job, so a press always
 // settles (frontend §4.2). When the job's last act is a move, an annotation or the row's
@@ -360,27 +334,16 @@ type Provisioner struct {
 	// FeatureOptions its options: botName and botEmail.
 	Feature        string
 	FeatureOptions map[string]any
-	// ClaudeVolume is the shared Claude credential volume (config.ClaudeVolume,
-	// §7.1): step 4 makes it if absent, and up mounts it at the Feature's
-	// CLAUDE_CONFIG_DIR. Empty fails step 4 rather than giving a workspace a
-	// login of its own.
-	ClaudeVolume string
-	// PerWorkspaceClaude is the per-workspace mode (config.ClaudePerWorkspace,
-	// per-workspace-claude design): step 4 makes the workspace's own config
-	// volume (container.EnsureWorkspaceClaudeVolume) in place of the shared
-	// one, up mounts that at the same CLAUDE_CONFIG_DIR, and a delete removes
-	// it (SubClaudeVolume). Provisioning then never makes, mounts or removes
-	// ClaudeVolume, the shared volume; Sign in and the sign-in check run in
-	// the workspace's own container (internal/wsclaude).
-	PerWorkspaceClaude bool
-	// ClaudeLogout is the per-workspace mode's logout on delete (decision
-	// 13): `claude auth logout` with the workspace's own config, by exec in
-	// its container when inContainer, else in the logout helper. It returns
-	// an Outcome — the delete goes on whatever it found — or, cut off, the
-	// context's error. Nil runs no logout, and the shared mode never does.
+	// ClaudeLogout is the logout on delete (per-workspace-claude design,
+	// decision 13): `claude auth logout` with the workspace's own config
+	// volume (step 4 makes it, container.EnsureWorkspaceClaudeVolume; up
+	// mounts it at the Feature's CLAUDE_CONFIG_DIR; a delete removes it,
+	// SubClaudeVolume), by exec in its container when inContainer, else in
+	// the logout helper. It returns an Outcome — the delete goes on whatever
+	// it found — or, cut off, the context's error. Nil runs no logout.
 	ClaudeLogout func(ctx context.Context, id string, inContainer bool) error
 	// ClaudeCodeVersion is the Claude Code version step 7 requires `claude
-	// --version` to report: classify.ClaudeCodeVersion, the version whose
+	// --version` to report: claudeimage.ClaudeCodeVersion, the version whose
 	// output the classifiers were recorded against, which the server also
 	// passes as the Feature's claudeCodeVersion option. Empty skips the
 	// comparison but not the check that claude runs.
@@ -403,40 +366,15 @@ type Provisioner struct {
 	// Logf receives each failed run's full error — the half that never
 	// reaches the event log (§6). Nil discards it.
 	Logf func(format string, args ...any)
-	// StopSupervisor is Phase 5's seam: stop the workspace's
-	// `claude remote-control` server with SIGTERM, escalating to SIGKILL
-	// only on timeout (CLAUDE.md) — before its container is stopped,
-	// rebuilt or removed, because a server killed with its container blocks
-	// the next start for minutes (Spike 02). Nil until the supervisor
-	// exists; the sub-step then records that it had nothing to do.
-	StopSupervisor func(ctx context.Context, w workspace.Workspace) error
-	// StartSupervisor is §6 step 8: hand the running workspace to the
-	// session supervisor (internal/supervisor, §8), which starts its
-	// `claude remote-control` server and carries its own states from there.
-	// Nil records the step as a no-op. ForgetSupervisor drops what the
-	// supervisor holds for a workspace once its delete has finished.
-	StartSupervisor  func(ctx context.Context, w workspace.Workspace) error
-	ForgetSupervisor func(id string)
-	// ParkSupervisor records, in place of StartSupervisor at boot, that a
-	// running workspace's session server is not started, for reason (one of
-	// the Park* codes), with Drydock's sentence saying why and what fixes
-	// it: the container has the broker socket mounted as a file, as an
-	// earlier Drydock made it (container.Manager.LegacyBrokerMount), or the
-	// container is paused (PausedAtBoot). Nil starts a legacy container's
-	// server as usual and leaves a paused one's alone.
-	ParkSupervisor func(ctx context.Context, w workspace.Workspace, reason, detail string) error
-	// SupervisorRestart stops (SIGTERM first) and starts a workspace's
-	// session server: the job RestartSupervisor runs. Nil refuses the
-	// route with ErrNoSupervisor.
-	SupervisorRestart func(ctx context.Context, id string) error
-	// SupervisorsAwaitingLogin lists the workspaces whose session server is
-	// waiting on a sign-in, and SupervisorResume starts one again if it
-	// still is and the login is live: ResumeAwaitingLogin's set and the body
-	// of the supervisor job it launches for each (supervisor.Manager's
-	// AwaitingLogin and Resume). Either nil makes ResumeAwaitingLogin a
+	// StopClaude ends the workspace's Claude Code side before its container
+	// is stopped, rebuilt or removed: the web terminals into it and its tmux
+	// session, which a stop ends as End session does (internal/wsclaude).
+	// Nil records that the sub-step had nothing to do.
+	StopClaude func(ctx context.Context, w workspace.Workspace) error
+	// StartClaude is §6 step 8: the running workspace's sign-in check and
+	// session watch begin (internal/wsclaude). Nil records the step as a
 	// no-op.
-	SupervisorsAwaitingLogin func() []string
-	SupervisorResume         func(ctx context.Context, id string) error
+	StartClaude func(ctx context.Context, w workspace.Workspace) error
 	// DeclarePorts receives, at step 3, the ports the resolved and merged
 	// configuration names (container.DeclaredPorts: forwardPorts, appPort,
 	// portsAttributes' labels) once the configuration is cleared to run —
@@ -466,13 +404,10 @@ type Provisioner struct {
 	// buildLogs holds each workspace's latest failed `up` (messages.go).
 	buildLogs map[string]BuildLog
 	owned     map[string]bool // every workspace a job was started for
-	// resumeOwed: workspaces a sign-in found busy, whose resume launches as
-	// the job holding them ends (ResumeAwaitingLogin).
-	resumeOwed map[string]bool
 }
 
 // RunIn runs the provisioner's jobs under g until g stops: every job — a
-// run, a stop, a delete, a session server restart — is one of g's
+// run, a stop, a delete, a session press — is one of g's
 // goroutines, so g's Stop cancels each one in flight (its step fails, saying
 // Drydock shut down, and its workspace.job end is written, both under
 // contexts of their own) and g's Wait waits for that, which is what keeps a
@@ -510,8 +445,8 @@ func (p *Provisioner) logf(format string, args ...any) {
 }
 
 // job is one background operation on a workspace. There is at most one per
-// workspace: a run, a stop, a delete, a session server restart or a
-// sign-in's resume. A delete is the only one that may replace another — it
+// workspace: a run, a stop, a delete or a session press. A delete is the
+// only one that may replace another — it
 // cancels the job in flight and waits for it to end.
 type job struct {
 	kind   string // one of the Job* kinds
@@ -782,14 +717,12 @@ func (p *Provisioner) restartWith(ctx context.Context, id string, rebuild bool, 
 	}
 	a.launch(id, kind, func(ctx context.Context) error {
 		un := &unpaused{}
-		if wasRunning && p.StopSupervisor != nil {
-			// Phase 5: the server goes before its container does — unpaused
-			// first if it is paused (its access closed before that), since
-			// the rebuild replaces the container anyway, and a server ended
-			// with it would hold the folder against the new one's start for
-			// minutes. Step 5 reopens the access.
-			if err := p.unpauseAndStopSupervisor(ctx, w, un); err != nil {
-				p.logf("drydock: workspace %s: stopping the session server before a rebuild: %v", id, err)
+		if wasRunning && p.StopClaude != nil {
+			// The session goes before its container does — unpaused first
+			// if it is paused (its access closed before that), so its End
+			// can reach it. Step 5 reopens the access.
+			if err := p.unpauseAndStopClaude(ctx, w, un); err != nil {
+				p.logf("drydock: workspace %s: ending its Claude Code session before a rebuild: %v", id, err)
 			}
 		}
 		runCtx := ctx
@@ -807,7 +740,7 @@ func (p *Provisioner) restartWith(ctx context.Context, id string, rebuild bool, 
 		// unpaused is a rebuild of a running workspace, so its first step
 		// is step 3: every such run that reaches up has stopped first.
 		// The failure is the step's; the re-pause is said in the feed.
-		p.repause(ctx, w, un, false)
+		p.repause(ctx, w, un)
 		return err
 	})
 	return nil
@@ -831,15 +764,14 @@ func (p *Provisioner) cloned(ctx context.Context, w workspace.Workspace) (bool, 
 
 // Job kinds: what a workspace.job event's kind names, one per button that
 // starts a job (frontend §4.2). Create, start, rebuild and approve are each a
-// run through the steps; the rest are lifecycle.go's and supervisor.go's.
+// run through the steps; the rest are lifecycle.go's.
 const (
-	JobCreate     = "create"
-	JobStart      = "start"
-	JobRebuild    = "rebuild"
-	JobApprove    = "approve"
-	JobStop       = "stop"
-	JobDelete     = "delete"
-	JobSupervisor = "supervisor"
+	JobCreate  = "create"
+	JobStart   = "start"
+	JobRebuild = "rebuild"
+	JobApprove = "approve"
+	JobStop    = "stop"
+	JobDelete  = "delete"
 )
 
 // jobEndTimeout bounds writing a job's end once the job has returned: a
@@ -929,9 +861,6 @@ func (a *admission) launchFrom(id, kind, source string, f func(ctx context.Conte
 			p.mu.Lock()
 			if p.active[id] == j { // a delete may have replaced it
 				delete(p.active, id)
-				// A sign-in that landed while this job held the
-				// workspace is resumed now (ResumeAwaitingLogin).
-				p.owedResume(id)
 			}
 			p.mu.Unlock()
 		}()
@@ -1005,7 +934,7 @@ func (p *Provisioner) run(parent context.Context, id string, first workspace.Ste
 		workspace.StepAllocate:         r.allocate,
 		workspace.StepClone:            p.Cloner.Step,
 		workspace.StepResolveConfig:    r.resolveConfig,
-		workspace.StepCredentialVolume: r.credentialVolume,
+		workspace.StepCredentialVolume: r.workspaceVolume,
 		workspace.StepBrokerSocket:     r.brokerSocket,
 		workspace.StepUp:               r.up,
 		workspace.StepVerify:           r.verify,

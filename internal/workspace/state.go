@@ -17,9 +17,9 @@
 // does. Creates check the duplicate and the cap inside one transaction, which
 // is why the store opens every transaction IMMEDIATE.
 //
-// Remove (only from deleting) takes the supervisor row with it — and its
-// repository's row and secret grants, when the installation had dropped the
-// repository and this workspace was what held it — and keeps the event log,
+// Remove (only from deleting) takes its repository's row and secret grants
+// with it when the installation had dropped the repository and this
+// workspace was what held it, and keeps the event log,
 // token_grant and secret_access: the "which workspaces ever held this secret?"
 // history outlives the workspace. It also retires the workspace's forwarded
 // ports (never deletes them: a slug is spent for good) and deletes their
@@ -55,8 +55,7 @@
 // their event through one events.Commit, so two movers cannot publish out of
 // commit order (a delete overtaking a run's move to running once left the
 // stream on running while the row said deleting; a stress test runs that
-// race). The views read only live workspaces' step, action, supervisor and
-// session events, the newest per step and per kind, in SQL; an event whose
+// race). The views read only live workspaces' step and action events, the newest per step and per kind, in SQL; an event whose
 // data cannot be read is skipped and logged (Logf), never a 500 for the whole
 // list.
 //

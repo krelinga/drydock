@@ -135,7 +135,7 @@ describe('Stop', () => {
     expect(card().find('.detail').exists()).toBe(false)
     playScript(b, WS_RUNNING, 1)
     await settle()
-    expect(card().find('[data-test="running-state"]').text()).toBe('Stopping · stopping the session server…')
+    expect(card().find('[data-test="running-state"]').text()).toBe('Stopping · stopping Claude Code…')
     playScript(b, WS_RUNNING)
     await settle()
     // A list-only reload agrees: stopped, nothing about the failure.
@@ -299,7 +299,7 @@ describe('Delete and its confirm (§6.5)', () => {
     playScript(b, WS_RUNNING, 3) // deleting, session_server started, done
     await settle()
     expect(deleteKey(WS_RUNNING) in stream.inFlight).toBe(true)
-    expect(wrapper.find('[data-test="ws-state"]').text()).toBe('Deleting · stopping the session server…')
+    expect(wrapper.find('[data-test="ws-state"]').text()).toBe('Deleting · stopping Claude Code…')
     expect(confirmBtn(wrapper).attributes('aria-busy')).toBe('true')
     expect(wrapper.find('[data-test="delete-input"]').attributes('disabled')).toBeDefined()
     playScript(b, WS_RUNNING)
@@ -416,7 +416,7 @@ describe('Delete and its confirm (§6.5)', () => {
     expect(new URL(reqs[1]!.url).searchParams.get('confirm')).toBe('krelinga/drydock')
     playScript(b, WS_RUNNING, 2) // the resume's first sub-step
     await settle()
-    expect(wrapper.find('[data-test="ws-state"]').text()).toBe('Deleting · stopping the session server…')
+    expect(wrapper.find('[data-test="ws-state"]').text()).toBe('Deleting · stopping Claude Code…')
     expect(wrapper.find('[data-test="ws-card"] [data-test="delete-again"]').exists()).toBe(false)
     playScript(b, WS_RUNNING)
     await settle()

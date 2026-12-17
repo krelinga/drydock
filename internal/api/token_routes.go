@@ -131,10 +131,6 @@ type MetaRoutes struct {
 	// API is the answer's `api`; zero answers APIVersion. A field, so a
 	// test can play a newer server without a build-time constant.
 	API int
-	// ClaudeMode is the instance's Claude Code mode (config.ClaudeMode):
-	// shared or per-workspace. The UI shows a fleet-wide sign-in or each
-	// workspace's by it.
-	ClaudeMode string
 }
 
 // Handlers returns the map Build consumes, keyed by route Name.
@@ -147,7 +143,6 @@ type Meta struct {
 	Version    string         `json:"version"`
 	API        int            `json:"api"`
 	Credential CredentialView `json:"credential"`
-	ClaudeMode string         `json:"claude_mode"`
 }
 
 // CredentialView is what the caller's credential is and may do.
@@ -172,11 +167,6 @@ func (m MetaRoutes) read(w http.ResponseWriter, r *http.Request) {
 	if version == "" {
 		version = "dev"
 	}
-	mode := m.ClaudeMode
-	if mode == "" {
-		mode = "shared"
-	}
 	writeJSON(w, http.StatusOK, Meta{Version: version, API: api,
-		Credential: CredentialView{Kind: c.Kind, Label: c.Label, Scopes: c.Scopes, ExpiresAt: c.ExpiresAt},
-		ClaudeMode: mode})
+		Credential: CredentialView{Kind: c.Kind, Label: c.Label, Scopes: c.Scopes, ExpiresAt: c.ExpiresAt}})
 }

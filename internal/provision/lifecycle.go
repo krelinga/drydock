@@ -31,13 +31,13 @@ const (
 	ActStop   = "stop"
 	ActDelete = "delete"
 
-	SubSessionServer = "session_server" // Phase 5's supervisor (StopSupervisor)
+	SubSessionServer = "session_server" // the workspace's Claude Code side (StopClaude)
 	SubContainer     = "container"      // stop: docker stop
 	SubContainers    = "containers"     // delete: docker rm, every one with the label
 	SubBrokerSocket  = "broker_socket"  // close the socket: GitHub access ends here
 	SubFiles         = "files"          // delete: /srv/drydock/ws/<id>/
-	SubClaudeVolume  = "claude_volume"  // delete, per-workspace mode: the workspace's own config volume
-	SubClaudeLogout  = "claude_logout"  // delete, per-workspace mode: claude auth logout, before the volume goes
+	SubClaudeVolume  = "claude_volume"  // delete: the workspace's own config volume
+	SubClaudeLogout  = "claude_logout"  // delete: claude auth logout, before the volume goes
 )
 
 // Outcome is a sub-step that ran and must not halt its action whatever it
@@ -75,7 +75,7 @@ var (
 // timeout already makes of a build that never ends. The escape from a build
 // the operator has given up on is delete, which does cancel it.
 //
-// The job: the session server (Phase 5), then `docker stop` of every
+// The job: the workspace's Claude Code session, then `docker stop` of every
 // container carrying the workspace's label, then the broker socket, then
 // running → stopped. A failed sub-step leaves the workspace running —
 // which, if its container is still up, is what it is.
@@ -113,9 +113,8 @@ func (p *Provisioner) Stop(ctx context.Context, id string) error {
 
 func (p *Provisioner) stopJob(ctx context.Context, w workspace.Workspace) error {
 	book := context.WithoutCancel(ctx)
-	un := &unpaused{}
 	steps := []subStep{
-		{SubSessionServer, func(ctx context.Context) error { return p.stopSupervisor(ctx, w, un) }},
+		{SubSessionServer, func(ctx context.Context) error { return p.stopClaude(ctx, w) }},
 		{SubContainer, func(ctx context.Context) error {
 			ids, err := p.Containers.Find(ctx, w.ID)
 			if err != nil {
@@ -150,11 +149,6 @@ func (p *Provisioner) stopJob(ctx context.Context, w workspace.Workspace) error 
 		if errors.As(err, &pub) {
 			detail = StopFailedDetail(pub.Public())
 		}
-		// A container this stop unpaused and did not stop goes back to the
-		// pause the operator made, with its access as it was.
-		if said := p.repause(ctx, w, un, true); said != "" {
-			detail += " " + said
-		}
 		var ill workspace.ErrIllegalMove
 		// The job's last act, so it carries the job's end (failed, or
 		// cancelled); refused, it carries nothing and launch writes it.
@@ -180,7 +174,7 @@ func StopFailedDetail(public string) string {
 // Delete is DELETE /api/workspaces/{id}?confirm=<full_name>. The workspace
 // moves to deleting before anything is removed — persisted first, which is
 // what lets reconciliation resume a delete a restart interrupted (§6) — and
-// the rest runs as a job: the session server (Phase 5), every container
+// the rest runs as a job: the workspace's Claude Code session, every container
 // carrying the label (a failed up's leftover included), the broker socket,
 // the workspace's directory (the clone and .drydock/), and then the row.
 //
@@ -253,8 +247,6 @@ func (p *Provisioner) startDelete(ctx context.Context, id string) (*job, error) 
 	if prev != nil {
 		prev.cancel(errDeleting)
 	}
-	// A resume a sign-in left owed is for a workspace that is going.
-	delete(p.resumeOwed, id)
 	return a.launch(id, JobDelete, func(ctx context.Context) error {
 		if prev != nil {
 			<-prev.done
@@ -273,9 +265,8 @@ func (p *Provisioner) deleteJob(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	un := &unpaused{}
 	steps := []subStep{
-		{SubSessionServer, func(ctx context.Context) error { return p.stopSupervisor(ctx, w, un) }},
+		{SubSessionServer, func(ctx context.Context) error { return p.stopClaude(ctx, w) }},
 		{SubContainers, func(ctx context.Context) error {
 			ids, err := p.Containers.Find(ctx, id)
 			if err != nil {
@@ -308,32 +299,30 @@ func (p *Provisioner) deleteJob(ctx context.Context, id string) error {
 		// names the directory any more.
 		{SubBrokerSocket, func(context.Context) error { return p.removeSocket(id) }},
 	}
-	if p.PerWorkspaceClaude {
-		// The logout (decision 13), before the volume goes: by exec in the
-		// container when it is running, after End has archived the app
-		// session — so before its containers sub-step — and otherwise, once
-		// the containers are gone, in the logout helper.
-		if p.ClaudeLogout != nil {
-			// Under the job's context, never book: a wedged daemon must not
-			// keep shutdown from cutting the delete off. A listing cut off
-			// reads as not running, and the first sub-step then halts.
-			running := p.containerRunning(ctx, id)
-			logout := subStep{SubClaudeLogout, func(ctx context.Context) error {
-				return p.ClaudeLogout(ctx, id, running)
-			}}
-			if running {
-				steps = append(steps[:1], append([]subStep{logout}, steps[1:]...)...)
-			} else {
-				steps = append(steps, logout)
-			}
+	// The logout (decision 13), before the volume goes: by exec in the
+	// container when it is running, after End has archived the app
+	// session — so before its containers sub-step — and otherwise, once
+	// the containers are gone, in the logout helper.
+	if p.ClaudeLogout != nil {
+		// Under the job's context, never book: a wedged daemon must not
+		// keep shutdown from cutting the delete off. A listing cut off
+		// reads as not running, and the first sub-step then halts.
+		running := p.containerRunning(ctx, id)
+		logout := subStep{SubClaudeLogout, func(ctx context.Context) error {
+			return p.ClaudeLogout(ctx, id, running)
+		}}
+		if running {
+			steps = append(steps[:1], append([]subStep{logout}, steps[1:]...)...)
+		} else {
+			steps = append(steps, logout)
 		}
-		// The workspace's own config volume, its login and conversation
-		// history with it (per-workspace-claude design, decision 2): no
-		// container uses it any more. Never the shared volume. After the
-		// broker socket, so a volume that cannot go never holds GitHub
-		// access open.
-		steps = append(steps, subStep{SubClaudeVolume, func(ctx context.Context) error { return p.removeClaudeVolume(ctx, id) }})
 	}
+	// The workspace's own config volume, its login and conversation
+	// history with it (per-workspace-claude design, decision 2): no
+	// container uses it any more. Never the shared volume. After the
+	// broker socket, so a volume that cannot go never holds GitHub
+	// access open.
+	steps = append(steps, subStep{SubClaudeVolume, func(ctx context.Context) error { return p.removeClaudeVolume(ctx, id) }})
 	steps = append(steps, []subStep{
 		{SubFiles, func(ctx context.Context) error {
 			helped, err := removeWorkspaceDir(ctx, p.Workspaces.Root, w, p.Containers.RemoveContents)
@@ -363,11 +352,6 @@ func (p *Provisioner) deleteJob(ctx context.Context, id string) error {
 		if errors.As(err, &pub) {
 			detail = "The delete stopped part-way: " + pub.Public() + " Delete again to retry."
 		}
-		// Halted or cancelled before its containers went: what it unpaused
-		// is paused again, its access left closed (the workspace is deleting).
-		if said := p.repause(ctx, w, un, false); said != "" {
-			detail += " " + said
-		}
 		if aerr := p.Workspaces.Annotate(workspace.Ending(book, true), id, workspace.Deleting, detail); aerr != nil {
 			err = errors.Join(err, aerr)
 		}
@@ -378,9 +362,6 @@ func (p *Provisioner) deleteJob(ctx context.Context, id string) error {
 		return err
 	}
 	p.dropBuildLog(id)
-	if p.ForgetSupervisor != nil {
-		p.ForgetSupervisor(id)
-	}
 	return nil
 }
 
@@ -519,63 +500,17 @@ func (p *Provisioner) SweepGuardPolicies(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (p *Provisioner) stopSupervisor(ctx context.Context, w workspace.Workspace, un *unpaused) error {
-	if p.StopSupervisor == nil {
-		return workspace.Note("Nothing to do yet: the Claude Code session server arrives with Claude support.")
+// stopClaude is a stop's and a delete's first sub-step: the workspace's
+// Claude Code side ends (StopClaude), and says what it found.
+func (p *Provisioner) stopClaude(ctx context.Context, w workspace.Workspace) error {
+	if p.StopClaude == nil {
+		return workspace.Note("Nothing to do: no Claude Code session is configured.")
 	}
-	if p.PerWorkspaceClaude {
-		// No server to signal, so nothing to unpause: StopSupervisor ends
-		// what the per-workspace mode runs for the workspace, and says so.
-		return p.StopSupervisor(ctx, w)
-	}
-	err := p.unpauseAndStopSupervisor(ctx, w, un)
-	if err != nil {
-		if errors.Is(err, container.ErrSessionSurvivedKill) {
-			// SIGTERM first exists so the server deregisters (Spike 02); one
-			// that outlived SIGKILL will not, and asking again cannot end
-			// it. The next sub-step — docker stop, or docker rm --force —
-			// ends every process in the container, so carry on: a stop or
-			// delete that stopped here would fail the same way for good,
-			// and a stuck delete has no other way out.
-			p.logf("drydock: workspace %s: the session server outlived SIGKILL; the container step ends it: %v", w.ID, err)
-			return workspace.Note("The session server was still running after SIGKILL, so it ends with the container, in the next step.")
-		}
-		if errors.Is(err, container.ErrSessionContainerPaused) {
-			// Still paused: Docker would not unpause it, or it was paused
-			// again. Frozen, not gone, and Docker will not exec into it to
-			// signal the server; but docker stop and docker rm --force do
-			// end a paused container (measured), so the next sub-step ends
-			// it, as for a server that outlived SIGKILL. Stopping here would
-			// leave a delete stuck until someone unpaused the container by
-			// hand. The cost is the one the unpause exists to avoid: killed
-			// with its container, the server never deregisters (Spike 02).
-			p.logf("drydock: workspace %s: the container is paused and could not be unpaused, so the session server could not be signalled; the container step ends it: %v", w.ID, err)
-			return workspace.Note(PausedNote)
-		}
-		return workspace.Public("Drydock could not stop the session server.", err)
-	}
-	if len(un.ids) > 0 {
-		return workspace.Note(UnpausedNote)
-	}
-	return workspace.Note("Stopped the session server, SIGTERM first, so its environment is kept for the next start.")
+	return p.StopClaude(ctx, w)
 }
 
-// UnpausedNote is the session_server sub-step's note when the container was
-// paused and Drydock unpaused it to stop the server.
-const UnpausedNote = "The workspace's container was paused, so Drydock closed its GitHub access and unpaused it to stop the session server, SIGTERM first, so its environment is kept for the next start."
-
-// PausedNote is the session_server sub-step's note when the container is
-// paused and stays paused: the server is ended with the container — docker
-// stop thaws a paused container to signal PID 1 alone, and PID 1's exit
-// SIGKILLs the rest (measured, test/container) — so it does not release its
-// environment, and the next start waits for the registration to lapse
-// (Spike 02: one to three minutes, shown as waiting_registration, a wait and
-// not a failure).
-const PausedNote = "The workspace's container is paused and Drydock could not unpause it, so the session server could not be signalled; it ends with the container, in the next step. " +
-	"Ended that way it does not release its environment, so the next start may wait a few minutes for it."
-
-// unpaused is what one stop, rebuild or delete unpaused: the containers to
-// pause again if the action ends without ending them.
+// unpaused is what a rebuild unpaused: the containers to pause again if it
+// ends without ending them.
 type unpaused struct {
 	ids []string
 	// stopped is set by a rebuild's step 3 once its docker stop of every
@@ -591,98 +526,77 @@ type unpaused struct {
 // feed (a rebuild's unpause has no sub-step to note it on). data: {count}
 // and {count, failed}.
 
-// unpauseAndStopSupervisor is how a workspace stop, rebuild or delete stops
-// the session server: the workspace's container is unpaused first, and then
-// the server is stopped as always, SIGTERM first. Each of those ends the
-// container anyway, but a server ended with its container — docker stop
-// signals PID 1 alone, even of a paused container, which it thaws to do so,
-// and docker rm --force kills — is SIGKILLed without deregistering, which
-// holds the folder against the next start for minutes (Spike 02); unpaused,
-// it gets its SIGTERM.
+// unpauseAndStopClaude is how a rebuild of a running workspace ends its
+// Claude Code session before step 3 stops the container: the container is
+// unpaused first, so the session's End (by docker exec, which Docker refuses
+// into a paused container) can archive the app session rather than have it
+// killed with the container.
 //
 // **Access goes before the unpause.** A pause can be the operator's brake on
-// an agent, and the unpause resumes every process in the container, not just
-// the server, for as long as the stop takes. So the workspace's broker socket
-// is closed first (§9.1: access follows Drydock's state, and this workspace
-// is on its way out): what runs in that window gets no *new* token or
-// secret — a fresh git or gh call fails, a tool command's secrets prelude
-// exits 69. It withholds only what is fetched after the close: a process
-// frozen after its fetch (a git push past its credential helper, a command
-// whose prelude ran) keeps what it holds. The server needs neither to
-// deregister. If the
-// socket cannot be closed, nothing is unpaused, and the server ends with its
-// container as for one that stays paused. A stop and a delete close the
-// socket later anyway; a rebuild reopens it at step 5.
+// an agent, and the unpause resumes every process in the container for as
+// long as the rebuild takes to reach step 3. So the workspace's broker socket
+// is closed first (§9.1): what runs in that window gets no *new* token or
+// secret. It withholds only what is fetched after the close: a process frozen
+// after its fetch keeps what it holds. If the socket cannot be closed, nothing
+// is unpaused. Step 5 reopens it.
 //
-// A pause that lands after the unpause (the stop then fails with
-// container.ErrSessionContainerPaused) is unpaused once more and the stop
-// asked again. What was unpaused is recorded in un, so an action that then
-// ends without ending the container pauses it again (repause). A session
-// server restart alone never comes here: it must not change the container's
-// state.
-func (p *Provisioner) unpauseAndStopSupervisor(ctx context.Context, w workspace.Workspace, un *unpaused) error {
-	unpause := func() bool {
-		ids, err := p.Containers.Paused(ctx, w.ID)
-		if err != nil || len(ids) == 0 {
-			if err != nil {
-				p.logf("drydock: workspace %s: listing paused containers before stopping the session server: %v", w.ID, err)
-			}
-			return false
-		}
+// What was unpaused is recorded in un, so a rebuild that then ends without
+// ending the container pauses it again (repause).
+func (p *Provisioner) unpauseAndStopClaude(ctx context.Context, w workspace.Workspace, un *unpaused) error {
+	ids, err := p.Containers.Paused(ctx, w.ID)
+	if err != nil {
+		p.logf("drydock: workspace %s: listing paused containers before ending its Claude Code session: %v", w.ID, err)
+	}
+	if len(ids) > 0 {
+		closed := true
 		if p.Broker != nil {
 			if err := p.Broker.Close(w.ID); err != nil {
 				p.logf("drydock: workspace %s: closing GitHub access before unpausing the container, so it stays paused: %v", w.ID, err)
-				return false
+				closed = false
 			}
 		}
-		// Recorded before the unpause, so one that half-worked is paused
-		// again all the same (repause pauses only what is running).
-		un.ids = append(un.ids, ids...)
-		if err := p.Containers.Unpause(ctx, ids); err != nil {
-			p.logf("drydock: workspace %s: unpausing the container before stopping the session server: %v", w.ID, err)
-			return false
+		if closed {
+			// Recorded before the unpause, so one that half-worked is
+			// paused again all the same (repause pauses only what is
+			// running).
+			un.ids = append(un.ids, ids...)
+			if err := p.Containers.Unpause(ctx, ids); err != nil {
+				p.logf("drydock: workspace %s: unpausing the container before ending its Claude Code session: %v", w.ID, err)
+			} else {
+				p.emit(context.WithoutCancel(ctx), w.ID, events.Info, events.KindContainerUnpaused,
+					"The workspace's container was paused; Drydock closed its GitHub access and unpaused it to end its Claude Code session cleanly.",
+					map[string]any{"count": len(ids)})
+			}
 		}
-		p.emit(context.WithoutCancel(ctx), w.ID, events.Info, events.KindContainerUnpaused,
-			"The workspace's container was paused; Drydock closed its GitHub access and unpaused it to stop the session server cleanly.",
-			map[string]any{"count": len(ids)})
-		return true
 	}
-	unpause()
-	err := p.StopSupervisor(ctx, w)
-	if errors.Is(err, container.ErrSessionContainerPaused) && ctx.Err() == nil && unpause() {
-		err = p.StopSupervisor(ctx, w)
-	}
-	return err
+	return p.StopClaude(ctx, w)
 }
 
 // RepauseTimeout bounds a re-pause, which runs under sys.Cleanup of the
 // action's context: that may be the very thing that was cancelled.
 //
-// It must finish inside shutdown's wait for the jobs: a stop cut off by
+// It must finish inside shutdown's wait for the jobs: a rebuild cut off by
 // shutdown after unpausing first winds its cut-off subprocess down
 // (subproc.DefaultWaitDelay), then re-pauses, whose last docker command the
 // bound may cut off in turn (another DefaultWaitDelay). A re-pause killed
 // with the process leaves an operator-paused container running, and the
-// next boot would hand it a socket and a session server. So the server
+// next boot would hand it a socket and a Claude Code check. So the server
 // asserts, at compile time, that this and two wind-downs fit in its
 // workShutdownWait.
 const RepauseTimeout = 20 * time.Second
 
-// repause pauses again what an action unpaused and then did not end — a stop
-// or delete that halted or was cancelled before its container step, a
-// rebuild that failed before its step 3 stopped the container — so the
+// repause pauses again what a rebuild unpaused and then did not end — one
+// that failed before its step 3 stopped the container — so the
 // operator's pause is not silently undone. A container the action ended is
 // not running and is left alone, so it is safe to call after any outcome.
-// reopen (a stop's, whose workspace stays running) reopens the broker socket
-// once everything is paused again, restoring the state the action found; a
-// container that could not be paused again keeps its access closed. It
+// Its access stays closed: the rebuild's start reopens it at step 5. It
 // returns a sentence for the action's failure detail, or "" when there was
 // nothing to pause again.
 //
 // parent is the action's context: its values are kept and its cancellation
 // is not (sys.Cleanup), since a re-pause is owed after a cancel; the bound is
 // on the injected clock.
-func (p *Provisioner) repause(parent context.Context, w workspace.Workspace, un *unpaused, reopen bool) string {
+func (p *Provisioner) repause(parent context.Context, w workspace.Workspace, un *unpaused) string {
 	// Skipped once step 3 has stopped them, which also keeps a job's two
 	// shutdown bounds apart: a run that reached up (whose cut-off end waits
 	// container.UpSettle) is past step 3, so it never also spends
@@ -696,38 +610,15 @@ func (p *Provisioner) repause(parent context.Context, w workspace.Workspace, un 
 	if n == 0 && err == nil {
 		return ""
 	}
-	// Reopened only for a workspace still running: one a delete has taken
-	// over is deleting, and has no access. A running one left without
-	// access says how to get it back (a delete's is on its way out, and a
-	// failed rebuild's start reopens it at step 5).
-	running := false
-	if reopen {
-		cur, gerr := p.Workspaces.Get(ctx, w.ID)
-		running = gerr == nil && cur.State == workspace.Running
-	}
-	hint := func(s string) string {
-		if running {
-			return s + " " + RestoreAccessHint
-		}
-		return s
-	}
 	if err != nil {
 		p.logf("drydock: workspace %s: pausing the container again: %v", w.ID, err)
-		said := hint(RepauseFailedSentence)
+		said := RepauseFailedSentence
 		p.emit(ctx, w.ID, events.Warn, events.KindContainerRepaused, said, map[string]any{"count": n, "failed": true})
 		return said
 	}
 	said := RepausedClosedSentence
-	switch {
-	case p.Broker == nil:
+	if p.Broker == nil {
 		said = RepausedSentence // there was no access to close
-	case running:
-		if oerr := p.Broker.Open(ctx, w.ID); oerr != nil {
-			p.logf("drydock: workspace %s: reopening GitHub access after pausing the container again: %v", w.ID, oerr)
-			said = hint(RepausedClosedSentence)
-		} else {
-			said = RepausedSentence
-		}
 	}
 	p.emit(ctx, w.ID, events.Info, events.KindContainerRepaused, said, map[string]any{"count": n, "failed": false})
 	return said
@@ -735,13 +626,9 @@ func (p *Provisioner) repause(parent context.Context, w workspace.Workspace, un 
 
 // The sentences repause adds to a failed action's detail.
 const (
-	RepausedSentence       = "Drydock had unpaused the workspace's container to stop its session server; it is paused again, as it was."
-	RepausedClosedSentence = "Drydock had unpaused the workspace's container to stop its session server; it is paused again, with its GitHub access closed."
-	RepauseFailedSentence  = "Drydock had unpaused the workspace's container to stop its session server and could not pause it again: it is running, with its GitHub access closed."
-	// RestoreAccessHint follows either closed-access sentence on a stop,
-	// whose workspace stays running: a start's or a rebuild's step 5 is
-	// what opens the socket again.
-	RestoreAccessHint = "To restore its GitHub access, stop the workspace and start it again, or rebuild it."
+	RepausedSentence       = "Drydock had unpaused the workspace's container to end its Claude Code session; it is paused again, as it was."
+	RepausedClosedSentence = "Drydock had unpaused the workspace's container to end its Claude Code session; it is paused again, with its GitHub access closed."
+	RepauseFailedSentence  = "Drydock had unpaused the workspace's container to end its Claude Code session and could not pause it again: it is running, with its GitHub access closed."
 )
 
 func (p *Provisioner) emit(ctx context.Context, id string, level events.Level, kind events.Kind, msg string, data map[string]any) {

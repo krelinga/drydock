@@ -145,7 +145,11 @@ volume)
   create)
     shift 2; label=
     while [ "$1" != -- ]; do [ "$1" = --label ] && { label=$2; shift; }; shift; done
-    [ -e "$v/$2.json" ] || printf '{"Name":"%s","Driver":"local","Labels":{"%s":"%s"}}' "$2" "${label%%=*}" "${label#*=}" >"$v/$2.json"
+    # A test's vol-template, if any, is what the next create makes, NAME and
+    # LABELV filled in: a workspace's volume, whose name is its id.
+    if [ -e "$v/$2.json" ]; then :
+    elif [ -e "$dir/vol-template" ]; then sed -e "s/NAME/$2/" -e "s/LABELV/${label#*=}/" "$dir/vol-template" >"$v/$2.json"
+    else printf '{"Name":"%s","Driver":"local","Labels":{"%s":"%s"}}' "$2" "${label%%=*}" "${label#*=}" >"$v/$2.json"; fi
     echo "$2" ;;
   inspect) printf '[%s]\n' "$(cat "$v/$4.json")" ;;
   rm) rm "$v/$4.json" || exit 1 ;;
@@ -673,7 +677,7 @@ func TestDeleteRemovesEverything(t *testing.T) {
 	if _, err := e.p.Workspaces.Get(ctx, v.ID); !errors.Is(err, workspace.ErrNotFound) {
 		t.Errorf("the row survived: %v; actions %v", err, e.actions(t, v.ID))
 	}
-	want := sequence(ActDelete, SubSessionServer, SubContainers, SubBrokerSocket, SubFiles)
+	want := sequence(ActDelete, SubSessionServer, SubContainers, SubBrokerSocket, SubClaudeVolume, SubFiles)
 	if got := e.actions(t, v.ID); strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("actions\n got %v\nwant %v", got, want)
 	}
@@ -1509,7 +1513,7 @@ func TestBootFollowUpsReadTheRowUnderTheLock(t *testing.T) {
 		var started []string
 		p := &Provisioner{Workspaces: e.p.Workspaces, Events: e.log, Broker: b,
 			Cloner: e.p.Cloner, Containers: e.p.Containers, Logf: t.Logf,
-			StartSupervisor: func(_ context.Context, w workspace.Workspace) error {
+			StartClaude: func(_ context.Context, w workspace.Workspace) error {
 				started = append(started, w.ID)
 				return nil
 			}}
@@ -1522,13 +1526,13 @@ func TestBootFollowUpsReadTheRowUnderTheLock(t *testing.T) {
 	if err := p.ReopenSockets(ctx, p.PausedAtBoot(ctx)); err != nil || !b.isOpen(v.ID) {
 		t.Errorf("control: ReopenSockets = %v, open %v", err, b.isOpen(v.ID))
 	}
-	if err := p.ResumeSupervisors(ctx, p.PausedAtBoot(ctx)); err != nil || len(*started) != 1 {
-		t.Errorf("control: ResumeSupervisors = %v, started %v", err, *started)
+	if err := p.ResumeClaude(ctx, p.PausedAtBoot(ctx)); err != nil || len(*started) != 1 {
+		t.Errorf("control: ResumeClaude = %v, started %v", err, *started)
 	}
 
 	for name, call := range map[string]func(p *Provisioner) error{
 		"sockets":     func(p *Provisioner) error { return p.ReopenSockets(ctx, p.PausedAtBoot(ctx)) },
-		"supervisors": func(p *Provisioner) error { return p.ResumeSupervisors(ctx, p.PausedAtBoot(ctx)) },
+		"supervisors": func(p *Provisioner) error { return p.ResumeClaude(ctx, p.PausedAtBoot(ctx)) },
 	} {
 		if _, err := e.p.Workspaces.Move(ctx, v.ID, workspace.Running, ""); err != nil {
 			var ill workspace.ErrIllegalMove

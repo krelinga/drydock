@@ -42,11 +42,13 @@
 // replaces anything. The shared mode was retired after v0.26.1
 // (per-workspace-claude design, *Stage 3, as planned*), so any argument — the
 // setter the switch used — is refused, naming v0.26.1, which still has it and
-// knows the database's schema. serve refuses the same boundary twice, after
-// its flags are parsed and before store.Open: a --claude-mode shared, and a
-// database that recorded shared (read through store.OpenReadOnly; no file is
-// a fresh one, any other error stat-ing it a refusal). A --db that does not
-// exist is refused rather than created.
+// knows the database's schema. serve refuses a database that recorded shared
+// after its flags are parsed and before store.Open (read through
+// store.OpenReadOnly; no file is a fresh one, any other error stat-ing it a
+// refusal), and store.Open's migration refuses it again. --claude-mode,
+// --claude-volume, --identity-expiring-window and --identity-check-timeout
+// went with the shared mode, so a unit still passing one fails as an unknown
+// flag. A --db that does not exist is refused rather than created.
 //
 // check-preview-domain --ui-host H --preview-domain D exits 0 only when
 // config.CrossSite passes, 1 naming why, 2 on a malformed call;
@@ -158,12 +160,8 @@ func serve(args []string, stderr io.Writer) int {
 	fs.StringVar(&cfg.BotEmail, "bot-email", cfg.BotEmail, "git user.email in workspaces: <bot-user-id>+<app-slug>[bot]@users.noreply.github.com")
 	fs.DurationVar(&cfg.ProvisionTimeout, "provision-timeout", cfg.ProvisionTimeout, "how long one clone-to-running run may take")
 	fs.StringVar(&cfg.CleanupImage, "cleanup-image", cfg.CleanupImage, "image, pinned by digest, a delete runs as root to remove files the drydock user cannot")
-	fs.Var(&cfg.ClaudeMode, "claude-mode", "how workspaces run Claude Code: per-workspace (a config volume and login each), the default and the only mode this release runs; shared was retired after "+lastSharedRelease+" and is refused")
-	fs.StringVar(&cfg.ClaudeVolume, "claude-volume", cfg.ClaudeVolume, "the shared Claude credential volume every workspace mounts and the identity watch reads (a local Docker volume, never NFS; made if absent)")
 	fs.StringVar(&cfg.ClaudeBaseImage, "claude-base-image", cfg.ClaudeBaseImage, "image, pinned by digest, Drydock builds its Claude Code image from")
-	fs.DurationVar(&cfg.IdentityInterval, "identity-interval", cfg.IdentityInterval, "how often to check the shared Claude login")
-	fs.DurationVar(&cfg.IdentityExpiringWindow, "identity-expiring-window", cfg.IdentityExpiringWindow, "warn when the Claude login (its refresh token, not the hours-long access token) expires within this long")
-	fs.DurationVar(&cfg.IdentityCheckTimeout, "identity-check-timeout", cfg.IdentityCheckTimeout, "give up on each read of the shared Claude login after this long")
+	fs.DurationVar(&cfg.IdentityInterval, "identity-interval", cfg.IdentityInterval, "how often each running workspace's Claude Code sign-in is checked unasked")
 	fs.IntVar(&cfg.PreviewMaxConnections, "preview-max-connections", cfg.PreviewMaxConnections, "how many requests the preview socket serves at once, an open websocket counting until it closes; past it, 503")
 	fs.DurationVar(&cfg.PreviewIdleTimeout, "preview-idle-timeout", cfg.PreviewIdleTimeout, "close a preview's websocket after this long with no traffic either way")
 	fs.StringVar(&cfg.VSCodeSSHHost, "vscode-ssh-host", "", "[user@]host[:port] VS Code's Remote-SSH reaches this server at (the user needs Docker access): each running workspace then has an Open in VS Code link")
@@ -175,7 +173,7 @@ func serve(args []string, stderr io.Writer) int {
 	defer stop()
 	// The retired shared mode, refused before anything is opened for
 	// writing (retired.go).
-	if err := checkClaudeModeBoundary(ctx, cfg); err != nil {
+	if err := checkClaudeModeBoundary(ctx, cfg.DatabasePath); err != nil {
 		fmt.Fprintf(stderr, "drydock serve: %v\n", err)
 		return 1
 	}

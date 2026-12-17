@@ -253,7 +253,7 @@ func TestRunRemovesOnEveryExit(t *testing.T) {
 func TestEndSettlesForAKilledCreate(t *testing.T) {
 	for _, killed := range []bool{true, false} {
 		d := newDaemon()
-		h := helper(d, Login, "0123456789abcdef01234567")
+		h := helper(d, Logout, "01JABCDEFGHJKMNPQRSTVWXYZ0")
 		label, _ := h.Label()
 		lease, err := h.Begin(context.Background())
 		if err != nil {
@@ -292,7 +292,7 @@ func TestEndSettlesForAKilledCreate(t *testing.T) {
 	// on the injected clock, having removed nothing.
 	clock := sys.NewFakeClock(time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC))
 	d := newDaemon()
-	h := helper(d, Login, "0123456789abcdef01234567")
+	h := helper(d, Logout, "01JABCDEFGHJKMNPQRSTVWXYZ0")
 	h.Clock = clock
 	h.Settle = time.Second
 	done := make(chan error, 1)
@@ -446,6 +446,44 @@ func TestAHelperNeverCarriesTheWorkspaceLabel(t *testing.T) {
 	}
 }
 
+// TestARetiredKindIsSweptNeverMade: Begin, Run and Create refuse the shared
+// mode's kinds before docker hears of them, and SweepAll still removes what
+// an older Drydock left of each. The control is a live kind, which runs.
+func TestARetiredKindIsSweptNeverMade(t *testing.T) {
+	for _, k := range Retired {
+		d := newDaemon()
+		h := helper(d, k, "01JABCDEFGHJKMNPQRSTVWXYZ0")
+		label, err := h.Label()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.Begin(context.Background()); !errors.Is(err, ErrRetired) {
+			t.Errorf("%s: Begin: %v; want ErrRetired", k, err)
+		}
+		if _, err := h.Run(context.Background(), subproc.Cmd{Name: "docker", Args: runArgs(h)}); !errors.Is(err, ErrNotRun) || !errors.Is(err, ErrRetired) {
+			t.Errorf("%s: Run: %v; want ErrNotRun and ErrRetired", k, err)
+		}
+		if _, _, err := h.Create(context.Background(), []string{"create", "--label", label, "img"}, nil); !errors.Is(err, ErrRetired) {
+			t.Errorf("%s: Create: %v; want ErrRetired", k, err)
+		}
+		if len(d.calls) != 0 {
+			t.Errorf("%s: docker was called %d times", k, len(d.calls))
+		}
+		left := d.add(label)
+		if _, err := (&Registry{}).Sweep(context.Background(), d, prefix, Kinds, nil); err != nil {
+			t.Fatal(err)
+		}
+		if d.exists(left) {
+			t.Errorf("%s: a leftover was not swept", k)
+		}
+	}
+	d := newDaemon()
+	h := helper(d, Logout, "01JABCDEFGHJKMNPQRSTVWXYZ0")
+	if _, err := h.Run(context.Background(), subproc.Cmd{Name: "docker", Args: runArgs(h)}); err != nil || d.count("run") != 1 {
+		t.Errorf("control: a live kind: %v, %d runs", err, d.count("run"))
+	}
+}
+
 // TestSweepAll: boot's sweep removes a leftover of every kind under this
 // prefix, and keeps another prefix's of every kind, a container carrying a
 // helper label and the workspace label, a helper whose label a holder in
@@ -462,12 +500,12 @@ func TestSweepAll(t *testing.T) {
 	}
 	both := d.add(Key(prefix, Cleanup)+"=01JABCDEFGHJKMNPQRSTVWXYZ0", Key(prefix, WorkspaceLabel)+"=01JABCDEFGHJKMNPQRSTVWXYZ0")
 	workspace := d.add(Key(prefix, WorkspaceLabel) + "=01JABCDEFGHJKMNPQRSTVWXYZ1")
-	inflight := Helper{Docker: d, Prefix: prefix, Kind: Identity, Value: "1", Registry: r}
+	inflight := Helper{Docker: d, Prefix: prefix, Kind: Logout, Value: "01JHELDHELDHELDHELDHELDHEL", Registry: r}
 	lease, err := inflight.Begin(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	held := d.add(Key(prefix, Identity) + "=1")
+	held := d.add(Key(prefix, Logout) + "=01JHELDHELDHELDHELDHELDHEL")
 	spared := d.add(Key(prefix, LogProbe) + "=01JBUSYBUSYBUSYBUSYBUSYBUS")
 
 	gone, err := r.Sweep(context.Background(), d, prefix, Kinds, func(f Found) bool {
@@ -543,7 +581,7 @@ func TestABeginWaitsForASweep(t *testing.T) {
 	})
 	go r.Sweep(context.Background(), slow, prefix, []Kind{Cleanup}, nil)
 	<-inSweep
-	h := Helper{Docker: d, Prefix: prefix, Kind: Login, Value: "abc", Registry: r}
+	h := Helper{Docker: d, Prefix: prefix, Kind: Logout, Value: "abc", Registry: r}
 	began := make(chan error, 1)
 	var lease *Lease
 	go func() {

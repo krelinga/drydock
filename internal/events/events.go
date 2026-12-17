@@ -47,8 +47,8 @@
 // The subscriber rule: the log is the record and the SSE feed, and nothing
 // inside Drydock follows it — GET /api/events is the only Subscribe
 // (TestOnlySSESubscribes). A component that must act on another's change is
-// called by it (the identity watch's OnChange resumes the session servers
-// through the provisioner), so the action runs under its owner's rules
+// called by it (wsclaude's check after a sign-in presses New through the
+// provisioner), so the action runs under its owner's rules
 // rather than beside them, and no goroutine can subscribe after shutdown
 // closed the log (#54).
 package events

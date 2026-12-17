@@ -78,63 +78,32 @@ func creates(t *testing.T, dir string) [][]string {
 	return out
 }
 
-// TestEnsureClaudeVolumeCreatesOnce: the first call makes the volume, local
-// and labelled with the prefix; every later call finds it and makes nothing.
-// A volume whose name merely contains this one is not mistaken for it —
-// docker's name filter matches substrings — which is the positive control
-// for "found it, so did not create it".
-func TestEnsureClaudeVolumeCreatesOnce(t *testing.T) {
-	run, dir := fakes(t, map[string]string{"docker": fakeVolumes})
-	seedVolume(t, dir, "drydock-claude-config-old", `{"Name":"drydock-claude-config-old","Driver":"local","Labels":{"drydock.test.v.claude-config":"true"}}`)
-	m := Manager{Run: run, LabelPrefix: "drydock.test.v", CleanupImage: testCleanupImage, ClaudeUID: 1000, ClaudeGID: 1000}
-	ctx := context.Background()
+const ownID = "01J00000000000000000000001"
 
-	created, err := m.EnsureClaudeVolume(ctx, "drydock-claude-config")
-	if err != nil || !created {
-		t.Fatalf("first: created %v, err %v", created, err)
-	}
-	for i := 0; i < 2; i++ {
-		created, err = m.EnsureClaudeVolume(ctx, "drydock-claude-config")
-		if err != nil || created {
-			t.Fatalf("again: created %v, err %v", created, err)
-		}
-	}
-	c := creates(t, dir)
-	if len(c) != 1 {
-		t.Fatalf("volume create ran %d times: %v", len(c), c)
-	}
-	if got, want := strings.Join(c[0], " "), "volume create --driver local --label drydock.test.v.claude-config=true -- drydock-claude-config"; got != want {
-		t.Errorf("create argv\n got %s\nwant %s", got, want)
-	}
-}
-
-// TestEnsureClaudeVolumeRefusesForeignAndNetworkVolumes: a volume of the
-// configured name that this Drydock did not make — no label, or another
-// prefix's — is never adopted, and neither is one that is not a plain local
-// volume: a different driver, or the local driver mounting an NFS or CIFS
-// export through its options. Neither is created over. The control is the
-// same volume labelled and plain, which is accepted.
-func TestEnsureClaudeVolumeRefusesForeignAndNetworkVolumes(t *testing.T) {
-	const label = `"Labels":{"drydock.claude-config":"true"}`
+// TestEnsureWorkspaceClaudeVolumeRefusesNetworkVolumes: a workspace's volume
+// that is not a plain local volume — a different driver, or the local driver
+// mounting an NFS or CIFS export through its options — is never used, and
+// never created over; nor is one with an empty label value. The control is
+// the same volume labelled and plain, which is accepted. Docker's own failure
+// is reported with its message.
+func TestEnsureWorkspaceClaudeVolumeRefusesNetworkVolumes(t *testing.T) {
+	const label = `"Labels":{"drydock.claude-config":"` + ownID + `"}`
+	const name = "drydock-claude-" + ownID
 	for _, c := range []struct {
 		name, json string
 		want       error
 	}{
-		{"accepted", `{"Name":"v1","Driver":"local",` + label + `,"Options":null}`, nil},
-		{"accepted with empty options", `{"Name":"v1","Driver":"local",` + label + `,"Options":{}}`, nil},
-		{"no label", `{"Name":"v1","Driver":"local","Labels":null}`, ErrForeignVolume},
-		{"another prefix", `{"Name":"v1","Driver":"local","Labels":{"drydock.test.other.claude-config":"true"}}`, ErrForeignVolume},
-		// A workspace's own volume (the per-workspace mode): our key, its id.
-		{"a workspace's own volume", `{"Name":"v1","Driver":"local","Labels":{"drydock.claude-config":"01J00000000000000000000001"}}`, ErrForeignVolume},
-		{"an empty value", `{"Name":"v1","Driver":"local","Labels":{"drydock.claude-config":""}}`, ErrForeignVolume},
-		{"nfs through the local driver", `{"Name":"v1","Driver":"local",` + label + `,"Options":{"type":"nfs","o":"addr=10.0.0.2,rw","device":":/export/claude"}}`, ErrVolumeNotLocal},
-		{"cifs through the local driver", `{"Name":"v1","Driver":"local",` + label + `,"Options":{"type":"cifs","device":"//nas/claude"}}`, ErrVolumeNotLocal},
-		{"another driver", `{"Name":"v1","Driver":"rclone",` + label + `}`, ErrVolumeNotLocal},
+		{"accepted", `{"Name":"` + name + `","Driver":"local",` + label + `,"Options":null}`, nil},
+		{"accepted with empty options", `{"Name":"` + name + `","Driver":"local",` + label + `,"Options":{}}`, nil},
+		{"an empty value", `{"Name":"` + name + `","Driver":"local","Labels":{"drydock.claude-config":""}}`, ErrForeignVolume},
+		{"nfs through the local driver", `{"Name":"` + name + `","Driver":"local",` + label + `,"Options":{"type":"nfs","o":"addr=10.0.0.2,rw","device":":/export/claude"}}`, ErrVolumeNotLocal},
+		{"cifs through the local driver", `{"Name":"` + name + `","Driver":"local",` + label + `,"Options":{"type":"cifs","device":"//nas/claude"}}`, ErrVolumeNotLocal},
+		{"another driver", `{"Name":"` + name + `","Driver":"rclone",` + label + `}`, ErrVolumeNotLocal},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			run, dir := fakes(t, map[string]string{"docker": fakeVolumes})
-			seedVolume(t, dir, "v1", c.json)
-			created, err := Manager{Run: run, LabelPrefix: "drydock", CleanupImage: testCleanupImage, ClaudeUID: 1000, ClaudeGID: 1000}.EnsureClaudeVolume(context.Background(), "v1")
+			seedVolume(t, dir, name, c.json)
+			_, created, err := Manager{Run: run, LabelPrefix: "drydock", CleanupImage: testCleanupImage, ClaudeUID: 1000, ClaudeGID: 1000}.EnsureWorkspaceClaudeVolume(context.Background(), ownID)
 			if c.want == nil && err != nil {
 				t.Fatalf("refused: %v", err)
 			}
@@ -146,21 +115,9 @@ func TestEnsureClaudeVolumeRefusesForeignAndNetworkVolumes(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestEnsureClaudeVolumeRefusesABadNameAndReportsDocker(t *testing.T) {
 	run, dir := fakes(t, map[string]string{"docker": fakeVolumes})
-	m := Manager{Run: run, LabelPrefix: "drydock"}
-	for _, bad := range []string{"", "-rm", "a,target=/", "a=b", "x"} {
-		if _, err := m.EnsureClaudeVolume(context.Background(), bad); err == nil {
-			t.Errorf("volume name %q accepted", bad)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(dir, "docker.argv")); err == nil {
-		t.Error("docker ran for a bad name")
-	}
 	os.WriteFile(filepath.Join(dir, "docker-fail"), nil, 0o644)
-	if _, err := m.EnsureClaudeVolume(context.Background(), "v1"); err == nil || !strings.Contains(err.Error(), "Cannot connect") {
+	if _, _, err := (Manager{Run: run, LabelPrefix: "drydock"}).EnsureWorkspaceClaudeVolume(context.Background(), ownID); err == nil || !strings.Contains(err.Error(), "Cannot connect") {
 		t.Errorf("err %v; want docker's message", err)
 	}
 }
@@ -168,12 +125,12 @@ func TestEnsureClaudeVolumeRefusesABadNameAndReportsDocker(t *testing.T) {
 func TestArgsMountTheClaudeVolume(t *testing.T) {
 	m := Manager{LabelPrefix: "drydock"}
 	s := spec()
-	s.ClaudeVolume = "drydock-claude-config"
+	s.ClaudeVolume = "drydock-claude-" + ownID
 	args, err := m.Args(s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(args, " "); !strings.Contains(got, "--mount type=volume,source=drydock-claude-config,target=/home/vscode/.claude") {
+	if got := strings.Join(args, " "); !strings.Contains(got, "--mount type=volume,source=drydock-claude-"+ownID+",target=/home/vscode/.claude") {
 		t.Errorf("argv lacks the volume mount:\n%s", got)
 	}
 	for _, bad := range []string{"v,target=/etc", "v=1", "-v"} {
@@ -184,17 +141,17 @@ func TestArgsMountTheClaudeVolume(t *testing.T) {
 	}
 }
 
-// TestEnsureClaudeVolumeSetsItsOwner: after the volume is made and checked,
+// TestEnsureWorkspaceClaudeVolumeSetsItsOwner: after the volume is made and checked,
 // the owner helper runs over it — every time, since a workspace or a hand may
 // have emptied it — and its refusal (exit 4, the owner printed) is
 // ErrVolumeOwner naming both uids; any other failure is an error that is not
 // that one. The control is the helper exiting 0, which is no error. A foreign
 // or non-local volume is refused before any helper mounts it.
-func TestEnsureClaudeVolumeSetsItsOwner(t *testing.T) {
+func TestEnsureWorkspaceClaudeVolumeSetsItsOwner(t *testing.T) {
 	ctx := context.Background()
 	run, dir := fakes(t, map[string]string{"docker": fakeVolumes})
 	m := Manager{Run: run, LabelPrefix: "drydock", CleanupImage: testCleanupImage, ClaudeUID: 998, ClaudeGID: 997}
-	if _, err := m.EnsureClaudeVolume(ctx, "v1"); err != nil {
+	if _, _, err := m.EnsureWorkspaceClaudeVolume(ctx, ownID); err != nil {
 		t.Fatalf("control: %v", err)
 	}
 	if n := strings.Count(dockerLog(t, dir), "\nrun\n"); n != 1 {
@@ -203,25 +160,25 @@ func TestEnsureClaudeVolumeSetsItsOwner(t *testing.T) {
 
 	os.WriteFile(filepath.Join(dir, "owner-out"), []byte("1000\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, "owner-exit"), []byte("4"), 0o644)
-	_, err := m.EnsureClaudeVolume(ctx, "v1")
+	_, _, err := m.EnsureWorkspaceClaudeVolume(ctx, ownID)
 	var oe *VolumeOwnerError
 	if !errors.Is(err, ErrVolumeOwner) || !errors.As(err, &oe) || oe.OwnerName() != "uid 1000" || oe.UID != 998 {
 		t.Fatalf("a volume another uid wrote to: %v", err)
 	}
 	os.WriteFile(filepath.Join(dir, "owner-out"), []byte("--privileged\n"), 0o644)
-	if _, err := m.EnsureClaudeVolume(ctx, "v1"); !errors.As(err, &oe) || oe.OwnerName() != "another uid" {
+	if _, _, err := m.EnsureWorkspaceClaudeVolume(ctx, ownID); !errors.As(err, &oe) || oe.OwnerName() != "another uid" {
 		t.Errorf("an owner that is not a uid: %v", err)
 	}
 	os.WriteFile(filepath.Join(dir, "owner-exit"), []byte("5"), 0o644)
-	if _, err := m.EnsureClaudeVolume(ctx, "v1"); err == nil || errors.Is(err, ErrVolumeOwner) {
+	if _, _, err := m.EnsureWorkspaceClaudeVolume(ctx, ownID); err == nil || errors.Is(err, ErrVolumeOwner) {
 		t.Errorf("the helper failing: %v; want an error that is not ErrVolumeOwner", err)
 	}
 
 	// Foreign: refused before the helper mounts anything.
 	run, dir = fakes(t, map[string]string{"docker": fakeVolumes})
-	seedVolume(t, dir, "v2", `{"Name":"v2","Driver":"local","Labels":null}`)
+	seedVolume(t, dir, "drydock-claude-"+ownID, `{"Name":"drydock-claude-`+ownID+`","Driver":"local","Labels":null}`)
 	m.Run = run
-	if _, err := m.EnsureClaudeVolume(ctx, "v2"); !errors.Is(err, ErrForeignVolume) {
+	if _, _, err := m.EnsureWorkspaceClaudeVolume(ctx, ownID); !errors.Is(err, ErrForeignVolume) {
 		t.Fatalf("foreign: %v", err)
 	}
 	if strings.Contains(dockerLog(t, dir), "\nrun\n") {
@@ -229,7 +186,7 @@ func TestEnsureClaudeVolumeSetsItsOwner(t *testing.T) {
 	}
 }
 
-// TestWorkspaceClaudeVolume: in the per-workspace mode each workspace gets a
+// TestWorkspaceClaudeVolume: each workspace gets a
 // volume of its own, <prefix>-claude-<id>, labelled with its id, made once,
 // given to Drydock's uid by the owner helper, and removed by a delete. A
 // volume of that name labelled for another workspace, or with no label of
@@ -273,7 +230,7 @@ func TestWorkspaceClaudeVolume(t *testing.T) {
 		want       error
 	}{
 		{"another workspace's", `{"Name":"%s","Driver":"local","Labels":{"drydock.test.v.claude-config":"` + other + `"}}`, ErrForeignVolume},
-		{"the shared volume's label", `{"Name":"%s","Driver":"local","Labels":{"drydock.test.v.claude-config":"true"}}`, ErrForeignVolume},
+		{"the retired shared volume's label", `{"Name":"%s","Driver":"local","Labels":{"drydock.test.v.claude-config":"true"}}`, ErrForeignVolume},
 		{"no label", `{"Name":"%s","Driver":"local","Labels":null}`, ErrForeignVolume},
 		{"another prefix", `{"Name":"%s","Driver":"local","Labels":{"drydock.claude-config":"` + id + `"}}`, ErrForeignVolume},
 		{"nfs", `{"Name":"%s","Driver":"local","Labels":{"drydock.test.v.claude-config":"` + id + `"},"Options":{"type":"nfs"}}`, ErrVolumeNotLocal},
@@ -311,7 +268,7 @@ func TestWorkspaceClaudeVolume(t *testing.T) {
 		t.Errorf("rm argv not as expected:\n%s", dockerLog(t, dir))
 	}
 	if _, err := os.Stat(filepath.Join(dir, "vols", "drydock-claude-config.json")); err != nil {
-		t.Error("removing a workspace's volume touched the shared one")
+		t.Error("removing a workspace's volume touched the retired shared one")
 	}
 	if removed, err := m.RemoveWorkspaceClaudeVolume(ctx, id); err != nil || removed {
 		t.Errorf("a second remove: removed %v, %v; want nothing to remove", removed, err)

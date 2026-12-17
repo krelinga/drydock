@@ -12,24 +12,21 @@ import (
 	"github.com/krelinga/drydock/internal/subproc"
 )
 
-// How the session supervisor's tests drive it: a registration wait the
-// supervisor must sit out, then a serve. The supervisor resolves "claude"
-// through its Resolver, so the fake is what runs, with the argv the supervisor
-// really built; the fake's log is where that argv is asserted.
-func ExampleInstall_supervisor() {
+// How a component resolves the fake: "claude" through its Resolver, so the
+// fake is what runs, with the argv the component really built; the fake's
+// log is where that argv is asserted. Here, plain interactive claude, as the
+// web terminal's *Sign in* runs it.
+func ExampleInstall_resolver() {
 	var t *testing.T // the test's own
-	f := claudetest.Install(t, claudetest.Script{RemoteControl: []claudetest.Step{
-		{Mode: claudetest.RCRefuseWaitRegistration, For: claudetest.Duration(2 * time.Second)},
-		{Mode: claudetest.RCServe, SessionDelay: claudetest.Duration(500 * time.Millisecond)},
-	}})
-	_ = subproc.FixedResolver{"claude": f.Path} // hand this to the supervisor
+	f := claudetest.Install(t, claudetest.Script{Interactive: true, Login: &claudetest.Login{Mode: claudetest.LoginTimeout}})
+	_ = subproc.FixedResolver{"claude": f.Path} // hand this to the component
 
-	// ... run the supervisor against it, then:
+	// ... run the component against it, then:
 	for _, e := range claudetest.Kind(f.Events(t), claudetest.EventStart) {
-		_ = e.Argv  // what the supervisor ran
+		_ = e.Argv  // what the component ran
 		_ = e.Width // the PTY it gave the child
 	}
-	f.NoViolations(t) // nothing typed into the server, no PTY missing
+	f.NoViolations(t)
 }
 
 // How a test drives the recorded login directly on a PTY of a chosen

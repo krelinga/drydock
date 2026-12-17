@@ -30,7 +30,7 @@
 //     settles: with its workspace.claude verdict, or, when it could record
 //     none (a paused container, a workspace stopped before it ran), a
 //     workspace.claude_checked event saying which. Boot asks for no run of its own: its resume of every running
-//     workspace (provision's ResumeSupervisors, after reconciliation) asks for
+//     workspace (provision's ResumeClaude, after reconciliation) asks for
 //     each one's, so a row reconciliation is about to mark stopped is never
 //     checked first. The container could fake its own answer, which harms
 //     only its own card. The check after a Sign in ended (CheckAfterSignIn,

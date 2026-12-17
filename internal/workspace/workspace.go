@@ -315,10 +315,9 @@ func (s *Store) ClearDetail(ctx context.Context, id string, want State) (cleared
 // secret_access carry the workspace id with no foreign key and are kept:
 // "which workspaces ever held this secret?" (§10.4) is asked after the fact,
 // and a deleted workspace is exactly one whose history that question needs.
-// The supervisor row (§4) references the workspace, so it goes in the same
-// transaction — it describes a process, and the process is gone. So does its
-// repository's row, with that repository's secret grants, when the
-// installation has dropped the repository: this workspace was the one thing
+// Its repository's row goes in the same transaction, with that
+// repository's secret grants, when the installation has dropped the
+// repository: this workspace was the one thing
 // keeping them (§4, §12), and a repository re-added later is granted nothing.
 // Its forwarded ports are retired, not deleted, and their preview sessions
 // go: a deleted row would free its slug for reissue, and a stale bookmark
@@ -327,12 +326,6 @@ func (s *Store) Remove(ctx context.Context, id string) error {
 	var dropped int64
 	var done func()
 	_, err := s.Events.Commit(ctx, func(tx *sql.Tx) ([]events.Event, error) {
-		// The supervisor rows first, and only for a workspace in deleting:
-		// foreign keys are checked per statement.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM supervisor WHERE workspace_id = ?
-			AND EXISTS (SELECT 1 FROM workspace WHERE id = ? AND state = ?)`, id, id, string(Deleting)); err != nil {
-			return nil, err
-		}
 		res, err := tx.ExecContext(ctx, `DELETE FROM workspace WHERE id = ? AND state = ?`, id, string(Deleting))
 		if err != nil {
 			return nil, err

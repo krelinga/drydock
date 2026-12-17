@@ -105,12 +105,10 @@ var allowed = []allowance{
 	// Processes whose lifetime is not a context's.
 	{use{"internal/terminal/relay.go", "StartProc", "context.Background"}, 0,
 		"a process whose lifetime is not a context's. A terminal's program is ended by its relay (kill, then the Launcher's Remove), never by a context SIGTERMing it; the relay runs in the terminal manager's life.Group, so shutdown still ends it"},
-	{use{"internal/supervisor/run.go", "sup.runOnce", "context.Background"}, 0,
-		"the session server's `devcontainer exec`: ended by the run that started it (its deferred cancel, after the process has exited or been let go), never by a context — shutdown must leave the server running, and a stop signals it in the container"},
 
 	// Bookkeeping and cleanup owed after a cancellation: rule 3's cases from
 	// before sys.Cleanup. The unbounded ones write to the local database; the
-	// rest are in code #96 is changing (provision, supervisor).
+	// rest are in code #96 is changing (provision).
 	{use{"internal/provision/provision.go", "Provisioner.run", "context.WithoutCancel"}, 0,
 		"book: a run's step events and its move to failed, owed after cancellation"},
 	{use{"internal/provision/lifecycle.go", "Provisioner.stopJob", "context.WithoutCancel"}, 0,
@@ -119,7 +117,7 @@ var allowed = []allowance{
 		"book: the delete's own record, owed after cancellation"},
 	{use{"internal/provision/lifecycle.go", "Provisioner.subSteps", "context.WithoutCancel"}, 0,
 		"book: each sub-step's workspace.action event, owed after cancellation"},
-	{use{"internal/provision/lifecycle.go", "Provisioner.unpauseAndStopSupervisor", "context.WithoutCancel"}, 0,
+	{use{"internal/provision/lifecycle.go", "Provisioner.unpauseAndStopClaude", "context.WithoutCancel"}, 0,
 		"book: the unpause's event, owed once the container was unpaused even if the action was then cancelled"},
 	{use{"internal/provision/steps.go", "runState.up", "context.WithoutCancel"}, 0,
 		"records the container up created, even when up's context then ended"},
@@ -127,10 +125,6 @@ var allowed = []allowance{
 		"the secret values a cancelled build's log is redacted with"},
 	{use{"internal/provision/provision.go", "Provisioner.logTail", "context.WithoutCancel"}, 0,
 		"the secret values a cancelled step's log tail is redacted with"},
-	{use{"internal/supervisor/supervisor.go", "Manager.Restart", "context.WithoutCancel"}, 0,
-		"the degraded answer to a restart whose start failed, owed after the caller's context ended"},
-	{use{"internal/supervisor/own.go", "sup.settle", "context.WithoutCancel"}, 0,
-		"book: a stop's state record, made by the server's owner and owed once the stop's outcome is known, even if its caller's context then ended"},
 
 	// Per-connection bounds where no request context exists.
 	{use{"internal/broker/broker.go", "Broker.handle", "context.Background"}, 0,

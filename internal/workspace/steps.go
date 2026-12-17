@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/krelinga/drydock/internal/events"
 )
@@ -277,7 +278,7 @@ func label(s Step) string {
 	return map[Step]string{
 		StepAllocate: "allocate", StepClone: "clone", StepResolveConfig: "resolve config",
 		StepCredentialVolume: "credential volume", StepBrokerSocket: "broker socket",
-		StepUp: "container start", StepVerify: "verify", StepSessionServer: "session server",
+		StepUp: "container start", StepVerify: "verify", StepSessionServer: "Claude Code start",
 	}[s]
 }
 
@@ -285,7 +286,7 @@ func capitalize(s string) string {
 	if s == "" {
 		return s
 	}
-	return string(s[0]-'a'+'A') + s[1:]
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // IsNote reports whether err is a Note, and its sentence: a step that

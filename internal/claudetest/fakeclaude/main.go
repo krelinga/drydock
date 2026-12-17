@@ -9,10 +9,8 @@
 //
 //   - The bytes are the corpus's, read at run time. A transcript recorded on
 //     a PTY is written with output post-processing OFF, so the master reads
-//     exactly the file; a refusal recorded with output redirected is written
-//     to stderr with the terminal's processing left ON, so on a PTY it gains
-//     the `\r` a real one would. Each recording is reproduced as the context
-//     it was recorded in produced it.
+//     exactly the file. Each recording is reproduced as the context it was
+//     recorded in produced it.
 //   - Nothing fakeclaude has to say about the test goes to the terminal.
 //     Violations go to the event log, never to the stream under test.
 //   - A login code is never written anywhere. A submission is logged as its
@@ -193,8 +191,8 @@ func isTerminal(fd int) bool {
 
 // rawTerminal puts the terminal where Claude Code's Ink UI puts it: no echo,
 // no line editing, no signal keys, CR not translated — so a submitted code
-// arrives as the bytes written, and is never echoed into the buffer the
-// supervisor keeps (Spike 01 measured the real prompt does not echo). Output
+// arrives as the bytes written, and is never echoed into the screen the
+// web terminal keeps (Spike 01 measured the real prompt does not echo). Output
 // post-processing is turned off too, so a recorded transcript reaches the
 // master byte for byte.
 func rawTerminal() error {
@@ -213,7 +211,7 @@ func (f *fake) requireTTY(mode string) bool {
 	if f.tty {
 		return true
 	}
-	f.violation("%s needs a PTY: the supervisor and the login handshake own one, and Claude Code's output differs on a pipe", mode)
+	f.violation("%s needs a PTY: the web terminal gives it one, and Claude Code's output differs on a pipe", mode)
 	fmt.Fprintf(os.Stderr, "fakeclaude: %s needs a PTY\n", mode)
 	return false
 }
@@ -488,13 +486,6 @@ func (f *fake) authStatus(argv []string) int {
 		return fail("only `auth status --json` is recorded")
 	}
 	shape := a.Shape
-	if shape == "from-config" {
-		var err error
-		if shape, err = shapeFromConfig(); err != nil {
-			f.violation("auth status: %v", err)
-			return fail("%v", err)
-		}
-	}
 	switch shape {
 	case "absent", "valid", "expired", "blanked":
 	default:
@@ -503,36 +494,6 @@ func (f *fake) authStatus(argv []string) int {
 	}
 	os.Stdout.Write(f.corpus(filepath.Join("authstatus", shape+".json")))
 	return 0
-}
-
-// shapeFromConfig answers as 2.1.289 was measured to (Spike 01's
-// auth-status.sh): the file decides presence and blanking; expiry does not
-// move loggedIn, so an expired credential answers "valid".
-func shapeFromConfig() (string, error) {
-	dir := os.Getenv("CLAUDE_CONFIG_DIR")
-	if dir == "" {
-		return "", errors.New("from-config needs CLAUDE_CONFIG_DIR")
-	}
-	b, err := os.ReadFile(filepath.Join(dir, ".credentials.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return "absent", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	var c struct {
-		OAuth *struct {
-			AccessToken  *string `json:"accessToken"`
-			RefreshToken *string `json:"refreshToken"`
-		} `json:"claudeAiOauth"`
-	}
-	if err := json.Unmarshal(b, &c); err != nil || c.OAuth == nil || c.OAuth.AccessToken == nil || c.OAuth.RefreshToken == nil {
-		return "", errors.New("a credential file the corpus has no auth status recording for")
-	}
-	if *c.OAuth.AccessToken == "" && *c.OAuth.RefreshToken == "" {
-		return "blanked", nil
-	}
-	return "valid", nil
 }
 
 // --- remote-control -----------------------------------------------------------
@@ -578,24 +539,6 @@ func (f *fake) step() (claudetest.Step, error) {
 	return cur, err
 }
 
-// badCommandLine is the one refusal fakeclaude derives from argv rather than
-// the script: the real binary refuses this combination whatever its config,
-// and the supervisor's argv is what a test of it is about.
-func badCommandLine(argv []string) bool {
-	single := slices.ContainsFunc(argv, func(a string) bool {
-		return a == "-c" || a == "--continue" || a == "--session-id" || strings.HasPrefix(a, "--session-id=")
-	})
-	server := slices.ContainsFunc(argv, func(a string) bool {
-		for _, f := range []string{"--spawn", "--capacity", "--create-session-in-dir"} {
-			if a == f || strings.HasPrefix(a, f+"=") {
-				return true
-			}
-		}
-		return false
-	})
-	return single && server
-}
-
 func (f *fake) remoteControl(argv []string) int {
 	s, err := f.step()
 	if err != nil {
@@ -603,42 +546,10 @@ func (f *fake) remoteControl(argv []string) int {
 		f.violation("%v", err)
 		return fail("%v", err)
 	}
-	if badCommandLine(argv) {
-		s = claudetest.Step{Mode: claudetest.RCRefuseBadCommandLine}
-	}
 	f.start(argv, string(s.Mode))
 
 	switch s.Mode {
-	case claudetest.RCRefuseWaitRegistration:
-		return f.refuse(claudetest.FixtureRefuseWait, s)
-	case claudetest.RCRefuseNotTrusted:
-		return f.refuse(claudetest.FixtureRefuseTrust, s)
-	case claudetest.RCRefuseNoOrganization:
-		return f.refuse(claudetest.FixtureRefuseOrg, s)
-	case claudetest.RCRefuseBadCommandLine:
-		return f.refuse(claudetest.FixtureRefuseCmdline, s)
-	case claudetest.RCHangTrust:
-		// Measured on 2.1.289: the PTY hangs, a redirect refuses.
-		if !f.tty {
-			return f.refuse(claudetest.FixtureRefuseTrust, s)
-		}
-		return f.hang(claudetest.FixtureHangTrust)
-	case claudetest.RCHangRemoteDialog:
-		if !f.requireTTY(string(s.Mode)) {
-			return 2
-		}
-		return f.hang(claudetest.FixtureHangDialog)
-	case claudetest.RCCrash:
-		if !f.requireTTY(string(s.Mode)) {
-			return 2
-		}
-		if err := rawTerminal(); err != nil {
-			return fail("raw mode: %v", err)
-		}
-		f.replay(os.Stdout, f.read(claudetest.FixtureCrash))
-		time.Sleep(s.ExitAfter.D())
-		return 1
-	case claudetest.RCServe, claudetest.RCServeDelayedSession, claudetest.RCServeModelOutputID:
+	case claudetest.RCServe, claudetest.RCServeDelayedSession:
 		if !f.requireTTY(string(s.Mode)) {
 			return 2
 		}
@@ -646,42 +557,6 @@ func (f *fake) remoteControl(argv []string) int {
 	}
 	f.violation("unknown remote-control mode %q", s.Mode)
 	return fail("unknown mode %q", s.Mode)
-}
-
-// refuse writes a refusal recorded with output redirected. On a PTY the
-// terminal's own output processing is left alone, so its `\n` arrives as
-// `\r\n`, as the real process's would.
-func (f *fake) refuse(name string, s claudetest.Step) int {
-	f.replay(os.Stderr, f.read(name))
-	time.Sleep(s.ExitAfter.D())
-	return 1
-}
-
-// hang writes a gate's prompt and then waits for ever. Anything typed at it
-// is a violation: Drydock must never answer a gate, because the fix for each
-// is a key in .claude.json the Feature writes, and a `y` typed into
-// `Enable Remote Control?` would hide the missing key until the next rebuild.
-func (f *fake) hang(name string) int {
-	if err := rawTerminal(); err != nil {
-		return fail("raw mode: %v", err)
-	}
-	f.replay(os.Stdout, f.read(name))
-	buf := make([]byte, 256)
-	for {
-		n, err := os.Stdin.Read(buf)
-		if n > 0 {
-			f.violation("%d bytes typed into a gate prompt", n)
-		}
-		if err != nil {
-			// The master closed. A real hang would get SIGHUP; block
-			// rather than exit, so nothing here looks like a verdict.
-			// (A sleep, not `select {}`, which the runtime would call
-			// a deadlock and exit 2.)
-			for {
-				time.Sleep(time.Hour)
-			}
-		}
-	}
 }
 
 func (f *fake) serve(s claudetest.Step) int {
@@ -720,16 +595,13 @@ func (f *fake) serve(s claudetest.Step) int {
 		}
 	}
 	// stop is the clean stop: the recorded shutdown section ends with
-	// `Environment preserved`, and the next start is accepted at once
-	// (Spike 02). That is why the supervisor sends SIGTERM first.
+	// `Environment preserved` (Spike 02).
 	//
 	// The corpus records SIGTERM only while serving one announced session,
 	// so every SIGTERM ends a stream that is a recording: one that lands
-	// while a session or the model's prose is held back gets the
-	// one-session run's remainder first, never a shutdown of a session the
-	// stream has not announced. (A server stopped before its session
-	// arrives would need its own recording, made with record.sh, to
-	// model.) The channel buffers a SIGTERM that lands mid-write, so the
+	// while a session is held back gets the one-session run's remainder
+	// first, never a shutdown of a session the stream has not announced.
+	// The channel buffers a SIGTERM that lands mid-write, so the
 	// next pause, or the wait below, takes it.
 	stop := func() int {
 		f.replay(os.Stdout, shutdown)
@@ -764,13 +636,6 @@ func (f *fake) serve(s claudetest.Step) int {
 		}
 		f.replay(os.Stdout, later)
 		shutdown = nil // the recording's shutdown belongs to the one-session run
-	case claudetest.RCServeModelOutputID:
-		f.replay(os.Stdout, running)
-		if !pause(s.SessionDelay.D()) {
-			return stop()
-		}
-		f.replay(os.Stdout, f.read(claudetest.FixtureModelOutputID))
-		shutdown = nil
 	}
 
 	<-term

@@ -9,13 +9,15 @@ package claudetest_test
 //     corpus for every mode that has a recording, and structurally the corpus
 //     for the ones that are synthetic — so a re-recorded corpus fails here
 //     until the fake is brought into line;
-//   - driving each mode through the classifiers yields the verdicts their own
-//     tests expect, so the fake cannot drift into a world the classifiers do
-//     not live in.
+//   - the replays are frozen rendering fixtures (per-workspace-claude design,
+//     stage 3): the terminal's Screen tests and Spike 11's harness replay
+//     them, so they are bytes for a VT subset, not claims about today's
+//     Claude Code. The shared mode's remote-control refusals, hangs and
+//     crash went with its supervisor.
 //
 // Every negative here has its positive control in the same function
-// (testing §4.1): a hang is asserted beside a refusal that does exit, a
-// rejected id beside an accepted one, a violation beside a clean submission.
+// (testing §4.1): a changed recording beside an unchanged one, a violation
+// beside a clean submission.
 
 import (
 	"bufio"
@@ -25,7 +27,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,7 +34,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/krelinga/drydock/internal/classify"
+	"github.com/krelinga/drydock/internal/claudeimage"
 	"github.com/krelinga/drydock/internal/claudetest"
 )
 
@@ -87,9 +88,9 @@ func reaches(want []byte) func([]byte) bool {
 // --- the version ------------------------------------------------------------
 
 func TestVersionIsThePinnedOneAndNoOther(t *testing.T) {
-	if claudetest.Version != classify.ClaudeCodeVersion {
+	if claudetest.Version != claudeimage.ClaudeCodeVersion {
 		t.Fatalf("fakeclaude impersonates %s but the classifiers are pinned to %s: re-derive the fake from the new corpus",
-			claudetest.Version, classify.ClaudeCodeVersion)
+			claudetest.Version, claudeimage.ClaudeCodeVersion)
 	}
 
 	// Positive: it answers --version exactly as 2.1.289 does.
@@ -157,11 +158,9 @@ func newer(a, b string) bool {
 // Every file the fake replays carries a .meta for this version, and the ones
 // it synthesizes say so.
 func TestEveryReplayedFixtureIsLabelled(t *testing.T) {
-	synthetic := []string{claudetest.FixtureLoginSuccess, claudetest.FixtureDelayedSession, claudetest.FixtureModelOutputID,
-		claudetest.FixtureHangDialog, claudetest.FixtureCrash}
+	synthetic := []string{claudetest.FixtureLoginSuccess, claudetest.FixtureDelayedSession}
 	recorded := []string{claudetest.FixtureLoginPrompt80, claudetest.FixtureLoginPrompt, claudetest.FixtureLoginInvalid,
-		claudetest.FixtureServe, claudetest.FixtureServeRunning, claudetest.FixtureHangTrust,
-		claudetest.FixtureRefuseWait, claudetest.FixtureRefuseTrust, claudetest.FixtureRefuseOrg, claudetest.FixtureRefuseCmdline}
+		claudetest.FixtureServe, claudetest.FixtureServeRunning}
 	for _, n := range append(slices.Clone(synthetic), recorded...) {
 		m := meta(t, n)
 		if m["claude_version"] != claudetest.Version {
@@ -200,60 +199,37 @@ func TestPinsAreTheCorpus(t *testing.T) {
 func TestTheFakeRefusesAChangedRecording(t *testing.T) {
 	for _, tamper := range []bool{false, true} {
 		root := t.TempDir()
-		dir := filepath.Join(root, "transcripts", "claude-"+claudetest.Version)
+		dir := filepath.Join(root, "authstatus")
 		os.MkdirAll(dir, 0o755)
-		b := tr(t, claudetest.FixtureRefuseWait)
-		if tamper {
-			b = bytes.Replace(b, []byte("already served by a terminal"), []byte("already served by a terminal (409)"), 1)
+		os.MkdirAll(filepath.Join(root, "transcripts", "claude-"+claudetest.Version), 0o755) // the fake's version check
+		b, err := os.ReadFile(filepath.Join(claudetest.CorpusRoot(t), "authstatus", "valid.json"))
+		if err != nil {
+			t.Fatal(err)
 		}
-		os.WriteFile(filepath.Join(dir, claudetest.FixtureRefuseWait), b, 0o644)
+		if tamper {
+			b = bytes.Replace(b, []byte(`"loggedIn": true`), []byte(`"loggedIn": true, "tampered": true`), 1)
+		}
+		os.WriteFile(filepath.Join(dir, "valid.json"), b, 0o644)
 
-		f := claudetest.Install(t, claudetest.Script{Corpus: root, RemoteControl: []claudetest.Step{{Mode: claudetest.RCRefuseWaitRegistration}}})
+		f := claudetest.Install(t, claudetest.Script{Corpus: root, AuthStatus: &claudetest.AuthStatus{Shape: "valid"}})
+		cmd := f.Command("auth", "status", "--json")
 		var stderr bytes.Buffer
-		cmd := f.Command(serveArgs...)
 		cmd.Stderr = &stderr
-		cmd.Run()
+		out, _ := cmd.Output()
 		switch rc := cmd.ProcessState.ExitCode(); {
-		case !tamper && (rc != 1 || !bytes.Equal(stderr.Bytes(), b)):
-			t.Fatalf("control: an unchanged copy was not replayed: exit %d %q", rc, stderr.String())
-		case tamper && (rc != 3 || bytes.Contains(stderr.Bytes(), []byte("terminal (409)")) || len(f.Violations(t)) != 1):
-			t.Fatalf("a changed recording was replayed: exit %d %q", rc, stderr.String())
+		case !tamper && (rc != 0 || !bytes.Equal(out, b)):
+			t.Fatalf("control: an unchanged copy was not replayed: exit %d %q %s", rc, out, stderr.Bytes())
+		case tamper && (rc != 3 || bytes.Contains(out, []byte("tampered")) || len(f.Violations(t)) != 1):
+			t.Fatalf("a changed recording was replayed: exit %d %q", rc, out)
 		}
 	}
 }
 
 // --- synthetic fixtures are structurally the recordings ---------------------
 
-var gatePrompt = regexp.MustCompile(`\x1b\[1G\x1b\[0J([^\x1b]*)\x1b\[([0-9]+)G$`)
-
-// The dialog prompt is synthetic, so it must be framed exactly as the one
-// recorded gate prompt is: erase the line, write the prompt, park the cursor
-// one column after it. If a re-record changes how the trust prompt is drawn,
-// this fails and the synthetic one is rebuilt to match.
 func TestSyntheticFixturesHaveTheRecordedShape(t *testing.T) {
-	for _, n := range []string{claudetest.FixtureHangTrust, claudetest.FixtureHangDialog} {
-		m := gatePrompt.FindSubmatch(tr(t, n))
-		if m == nil {
-			t.Fatalf("%s does not end in a drawn prompt", n)
-		}
-		if col, _ := strconv.Atoi(string(m[2])); col != len(m[1])+1 {
-			t.Errorf("%s: cursor at %d after a %d-column prompt", n, col, len(m[1]))
-		}
-	}
-	if !bytes.Contains(tr(t, claudetest.FixtureHangTrust), []byte("? [y/N] ")) ||
-		!bytes.HasSuffix(gatePrompt.FindSubmatch(tr(t, claudetest.FixtureHangDialog))[1], []byte("Enable Remote Control? (y/n) ")) {
-		t.Error("the gate prompts are not the two Spike 02 measured")
-	}
-
-	serve := tr(t, claudetest.FixtureServe)
-	for _, n := range []string{claudetest.FixtureServeRunning, claudetest.FixtureCrash} {
-		if !bytes.HasPrefix(serve, tr(t, n)) {
-			t.Errorf("%s is no longer a prefix of %s", n, claudetest.FixtureServe)
-		}
-	}
-	crash := tr(t, claudetest.FixtureCrash)
-	if !bytes.HasSuffix(crash, []byte("\r\n")) || bytes.Contains(crash, []byte("Connected")) || !bytes.Contains(crash, []byte("Connecting")) {
-		t.Error("crash-after-start is not the header through the Connecting line")
+	if !bytes.HasPrefix(tr(t, claudetest.FixtureServe), tr(t, claudetest.FixtureServeRunning)) {
+		t.Errorf("%s is no longer a prefix of %s", claudetest.FixtureServeRunning, claudetest.FixtureServe)
 	}
 	for _, n := range []string{claudetest.FixtureDelayedSession} {
 		if !bytes.HasPrefix(tr(t, n), tr(t, claudetest.FixtureServeRunning)) {
@@ -482,7 +458,7 @@ func assertNoCanary(t *testing.T, canary string, dirs ...string) {
 	}
 }
 
-// --- remote-control: serving and discovery ----------------------------------
+// --- remote-control: serving ------------------------------------------------
 
 func rcFake(t *testing.T, steps ...claudetest.Step) *claudetest.Fake {
 	return claudetest.Install(t, claudetest.Script{RemoteControl: steps})
@@ -492,22 +468,12 @@ var serveArgs = []string{"remote-control", "--verbose", "--spawn", "worktree", "
 
 const recordedSession = "session_01AZLp4a8noWuZ5eRHrecDgz"
 
-// Serving, then SIGTERM: the whole stream is env-status-block, byte for byte,
-// and discovery reads the environment, the one session and its capacity.
+// Serving, then SIGTERM: the whole stream is env-status-block, byte for byte.
 func TestServeThenSIGTERMIsTheRecording(t *testing.T) {
 	f := rcFake(t, claudetest.Step{Mode: claudetest.RCServe})
 	tm := f.Start(t, 200, serveArgs...)
 	running := tr(t, claudetest.FixtureServeRunning)
-	// Wait on the session's visible label, which survives any escape
-	// mangling, so the classifier gets its say before the byte comparison.
-	if _, err := tm.WaitFor(settle, []byte("gleaming-feather")); err != nil {
-		t.Fatal(err)
-	}
 	out, err := tm.WaitOutput(settle, func(b []byte) bool { return len(b) >= len(running) })
-	d, _ := classify.ClassifyDiscovery(out)
-	if d.EnvironmentID != "env_01SWWUTySnsAEuAGMd6azA24" || !slices.Equal(d.SessionIDs, []string{recordedSession}) || d.CapacityUsed != 1 || d.CapacityTotal != 4 {
-		t.Fatalf("discovery while serving: %+v", d)
-	}
 	if err != nil || !bytes.Equal(out, running) {
 		t.Fatalf("serving: %v: not the recording", err)
 	}
@@ -525,9 +491,8 @@ func TestServeThenSIGTERMIsTheRecording(t *testing.T) {
 	f.NoViolations(t)
 }
 
-// The session is held back by a caller-chosen delay, and before it arrives
-// discovery has the environment and no session — the control for "ids
-// arriving late still upsert" is that they were absent first.
+// The session is held back by a caller-chosen delay: before it arrives the
+// stream is connected and announces no session; after, it is the recording.
 func TestServeHoldsTheSessionBack(t *testing.T) {
 	f := rcFake(t, claudetest.Step{Mode: claudetest.RCServe, SessionDelay: claudetest.Duration(time.Second)})
 	tm := f.Start(t, 200, serveArgs...)
@@ -538,24 +503,22 @@ func TestServeHoldsTheSessionBack(t *testing.T) {
 	}
 	time.Sleep(200 * time.Millisecond)
 	early = tm.Output()
-	d, _ := classify.ClassifyDiscovery(early)
-	if d.EnvironmentID == "" || len(d.SessionIDs) != 0 || !bytes.HasPrefix(running, early) {
-		t.Fatalf("before the delay: %+v (%d bytes)", d, len(early))
+	if bytes.Contains(early, []byte(recordedSession)) || !bytes.HasPrefix(running, early) {
+		t.Fatalf("before the delay: %d bytes, the session already announced or not the recording", len(early))
 	}
 	out, err := tm.WaitOutput(settle, reaches(running))
 	if err != nil || !bytes.Equal(out, running) {
 		t.Fatalf("after the delay: %v: %s", err, diverges(out, running))
 	}
-	if d, _ := classify.ClassifyDiscovery(out); !slices.Equal(d.SessionIDs, []string{recordedSession}) {
-		t.Fatalf("after the delay: %+v", d)
+	if !bytes.Contains(out, []byte(recordedSession)) {
+		t.Fatal("after the delay: the recorded session is not announced")
 	}
 }
 
 // A SIGTERM that lands before the fake has written all it holds still ends in
 // a recording, byte for byte, and exit 0: env-status-block, the one stream
-// the corpus has a SIGTERM in. It is never a silent exit (which the
-// supervisor reads as an unclean stop), and never a shutdown of a session the
-// stream has not announced. Each early case proves it was early from what had
+// the corpus has a SIGTERM in. It is never a silent exit, and never a
+// shutdown of a session the stream has not announced. Each early case proves it was early from what had
 // arrived when it signalled; the held ones hold for a minute, so the SIGTERM
 // wins deterministically. The control signals while serving.
 func TestServeEarlySIGTERMIsStillTheRecording(t *testing.T) {
@@ -576,15 +539,13 @@ func TestServeEarlySIGTERMIsStillTheRecording(t *testing.T) {
 		// The session held back: signalled once connected, before it.
 		{"session held back", claudetest.Step{Mode: claudetest.RCServe, SessionDelay: held}, claudetest.Pace{},
 			contains("Connected"), func(b []byte) bool { return !bytes.Contains(b, []byte("Session started")) }},
-		// Paced, no hold (the supervisor's case): signalled once the
+		// Paced, no hold: signalled once the
 		// environment has registered, while the startup is still being
 		// written — less than half of it has arrived.
 		{"mid-write", claudetest.Step{Mode: claudetest.RCServe}, claudetest.Pace{Chunk: 16, Delay: claudetest.Duration(2 * time.Millisecond)},
 			contains(envID), func(b []byte) bool { return len(b) < len(running)/2 }},
 		{"second session held back", claudetest.Step{Mode: claudetest.RCServeDelayedSession, SessionDelay: held}, claudetest.Pace{},
 			reaches(running), func(b []byte) bool { return !bytes.Contains(b, []byte("SYNTHETICDELAYED")) }},
-		{"model output held back", claudetest.Step{Mode: claudetest.RCServeModelOutputID, SessionDelay: held}, claudetest.Pace{},
-			reaches(running), func(b []byte) bool { return !bytes.Contains(b, []byte("SYNTHETICMODELOUTPUT")) }},
 		{"control: serving", claudetest.Step{Mode: claudetest.RCServe}, claudetest.Pace{},
 			reaches(running), func([]byte) bool { return true }},
 	} {
@@ -621,37 +582,14 @@ func TestServeDelayedSecondSessionIsTheFixture(t *testing.T) {
 	if err != nil || !bytes.Equal(out, want) {
 		t.Fatalf("%v: %s", err, diverges(out, want))
 	}
-	d, _ := classify.ClassifyDiscovery(out)
-	if !slices.Equal(d.SessionIDs, []string{recordedSession, "session_01SYNTHETICDELAYED00002"}) || d.CapacityUsed != 2 {
-		t.Fatalf("%+v", d)
-	}
 	tm.Signal(syscall.SIGTERM)
 	if exited, rc, _ := tm.Wait(settle); !exited || rc != 0 {
 		t.Fatalf("SIGTERM: exited %v rc %d", exited, rc)
 	}
 }
 
-// A `session_…` the model printed is in the stream and is not a session. The
-// control is in the same stream: the server's own announcement is found.
-func TestModelOutputIDIsNotASession(t *testing.T) {
-	f := rcFake(t, claudetest.Step{Mode: claudetest.RCServeModelOutputID})
-	tm := f.Start(t, 200, serveArgs...)
-	want := append(tr(t, claudetest.FixtureServeRunning), tr(t, claudetest.FixtureModelOutputID)...)
-	out, err := tm.WaitOutput(settle, reaches(want))
-	if err != nil || !bytes.Equal(out, want) {
-		t.Fatalf("%v: %s", err, diverges(out, want))
-	}
-	if !bytes.Contains(out, []byte("session_01SYNTHETICMODELOUTPUT00")) {
-		t.Fatal("the model's id is not in the stream, so its rejection would prove nothing")
-	}
-	d, _ := classify.ClassifyDiscovery(out)
-	if !slices.Equal(d.SessionIDs, []string{recordedSession}) {
-		t.Fatalf("sessions %q: want only the announced one", d.SessionIDs)
-	}
-}
-
-// Drydock writes nothing to a serving remote-control — a keystroke there is a
-// command — and the fake reports it if it does. Control: no write, no complaint.
+// A keystroke to a serving remote-control is a command, and the fake reports
+// one. Control: no write, no complaint.
 func TestServeReportsInput(t *testing.T) {
 	for _, write := range []bool{false, true} {
 		f := rcFake(t, claudetest.Step{Mode: claudetest.RCServe})
@@ -698,209 +636,6 @@ func TestServeRequiresAPTY(t *testing.T) {
 	}
 }
 
-// --- remote-control: refusals, hangs, crashes --------------------------------
-
-var refusals = []struct {
-	mode    claudetest.RCMode
-	fixture string
-	verdict classify.Refusal
-}{
-	{claudetest.RCRefuseWaitRegistration, claudetest.FixtureRefuseWait, classify.RefusalWaitRegistration},
-	{claudetest.RCRefuseNotTrusted, claudetest.FixtureRefuseTrust, classify.RefusalWorkspaceNotTrusted},
-	{claudetest.RCRefuseNoOrganization, claudetest.FixtureRefuseOrg, classify.RefusalNoOrganization},
-	{claudetest.RCRefuseBadCommandLine, claudetest.FixtureRefuseCmdline, classify.RefusalBadCommandLine},
-}
-
-func recordedExit(t *testing.T, name string) int {
-	m := sidecar(t, name+".exit")
-	n, err := strconv.Atoi(m["exit_code"])
-	if err != nil {
-		t.Fatalf("%s.exit: %v", name, err)
-	}
-	return n
-}
-
-// Four refusals, one exit code, four verdicts — over a pipe, where the bytes
-// are the recording exactly, and on a PTY, where the terminal turns each `\n`
-// into `\r\n` as it would for the real one.
-func TestFourRefusalsOneExitCodeFourVerdicts(t *testing.T) {
-	verdicts := map[classify.Refusal]bool{}
-	for _, r := range refusals {
-		t.Run(string(r.mode), func(t *testing.T) {
-			f := rcFake(t, claudetest.Step{Mode: r.mode})
-			want := tr(t, r.fixture)
-
-			var stdout, stderr bytes.Buffer
-			cmd := f.Command(serveArgs...)
-			cmd.Stdout, cmd.Stderr = &stdout, &stderr
-			cmd.Run()
-			if rc := cmd.ProcessState.ExitCode(); rc != 1 || rc != recordedExit(t, r.fixture) {
-				t.Fatalf("pipe: exit %d", rc)
-			}
-			if stdout.Len() != 0 || !bytes.Equal(stderr.Bytes(), want) {
-				t.Fatalf("pipe: stdout %q, stderr %q", stdout.String(), stderr.String())
-			}
-			v, err := classify.ClassifyRefusal(stderr.Bytes())
-			if err != nil || v != r.verdict {
-				t.Fatalf("pipe: verdict %v, %v", v, err)
-			}
-			if v.Retryable() != (r.verdict == classify.RefusalWaitRegistration) {
-				t.Fatal("only the registration wait is retryable")
-			}
-			verdicts[v] = true
-
-			tm := f.Start(t, 200, serveArgs...)
-			exited, rc, out := tm.Wait(settle)
-			if !exited || rc != 1 || !bytes.Equal(out, bytes.ReplaceAll(want, []byte("\n"), []byte("\r\n"))) {
-				t.Fatalf("pty: exited %v rc %d %q", exited, rc, out)
-			}
-			if v, _ := classify.ClassifyRefusal(out); v != r.verdict {
-				t.Fatalf("pty: verdict %v", v)
-			}
-		})
-	}
-	if len(verdicts) != 4 {
-		t.Fatalf("%d distinct verdicts from four refusals", len(verdicts))
-	}
-}
-
-// The real binary refuses `-c` with `--spawn` whatever its config, so the fake
-// derives that refusal from argv — the supervisor's argv is what a test of
-// it is about. Control: the same script without `-c` serves.
-func TestBadCommandLineComesFromArgv(t *testing.T) {
-	f := rcFake(t, claudetest.Step{Mode: claudetest.RCServe})
-	bad := f.Start(t, 200, "remote-control", "--verbose", "-c", "--spawn", "worktree", "--capacity", "4")
-	exited, rc, out := bad.Wait(settle)
-	if v, _ := classify.ClassifyRefusal(out); !exited || rc != 1 || v != classify.RefusalBadCommandLine {
-		t.Fatalf("with -c: exited %v rc %d verdict %v", exited, rc, v)
-	}
-	good := f.Start(t, 200, serveArgs...)
-	if _, err := good.WaitFor(settle, []byte("Environment ID")); err != nil {
-		t.Fatalf("without -c: %v", err)
-	}
-}
-
-// The two gates that hang. Each is asserted as a timeout — there is no
-// message — beside a control that does exit with a verdict inside the same
-// window, so the window is long enough to have seen one.
-func TestGatesHangOnAPTY(t *testing.T) {
-	for _, tc := range []struct {
-		mode    claudetest.RCMode
-		fixture string
-	}{
-		{claudetest.RCHangTrust, claudetest.FixtureHangTrust},
-		{claudetest.RCHangRemoteDialog, claudetest.FixtureHangDialog},
-	} {
-		t.Run(string(tc.mode), func(t *testing.T) {
-			// Control: a refusal under the same harness exits in the window.
-			ctl := rcFake(t, claudetest.Step{Mode: claudetest.RCRefuseNotTrusted}).Start(t, 200, serveArgs...)
-			if exited, _, out := ctl.Wait(hangWindow); !exited {
-				t.Fatalf("control: a refusal did not exit within %v: %q", hangWindow, out)
-			}
-
-			f := rcFake(t, claudetest.Step{Mode: tc.mode})
-			tm := f.Start(t, 200, serveArgs...)
-			exited, _, out := tm.Wait(hangWindow)
-			if exited {
-				t.Fatalf("the gate exited instead of hanging: %q", out)
-			}
-			if !bytes.Equal(out, tr(t, tc.fixture)) {
-				t.Fatalf("got %q\nwant %q", out, tr(t, tc.fixture))
-			}
-			if v, _ := classify.ClassifyRefusal(out); v != classify.RefusalNone {
-				t.Fatalf("a hang classified as refusal %v", v)
-			}
-			if d, _ := classify.ClassifyDiscovery(out); d.EnvironmentID != "" || len(d.SessionIDs) != 0 {
-				t.Fatalf("a hang yielded discovery %+v", d)
-			}
-			f.NoViolations(t)
-			// Answering the gate is reported, never obeyed.
-			tm.Write([]byte("y\r"))
-			if !awaitViolation(t, f) {
-				t.Fatal("typing at a gate went unreported")
-			}
-			if !tm.Running() {
-				t.Fatal("typing at a gate ended the hang")
-			}
-		})
-	}
-}
-
-// Redirected, the trust gate is a refusal, as measured on 2.1.289 — the
-// control that makes the PTY hang above a property of the PTY.
-func TestTrustGateRefusesWhenRedirected(t *testing.T) {
-	f := rcFake(t, claudetest.Step{Mode: claudetest.RCHangTrust})
-	var stderr bytes.Buffer
-	cmd := f.Command(serveArgs...)
-	cmd.Stderr = &stderr
-	cmd.Run()
-	v, _ := classify.ClassifyRefusal(stderr.Bytes())
-	if cmd.ProcessState.ExitCode() != 1 || v != classify.RefusalWorkspaceNotTrusted || !bytes.Equal(stderr.Bytes(), tr(t, claudetest.FixtureRefuseTrust)) {
-		t.Fatalf("redirected: exit %d verdict %v %q", cmd.ProcessState.ExitCode(), v, stderr.String())
-	}
-}
-
-// A crash loop that recovers: two crashes (exit 1, no refusal message, so an
-// ordinary crash that spends the restart budget), then a serve.
-func TestCrashLoopThenServe(t *testing.T) {
-	f := rcFake(t, claudetest.Step{Mode: claudetest.RCCrash, Times: 2}, claudetest.Step{Mode: claudetest.RCServe})
-	for i := range 2 {
-		tm := f.Start(t, 200, serveArgs...)
-		exited, rc, out := tm.Wait(settle)
-		if !exited || rc != 1 || !bytes.Equal(out, tr(t, claudetest.FixtureCrash)) {
-			t.Fatalf("crash %d: exited %v rc %d %q", i, exited, rc, out)
-		}
-		if v, _ := classify.ClassifyRefusal(out); v != classify.RefusalNone {
-			t.Fatalf("crash %d classified as refusal %v", i, v)
-		}
-		if d, _ := classify.ClassifyDiscovery(out); d.EnvironmentID == "" {
-			t.Fatalf("crash %d: no environment id before the crash", i)
-		}
-	}
-	tm := f.Start(t, 200, serveArgs...)
-	if _, err := tm.WaitFor(settle, []byte(recordedSession)); err != nil {
-		t.Fatalf("third start did not serve: %v", err)
-	}
-	if exited, _, _ := tm.Wait(300 * time.Millisecond); exited {
-		t.Fatal("third start exited")
-	}
-}
-
-// The registration wait persists for a span the test chooses and then lapses.
-// Nothing about the span is a constant in the fake: it is whatever the step
-// says, which is what lets a supervisor test prove it has none either.
-func TestWaitRegistrationLapsesAfterTheChosenSpan(t *testing.T) {
-	span := 800 * time.Millisecond
-	f := rcFake(t, claudetest.Step{Mode: claudetest.RCRefuseWaitRegistration, For: claudetest.Duration(span)}, claudetest.Step{Mode: claudetest.RCServe})
-	start := time.Now()
-	waits := 0
-	for {
-		if time.Since(start) > settle {
-			t.Fatal("the wait never lapsed")
-		}
-		tm := f.Start(t, 200, serveArgs...)
-		out, err := tm.WaitOutput(settle, func(b []byte) bool {
-			return bytes.Contains(b, []byte("Environment ID")) || bytes.Contains(b, []byte("Exiting in about"))
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if bytes.Contains(out, []byte("Environment ID")) {
-			break
-		}
-		exited, rc, out := tm.Wait(settle)
-		v, _ := classify.ClassifyRefusal(out)
-		if !exited || rc != 1 || v != classify.RefusalWaitRegistration || bytes.Contains(out, []byte("409")) {
-			t.Fatalf("wait %d: exited %v rc %d verdict %v", waits, exited, rc, v)
-		}
-		waits++
-		time.Sleep(100 * time.Millisecond)
-	}
-	if elapsed := time.Since(start); waits < 2 || elapsed < span {
-		t.Fatalf("served after %d waits and %v; the span was %v", waits, elapsed, span)
-	}
-}
-
 // --- auth status ------------------------------------------------------------
 
 func TestAuthStatusShapes(t *testing.T) {
@@ -916,52 +651,6 @@ func TestAuthStatusShapes(t *testing.T) {
 	f := claudetest.Install(t, claudetest.Script{AuthStatus: &claudetest.AuthStatus{Shape: "valid"}})
 	if err := f.Command("auth", "status").Run(); err == nil {
 		t.Error("auth status without --json was answered; only the JSON form is recorded")
-	}
-}
-
-// from-config answers from the credential file as 2.1.289 does, and the
-// identity classifier, given the fake's answer and the same file, reaches the
-// verdict its own tests expect for each of the seven shapes. `corrupt` is the
-// refusal: the fake will not invent an answer the corpus never recorded.
-func TestAuthStatusFromConfigThroughTheIdentityClassifier(t *testing.T) {
-	root := claudetest.CorpusRoot(t)
-	// The fixtures' expiries are absolute; now is their recorded_at.
-	now := time.Date(2026, 10, 4, 6, 14, 37, 0, time.UTC)
-	for _, tc := range []struct {
-		file string
-		want classify.IdentityState
-	}{
-		{"ok.json", classify.IdentityOK},
-		{"fresh-login.json", classify.IdentityOK},
-		{"expiring.json", classify.IdentityExpiring},
-		{"expired.json", classify.IdentityExpired},
-		{"blanked.json", classify.IdentityBlanked},
-		{"", classify.IdentityAbsent},
-		{"corrupt.json", 0},
-	} {
-		cfg := t.TempDir()
-		var creds []byte
-		if tc.file != "" {
-			creds, _ = os.ReadFile(filepath.Join(root, "credentials", tc.file))
-			os.WriteFile(filepath.Join(cfg, ".credentials.json"), creds, 0o600)
-		}
-		f := claudetest.Install(t, claudetest.Script{AuthStatus: &claudetest.AuthStatus{Shape: "from-config"}})
-		cmd := f.Command("auth", "status", "--json")
-		cmd.Env = []string{"CLAUDE_CONFIG_DIR=" + cfg}
-		out, err := cmd.Output()
-		if tc.file == "corrupt.json" {
-			if err == nil || len(f.Violations(t)) == 0 {
-				t.Errorf("corrupt: answered %q", out)
-			}
-			continue
-		}
-		if err != nil {
-			t.Fatalf("%s: %v", tc.file, err)
-		}
-		got, err := classify.ClassifyIdentity(out, creds, now)
-		if err != nil || got.State != tc.want {
-			t.Errorf("%q: identity %v, want %v (%v)", tc.file, got.State, tc.want, err)
-		}
 	}
 }
 
@@ -985,10 +674,9 @@ func TestUnscriptedCommandIsRefused(t *testing.T) {
 }
 
 // A PTY read can end anywhere, so a paced stream is read at every prefix:
-// the login arrives as a prefix of its recording at every read, and
-// discovery never reports a truncated id. The control is the end of each
-// stream, where the whole recording and the full verdict must appear.
-func TestClassifiersAtEveryReadOfAPacedStream(t *testing.T) {
+// each arrives as a prefix of its recording at every read. The control is
+// the end of each stream, where the whole recording must appear.
+func TestEveryReadOfAPacedStreamIsAPrefix(t *testing.T) {
 	pace := claudetest.Pace{Chunk: 1, Delay: claudetest.Duration(100 * time.Microsecond)}
 
 	f := claudetest.Install(t, claudetest.Script{Pace: pace, Login: &claudetest.Login{Mode: claudetest.LoginTimeout}})
@@ -1010,13 +698,12 @@ func TestClassifiersAtEveryReadOfAPacedStream(t *testing.T) {
 
 	g := claudetest.Install(t, claudetest.Script{Pace: pace, RemoteControl: []claudetest.Step{{Mode: claudetest.RCServe}}})
 	tm = g.Start(t, 200, serveArgs...)
+	running := tr(t, claudetest.FixtureServeRunning)
 	if _, err := tm.WaitOutput(settle, func(b []byte) bool {
-		d, _ := classify.ClassifyDiscovery(b)
-		if (d.EnvironmentID != "" && d.EnvironmentID != "env_01SWWUTySnsAEuAGMd6azA24") ||
-			len(d.SessionIDs) > 1 || (len(d.SessionIDs) == 1 && d.SessionIDs[0] != recordedSession) {
-			t.Fatalf("after %d bytes: %+v", len(b), d)
+		if !bytes.HasPrefix(running, b) {
+			t.Fatalf("after %d bytes the serve is not a prefix of the recording", len(b))
 		}
-		return len(d.SessionIDs) == 1
+		return bytes.Equal(b, running)
 	}); err != nil {
 		t.Fatal(err)
 	}

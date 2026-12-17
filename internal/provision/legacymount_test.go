@@ -88,54 +88,6 @@ func TestStartOfALegacyContainerAsksForARebuild(t *testing.T) {
 	}
 }
 
-// TestResumeSupervisorsParksALegacyContainer: at boot, a running workspace
-// whose container has the current mount has its session server started, as
-// before (the control); one whose container has the legacy mount is parked
-// with the sentence instead — its server would fail its prelude on every
-// launch. Without a park seam it is started as it always was.
-func TestResumeSupervisorsParksALegacyContainer(t *testing.T) {
-	ctx := context.Background()
-	e := lifecycleEnv(t)
-	v := e.running(t, alpha)
-
-	var started, parked []string
-	var detail string
-	e.p.StartSupervisor = func(_ context.Context, w workspace.Workspace) error {
-		started = append(started, w.ID)
-		return nil
-	}
-	e.p.ParkSupervisor = func(_ context.Context, w workspace.Workspace, reason, d string) error {
-		if reason != ParkStaleBrokerMount {
-			t.Errorf("parked for %q, want %q", reason, ParkStaleBrokerMount)
-		}
-		parked, detail = append(parked, w.ID), d
-		return nil
-	}
-	resume := func() {
-		t.Helper()
-		started, parked, detail = nil, nil, ""
-		if err := e.p.ResumeSupervisors(ctx, e.p.PausedAtBoot(ctx)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	resume()
-	if len(started) != 1 || started[0] != v.ID || len(parked) != 0 {
-		t.Fatalf("control: started %v, parked %v", started, parked)
-	}
-
-	e.markLegacy(t, v.ID)
-	resume()
-	if len(parked) != 1 || parked[0] != v.ID || detail != LegacyMountSentence || len(started) != 0 {
-		t.Errorf("legacy: parked %v with %q, started %v", parked, detail, started)
-	}
-
-	e.p.ParkSupervisor = nil
-	resume()
-	if len(started) != 1 {
-		t.Errorf("without ParkSupervisor, started %v", started)
-	}
-}
-
 // A delete whose broker directory still holds something the container's root
 // made finishes anyway: the socket is gone, which is what ends access, and
 // the step's note says what was left. Control: any other failure still

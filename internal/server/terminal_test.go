@@ -46,14 +46,10 @@ func (f *fakeSignIn) Launch(_ context.Context, id, ws string, cols, rows int) (*
 
 func (f *fakeSignIn) Remove(context.Context, string, bool) error { f.removed.Add(1); return nil }
 
-// okSource is a volume with a live login on it, for the check a sign-in's
-// end asks for.
-type okSource struct{ creds []byte }
-
-func (o okSource) Credentials(context.Context) ([]byte, error) { return o.creds, nil }
-func (o okSource) AuthStatus(context.Context) ([]byte, error) {
-	return []byte(`{"loggedIn":true,"authMethod":"claude.ai","email":"op@example.invalid","orgId":"org"}`), nil
-}
+// termWS is the workspace the rig's sign-ins are opened on. No row has it:
+// the fake launcher reads none, and the check the sign-in's end asks for
+// finds nothing to check, which only logs.
+const termWS = "01JG0TERMAAAAAAAAAAAAAAAAA"
 
 type termRig struct {
 	r       *running
@@ -62,6 +58,7 @@ type termRig struct {
 	l       *fakeSignIn
 	cookie  string
 	logged  func() string
+	ended   chan string // the workspace each ended terminal named
 	heardMu sync.Mutex
 	heard   bytes.Buffer // every response but the screen stream
 	urls    []string
@@ -75,11 +72,6 @@ func newTermRig(t *testing.T, good string) *termRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ok, err := os.ReadFile(filepath.Join("..", "..", "test", "fixtures", "credentials", "ok.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.Identity.Source = okSource{creds: ok}
 	fake := claudetest.Install(t, claudetest.Script{
 		StateDir:    filepath.Join(dir, "fake-state"),
 		Login:       &claudetest.Login{Mode: claudetest.LoginAnswer, AcceptSHA256: claudetest.CodeSHA256(good)},
@@ -92,12 +84,26 @@ func newTermRig(t *testing.T, good string) *termRig {
 	var logMu sync.Mutex
 	var logged bytes.Buffer
 	srv.Terminals.Logf = func(f string, a ...any) { logMu.Lock(); fmt.Fprintf(&logged, f+"\n", a...); logMu.Unlock() }
+	// The server's own end hook — the sign-in's check — still runs; the
+	// rig records which workspace each end named.
+	onEnd := srv.Terminals.OnEnd
+	ended := make(chan string, 8)
+	srv.Terminals.OnEnd = func(ctx context.Context, v terminal.View) {
+		onEnd(ctx, v)
+		if v.WorkspaceID != nil {
+			select {
+			case ended <- *v.WorkspaceID:
+			default:
+			}
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	srv.claudeImage.Run = refuseImageBuild{} // boot's image warm only logs
 	go func() { done <- srv.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
 	r := &running{cfg: cfg, srv: srv, client: unixClient(cfg.APISocket)}
-	return &termRig{r: r, dir: dir, fake: fake, l: l, cookie: r.signIn(t),
+	return &termRig{r: r, dir: dir, fake: fake, l: l, ended: ended, cookie: r.signIn(t),
 		logged: func() string { logMu.Lock(); defer logMu.Unlock(); return logged.String() }}
 }
 
@@ -122,7 +128,7 @@ func (g *termRig) call(t *testing.T, q req) (int, []byte) {
 
 func (g *termRig) open(t *testing.T, cookie string) string {
 	t.Helper()
-	code, b := g.call(t, req{method: "POST", path: "/api/terminals", cookie: cookie, body: `{"kind":"signin","cols":80,"rows":24}`})
+	code, b := g.call(t, req{method: "POST", path: "/api/terminals", cookie: cookie, body: `{"kind":"signin","workspace_id":"` + termWS + `","cols":80,"rows":24}`})
 	var v struct {
 		TerminalID string `json:"terminal_id"`
 	}
@@ -243,13 +249,14 @@ func TestSignInTerminalEndToEnd(t *testing.T) {
 	if code, _ := g.call(t, req{method: "POST", path: "/api/terminals", origin: "https://evil.example", body: `{"kind":"signin"}`}); code != http.StatusForbidden {
 		t.Errorf("open from another origin = %d", code)
 	}
-	for _, body := range []string{`{"kind":"shell"}`, `{"kind":"signin","x":1}`, `not json`, `{"kind":"signin","cols":5,"rows":24}`} {
+	for _, body := range []string{`{"kind":"shell"}`, `{"kind":"signin","x":1}`, `not json`, `{"kind":"signin","cols":80,"rows":24}`,
+		`{"kind":"signin","workspace_id":"` + termWS + `","cols":5,"rows":24}`} {
 		if code, _ := g.call(t, req{method: "POST", path: "/api/terminals", body: body}); code != http.StatusBadRequest {
 			t.Errorf("open %s = %d; want 400", body, code)
 		}
 	}
 	id := g.open(t, "")
-	code, b := g.call(t, req{method: "POST", path: "/api/terminals", body: `{"kind":"signin"}`})
+	code, b := g.call(t, req{method: "POST", path: "/api/terminals", body: `{"kind":"signin","workspace_id":"` + termWS + `"}`})
 	if code != http.StatusConflict || !strings.Contains(string(b), `"in_progress"`) || !strings.Contains(string(b), id) {
 		t.Errorf("a second open = %d %s; want 409 in_progress naming the open one", code, b)
 	}
@@ -347,18 +354,16 @@ func TestSignInTerminalEndToEnd(t *testing.T) {
 	if g.l.removed.Load() != 1 {
 		t.Errorf("removes: %d", g.l.removed.Load())
 	}
-	// The check S6 asks for: an auth.identity_checked (or auth.identity)
-	// after terminal.ended.
+	// The end reached the server's hook, naming the workspace whose check
+	// it asks for (that check's verdict is TestPerWorkspaceModeEndToEnd's).
 	evs.waitFor(t, string(events.KindTerminalEnded))
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		tx := evs.text()
-		after := tx[strings.Index(tx, string(events.KindTerminalEnded)):]
-		if strings.Contains(after, string(events.KindAuthIdentityChecked)) || strings.Contains(after, `"kind":"`+string(events.KindAuthIdentity)+`"`) {
-			break
+	select {
+	case ws := <-g.ended:
+		if ws != termWS {
+			t.Errorf("the end named workspace %q", ws)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no identity check after the sign-in ended:\n%s", tx)
-		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the sign-in's end never reached the server's hook")
 	}
 	if code, _ := g.call(t, req{method: "POST", path: inputPath + "?type=text", body: "x"}); code != http.StatusNotFound {
 		t.Errorf("input after the end = %d", code)
@@ -430,7 +435,7 @@ func ownerOf(cookie string) string {
 }
 
 // openAs opens a terminal of the rig's second kind for cookie's session,
-// past the routes (which offer only the one fleet-wide sign-in): two
+// past the routes (which offer one sign-in per workspace): two
 // sessions each holding one is what a sign-out's reach is measured on.
 func (g *termRig) openAs(t *testing.T, cookie string) string {
 	t.Helper()

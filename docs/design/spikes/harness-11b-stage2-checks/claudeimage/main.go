@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/krelinga/drydock/internal/classify"
 	"github.com/krelinga/drydock/internal/claudeimage"
 	"github.com/krelinga/drydock/internal/config"
 )
@@ -24,7 +23,7 @@ import (
 func main() {
 	tag := flag.Bool("tag", false, "print the tag Drydock gives the build instead of its Dockerfile")
 	flag.Parse()
-	b := &claudeimage.Builder{Base: config.DefaultClaudeBaseImage, Version: classify.ClaudeCodeVersion}
+	b := &claudeimage.Builder{Base: config.DefaultClaudeBaseImage, Version: claudeimage.ClaudeCodeVersion}
 	if *tag {
 		t, err := b.Tag()
 		if err != nil {

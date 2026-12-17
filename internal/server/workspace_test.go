@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/krelinga/drydock/internal/api"
-	"github.com/krelinga/drydock/internal/classify"
+	"github.com/krelinga/drydock/internal/claudeimage"
 	"github.com/krelinga/drydock/internal/github/githubtest"
 	"github.com/krelinga/drydock/internal/subproc"
 	"github.com/krelinga/drydock/internal/sys"
@@ -38,28 +38,31 @@ func fakeDevcontainer(t *testing.T, origin string) subproc.Runner {
 		"read-configuration) sed \"s#/srv/drydock/ws/FIXTURE/alpha#$3#g\" <<'EOF'\n" + read("read-configuration-merged-ok.json") + "\nEOF\n;;\n" +
 		"up) cat <<'EOF'\n" + read("up-ok.json") + "\nEOF\n;;\n" +
 		"exec) case \" $* \" in *\" remote -v \"*) printf 'origin\\t%s (fetch)\\n' '" + origin + "' ;;\n" +
-		"  *\" claude --version \"*) echo '" + classify.ClaudeCodeVersion + " (Claude Code)' ;; esac ;;\n" +
+		"  *\" claude --version \"*) echo '" + claudeimage.ClaudeCodeVersion + " (Claude Code)' ;;\n" +
+		"  *\" cat /usr/local/drydock/etc/feature.env \"*) printf 'REQUIRE_BROKER=true\\nCLAUDE_MODE=per-workspace\\n' ;; esac ;;\n" +
 		"*) exit 64 ;;\nesac\n"
 	dir := t.TempDir()
 	p := filepath.Join(dir, "devcontainer")
 	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// docker: step 4's shared credential volume, absent and then created —
-	// under whatever name the config gives it, echoed from the argv, never
+	// docker: step 4's own config volume per workspace, absent and then
+	// created — kept under the name and label the argv gave it, never
 	// assumed; no containers listed; every stop and rm accepted. The last
 	// argument of a volume command is the name (after "--", or name=<x>).
 	d := filepath.Join(dir, "docker")
 	if err := os.WriteFile(d, []byte(`#!/bin/sh
 case "$1" in ps|stop|rm|run) exit 0 ;; esac
 for last; do :; done
+v="$0.volumes"; mkdir -p "$v"
 case "$1 $2" in
-"volume ls") if [ -e "$0.made" ]; then cat "$0.name"; fi ;;
-"volume create") echo "$6" >"$0.made"; echo "$last" >"$0.name"; echo "$last" ;;
+"volume ls") n=${last#name=}; if [ -e "$v/$n" ]; then echo "$n"; fi ;;
+"volume create") echo "$6" >"$v/$last"; echo "$last" ;;
+"volume rm") rm -f "$v/$last" ;;
 "volume inspect")
-  label=$(sed 's/=.*//' "$0.made")
-  if [ "$3" = --format ]; then printf '{"%s":"true"}\n' "$label"
-  else printf '[{"Name":"%s","Driver":"local","Labels":{"%s":"true"}}]\n' "$last" "$label"; fi ;;
+  key=$(sed 's/=.*//' "$v/$last"); val=$(sed 's/^[^=]*=//' "$v/$last")
+  if [ "$3" = --format ]; then printf '{"%s":"%s"}\n' "$key" "$val"
+  else printf '[{"Name":"%s","Driver":"local","Labels":{"%s":"%s"}}]\n' "$last" "$key" "$val"; fi ;;
 *) exit 64 ;;
 esac
 `), 0o755); err != nil {
@@ -150,6 +153,7 @@ func TestWorkspaceRoutesEndToEnd(t *testing.T) {
 	hold := holdStep8(t, srv)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	srv.claudeImage.Run = refuseImageBuild{} // boot's image warm only logs
 	go func() { done <- srv.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
 	r := &running{cfg: cfg, srv: srv, client: unixClient(cfg.APISocket)}
@@ -177,7 +181,7 @@ func TestWorkspaceRoutesEndToEnd(t *testing.T) {
 	}
 
 	// Boot's work (reconciliation, then resuming session servers through
-	// the held seam) is over before the first create, so no StartSupervisor
+	// the held seam) is over before the first create, so no StartClaude
 	// call but the run's own reaches the hold.
 	select {
 	case <-srv.reconciled:

@@ -60,9 +60,6 @@ func TestStopStartRebuildDelete(t *testing.T) {
 	key := filepath.Join(dir, "app.pem")
 	os.WriteFile(key, githubtest.KeyPEM(t), 0o400)
 	cfg := config.Default()
-	// The shared mode, retired at serve's boundary (cmd/drydock) but still
-	// run by the server package until the flag goes (stage 3's PR 3).
-	cfg.ClaudeMode = config.ClaudeShared
 	// Not a test of the disk: the runner's own fill must never refuse its creates (design §12).
 	cfg.DiskLimitPercent = 100
 	cfg.UIOrigin, cfg.UIHost = "https://drydock.test", "drydock.test"
@@ -72,7 +69,7 @@ func TestStopStartRebuildDelete(t *testing.T) {
 	cfg.SocketGroup, cfg.LabelPrefix = g.Name, p
 	cfg.GitHubAppID, cfg.GitHubAppKey, cfg.GitHubAPI = 4242, key, f.URL
 	cfg.BotName, cfg.BotEmail = "krelinga-drydock-dev[bot]", botEmail
-	cfg.Feature, cfg.ClaudeVolume = newFeatureRegistry(t).Drydock, claudeVolume(p)
+	cfg.Feature = newFeatureRegistry(t).Drydock
 
 	srv, err := newServer(context.Background(), cfg)
 	if err != nil {
@@ -84,7 +81,6 @@ func TestStopStartRebuildDelete(t *testing.T) {
 	// operator would, before anything runs (design §6).
 	approveHostNetwork(t, srv.DB.DB, 101)
 	srv.Provisioner.RemoteEnv = map[string]string{"DRYDOCK_GITHUB_HOST": strings.TrimPrefix(f.URL, "http://")}
-	noLogin(t, srv.DB.DB, cfg.ClaudeVolume)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ctx) }()
@@ -386,9 +382,9 @@ func TestStopStartRebuildDelete(t *testing.T) {
 	if err := token(id); err == nil {
 		t.Error("a token request on the deleted workspace's socket path succeeded")
 	}
-	// The shared credential volume is every workspace's login: a delete
-	// never takes it (§7.1).
-	if got := docker(t, "volume", "ls", "-q", "--filter", "label="+p+".claude-config"); got != claudeVolume(p) {
-		t.Errorf("after delete, the shared credential volume: %q", got)
+	// The workspace's own config volume is its login: a delete takes it,
+	// and only it (§7.1).
+	if got := docker(t, "volume", "ls", "-q", "--filter", "label="+p+".claude-config="+id); got != "" {
+		t.Errorf("after delete, the workspace's config volume: %q", got)
 	}
 }

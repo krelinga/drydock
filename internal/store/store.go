@@ -25,6 +25,8 @@ import (
 type DB struct {
 	*sql.DB
 	lock *os.File
+	// path is the file, for a refusal that names it.
+	path string
 }
 
 // ErrLocked is returned by Open when another process already holds the store.
@@ -53,7 +55,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		lock.Close()
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
-	s := &DB{DB: db, lock: lock}
+	s := &DB{DB: db, lock: lock, path: path}
 	if err := s.migrate(ctx); err != nil {
 		s.Close()
 		return nil, err
@@ -75,7 +77,7 @@ func OpenAdmin(ctx context.Context, path string) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
-	s := &DB{DB: db}
+	s := &DB{DB: db, path: path}
 	if err := s.migrate(ctx); err != nil {
 		s.Close()
 		return nil, err
@@ -145,7 +147,12 @@ func acquireLock(path string) (*os.File, error) {
 }
 
 // migrate applies every migration newer than the file's user_version, each in
-// its own transaction.
+// its own transaction. Before the first pending one's SQL, inside its
+// IMMEDIATE transaction, it reads the recorded Claude Code mode and refuses a
+// database that recorded the retired shared mode (*SharedModeError), leaving
+// it as it was: serve checks this before it opens anything, but OpenAdmin
+// migrates too (`drydock passwd`). It reads through the transaction, so
+// nothing writes the mode between the read and the migration.
 func (s *DB) migrate(ctx context.Context) error {
 	var have int
 	if err := s.QueryRowContext(ctx, "PRAGMA user_version").Scan(&have); err != nil {
@@ -158,6 +165,17 @@ func (s *DB) migrate(ctx context.Context) error {
 		tx, err := s.BeginTx(ctx, nil)
 		if err != nil {
 			return err
+		}
+		if v == have {
+			mode, err := recordedClaudeMode(ctx, tx)
+			if err != nil {
+				tx.Rollback()
+				return fmt.Errorf("read the recorded Claude Code mode: %w", err)
+			}
+			if mode == "shared" {
+				tx.Rollback()
+				return &SharedModeError{Path: s.path}
+			}
 		}
 		if _, err := tx.ExecContext(ctx, migrations[v]); err != nil {
 			tx.Rollback()
@@ -174,6 +192,29 @@ func (s *DB) migrate(ctx context.Context) error {
 	}
 	return nil
 }
+
+// LastSharedRelease is the last release that runs the shared Claude Code
+// mode, and so the one the switch out of it runs on (per-workspace-claude
+// design, *Stage 3, as planned*): its `drydock claude-mode` setter and its
+// installer's --claude-mode are the way out of a shared database. With
+// releases suspended between the two (decision 2), no other release comes
+// between it and the one that refuses.
+const LastSharedRelease = "v0.26.1"
+
+// ErrSharedMode: the database recorded the retired shared Claude Code mode.
+// The error is a *SharedModeError.
+var ErrSharedMode = errors.New("store: the database records the retired shared Claude Code mode")
+
+// SharedModeError is the refusal of a database that recorded the shared
+// mode, naming the way out (on LastSharedRelease). serve, migrate and the
+// installer say the same sentence.
+type SharedModeError struct{ Path string }
+
+func (e *SharedModeError) Error() string {
+	return fmt.Sprintf("This database records the shared Claude Code mode, which this Drydock no longer runs. On %[1]s: push your work, delete every workspace, stop Drydock, run `drydock claude-mode --db %[2]s per-workspace`, run %[1]s's installer again from its versioned URL with `--claude-mode per-workspace`, then upgrade. See docs/deploy/first-deployment.md#upgrading-to-v0270.", LastSharedRelease, e.Path)
+}
+
+func (e *SharedModeError) Unwrap() error { return ErrSharedMode }
 
 // SchemaVersion reports the applied migration count.
 func (s *DB) SchemaVersion(ctx context.Context) (int, error) {
@@ -200,55 +241,44 @@ func pragmas() url.Values {
 	return q
 }
 
-// ClaimInstance records prefix as this database's label prefix and mode as
-// its Claude Code mode on first run, and on every later run refuses a
-// different either. Adoption and deletion are label-driven (§6), so the prefix
-// decides whose containers this instance may touch; a changed prefix would
-// orphan every container the database knows and could adopt another
-// instance's. Changing it is a migration, not a flag. The mode decides what
-// every workspace's container was built for — one shared login, or a config
-// volume each — so a boot under the other would run each workspace on a
-// layout it does not have; it changes only through SetClaudeMode, while no
-// workspace exists.
-func (s *DB) ClaimInstance(ctx context.Context, prefix, mode string, now time.Time) error {
+// ClaimInstance records prefix as this database's label prefix on first run,
+// and on every later run refuses a different one. Adoption and deletion are
+// label-driven (§6), so the prefix decides whose containers this instance may
+// touch; a changed prefix would orphan every container the database knows and
+// could adopt another instance's. Changing it is a migration, not a flag. The
+// Claude Code mode it records is per-workspace, the only one (migration 13's
+// CHECK).
+func (s *DB) ClaimInstance(ctx context.Context, prefix string, now time.Time) error {
 	if _, err := s.ExecContext(ctx,
-		`INSERT INTO instance (id, label_prefix, claude_mode, created_at) VALUES (1, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
-		prefix, mode, now.UTC().Format(time.RFC3339Nano)); err != nil {
+		`INSERT INTO instance (id, label_prefix, claude_mode, created_at) VALUES (1, ?, 'per-workspace', ?) ON CONFLICT(id) DO NOTHING`,
+		prefix, now.UTC().Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
-	var recorded, recordedMode string
-	if err := s.QueryRowContext(ctx, `SELECT label_prefix, claude_mode FROM instance WHERE id = 1`).Scan(&recorded, &recordedMode); err != nil {
+	var recorded string
+	if err := s.QueryRowContext(ctx, `SELECT label_prefix FROM instance WHERE id = 1`).Scan(&recorded); err != nil {
 		return err
 	}
 	if recorded != prefix {
 		return fmt.Errorf("this database belongs to label prefix %q, not %q: its workspaces' containers carry %q labels, and starting under another prefix would orphan them and could adopt another instance's", recorded, prefix, recorded)
 	}
-	if recordedMode != mode {
-		return &ModeMismatchError{Recorded: recordedMode, Asked: mode}
-	}
 	return nil
 }
 
-// ErrModeMismatch: a boot asked for a Claude Code mode other than the one the
-// database records. The error is a *ModeMismatchError.
-var ErrModeMismatch = errors.New("store: the Claude Code mode differs from the recorded one")
-
-// ModeMismatchError names both modes and how to change the recorded one.
-type ModeMismatchError struct{ Recorded, Asked string }
-
-func (e *ModeMismatchError) Error() string {
-	return fmt.Sprintf("this database records Claude Code mode %q, not %q: its workspaces were built for %q. "+
-		"Switching is a clean slate: push your work, delete every workspace, stop Drydock, run "+
-		"`drydock claude-mode --db <path> %s`, then start it with --claude-mode %s", e.Recorded, e.Asked, e.Recorded, e.Asked, e.Asked)
+// querier is what a read of the recorded mode needs: *sql.DB and *sql.Tx
+// both are one.
+type querier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
-
-func (e *ModeMismatchError) Unwrap() error { return ErrModeMismatch }
 
 // ClaudeMode is the recorded Claude Code mode, or "" when no instance has
 // been claimed yet (a database no server has started on).
 func (s *DB) ClaudeMode(ctx context.Context) (string, error) {
+	return claudeMode(ctx, s)
+}
+
+func claudeMode(ctx context.Context, q querier) (string, error) {
 	var mode string
-	err := s.QueryRowContext(ctx, `SELECT claude_mode FROM instance WHERE id = 1`).Scan(&mode)
+	err := q.QueryRowContext(ctx, `SELECT claude_mode FROM instance WHERE id = 1`).Scan(&mode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -263,20 +293,26 @@ func (s *DB) ClaudeMode(ctx context.Context) (string, error) {
 // 'shared' on the instance row it finds, so that is the answer; one with no
 // instance row (or table) has recorded nothing, "" as ClaudeMode says.
 func (s *DB) RecordedClaudeMode(ctx context.Context) (string, error) {
+	return recordedClaudeMode(ctx, s)
+}
+
+// recordedClaudeMode is RecordedClaudeMode through q, every read of it: the
+// read-only handle, or migrate's transaction.
+func recordedClaudeMode(ctx context.Context, q querier) (string, error) {
 	var tables int
-	if err := s.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'instance'`).Scan(&tables); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'instance'`).Scan(&tables); err != nil {
 		return "", err
 	}
 	if tables == 0 {
 		return "", nil
 	}
 	var cols int
-	if err := s.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('instance') WHERE name = 'claude_mode'`).Scan(&cols); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('instance') WHERE name = 'claude_mode'`).Scan(&cols); err != nil {
 		return "", err
 	}
 	if cols == 0 {
 		var rows int
-		if err := s.QueryRowContext(ctx, `SELECT count(*) FROM instance WHERE id = 1`).Scan(&rows); err != nil {
+		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM instance WHERE id = 1`).Scan(&rows); err != nil {
 			return "", err
 		}
 		if rows == 0 {
@@ -284,51 +320,5 @@ func (s *DB) RecordedClaudeMode(ctx context.Context) (string, error) {
 		}
 		return "shared", nil
 	}
-	return s.ClaudeMode(ctx)
-}
-
-// ErrWorkspacesExist: the recorded mode cannot change while any workspace
-// row exists, in any state, deleting included. The error is a
-// *WorkspacesExistError.
-var ErrWorkspacesExist = errors.New("store: workspaces exist")
-
-// WorkspacesExistError says how many.
-type WorkspacesExistError struct{ Count int }
-
-func (e *WorkspacesExistError) Error() string {
-	return fmt.Sprintf("%d workspace(s) exist: switching the Claude Code mode is a clean slate, so push your work and delete every workspace first", e.Count)
-}
-
-func (e *WorkspacesExistError) Unwrap() error { return ErrWorkspacesExist }
-
-// SetClaudeMode changes the recorded Claude Code mode, refused with a
-// *WorkspacesExistError while any workspace exists (per-workspace-claude
-// design, *Operations*: there is no in-place switch in either direction).
-// The count and the write are one IMMEDIATE transaction. changed is false
-// when the mode was already recorded, or when nothing is recorded yet — a
-// database no server has started on, whose first boot records its own
-// --claude-mode. The caller holds the instance lock, so no server is running
-// that could create a workspace under the old mode after the count.
-func (s *DB) SetClaudeMode(ctx context.Context, mode string) (changed bool, err error) {
-	tx, err := s.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
-	var n int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM workspace`).Scan(&n); err != nil {
-		return false, err
-	}
-	if n > 0 {
-		return false, &WorkspacesExistError{Count: n}
-	}
-	res, err := tx.ExecContext(ctx, `UPDATE instance SET claude_mode = ? WHERE id = 1 AND claude_mode <> ?`, mode, mode)
-	if err != nil {
-		return false, err
-	}
-	k, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return k > 0, tx.Commit()
+	return claudeMode(ctx, q)
 }

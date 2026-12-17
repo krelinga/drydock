@@ -96,6 +96,7 @@ func secretsServer(t *testing.T, dir string, masterKey []byte, seed ...string) *
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	srv.claudeImage.Run = refuseImageBuild{} // boot's image warm only logs
 	go func() { done <- srv.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
 	select {
@@ -258,11 +259,10 @@ func TestSecretsCanarySweep(t *testing.T) {
 			NewCommands []struct {
 				WorkspaceID string `json:"workspace_id"`
 			} `json:"new_commands"`
-			NeedsSupervisorRestart []json.RawMessage `json:"needs_supervisor_restart"`
 		} `json:"stale"`
 	}
 	json.Unmarshal([]byte(rotated), &rot)
-	if !rot.Rotated || len(rot.Stale.NewCommands) != 1 || rot.Stale.NewCommands[0].WorkspaceID != wsGranted || rot.Stale.NeedsSupervisorRestart == nil {
+	if !rot.Rotated || len(rot.Stale.NewCommands) != 1 || rot.Stale.NewCommands[0].WorkspaceID != wsGranted || strings.Contains(rotated, "needs_supervisor_restart") {
 		t.Errorf("rotate: %s", rotated)
 	}
 	if env, _, _ := r.export(t, wsGranted); !strings.Contains(env, "TEST_DATABASE_URL="+value2+"\n") {

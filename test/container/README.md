@@ -31,9 +31,13 @@ What it covers:
   workspace folder `/workspaces/<name>` in the name's case (where exec runs, and the trust record
   the Feature writes), and the image `vsc-<name lowercased>-<hash>` that `container.BuiltImages`
   computes.
-- **Claude** (Phase 5): five workspaces share one credential volume and each runs the pinned
-  `claude`; the volume owner helper; fakeclaude's login in a real container, where the PTY
-  semantics Spike 01 relied on are measured through `docker run -t`.
+- **Claude** (Phase 5, per workspace): each workspace mounts its own config volume
+  (`<prefix>-claude-<id>`, local, labelled with its id), what one writes there another does not
+  read, and each runs the pinned `claude`; the volume owner helper, and a first workspace whose
+  remote user is not vscode; `TestThePerWorkspaceModeEndToEnd`'s sign-in check (never a real
+  login: `signed_out`), the session gate, and a delete that logs out and removes that volume; a
+  paused container refuses the `docker exec` that ends a session, and once unpaused takes its
+  `SIGTERM`.
 - **Previews** (`TestViteHMRThroughThePreviewProxy`): a workspace from `node:22-bookworm-slim`
   (the pinned Claude base, with `remoteUser: node`), Vite installed from npm and serving the clone,
   nothing published, reached through the real preview socket after the handshake — Vite sees

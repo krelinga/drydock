@@ -201,12 +201,12 @@ func TestEveryJobEndsWithOneEvent(t *testing.T) {
 	e.p.idle()
 	e.endsOnce(t, v.ID, mark, JobRebuild, workspace.JobOK)
 
-	// supervisor restart, ok and failed: its events are the supervisor's
-	// own, so the end is a commit of its own after them.
+	// session restart, ok and failed: its events are the session's own, so
+	// the end is a commit of its own after them.
 	var restartErr error
-	e.p.SupervisorRestart = func(ctx context.Context, id string) error {
-		_, err := e.log.Emit(ctx, id, events.Error, events.KindSupervisorState, "The session server could not be stopped.",
-			workspace.SupervisorData{State: "degraded", Reason: "stop_failed"})
+	restart := func(ctx context.Context, id string) error {
+		_, err := e.log.Emit(ctx, id, events.Error, events.KindWorkspaceClaude, "The session could not be ended.",
+			map[string]any{"state": "signed_in"})
 		if err != nil {
 			return err
 		}
@@ -216,21 +216,21 @@ func TestEveryJobEndsWithOneEvent(t *testing.T) {
 		restartErr = nil
 		outcome := workspace.JobOK
 		if failed {
-			// #86: the restart whose stop failed.
-			restartErr = errors.New("stopping the session server: docker exec failed")
+			// #86: the restart whose end failed.
+			restartErr = errors.New("ending the session: docker exec failed")
 			outcome = workspace.JobFailed
 		}
 		mark = e.latest(t)
-		if err := e.p.RestartSupervisor(ctx, v.ID); err != nil {
+		if err := e.p.SessionJob(ctx, v.ID, "session_restart", restart); err != nil {
 			t.Fatal(err)
 		}
 		e.p.idle()
-		prev = e.endsOnce(t, v.ID, mark, JobSupervisor, outcome)
-		if prev.Kind != events.KindSupervisorState {
-			t.Errorf("supervisor (failed %v): the event before the end is %s", failed, prev.Kind)
+		prev = e.endsOnce(t, v.ID, mark, "session_restart", outcome)
+		if prev.Kind != events.KindWorkspaceClaude {
+			t.Errorf("session restart (failed %v): the event before the end is %s", failed, prev.Kind)
 		}
-		if got := rec.last(); got != "supervisor:own" {
-			t.Errorf("supervisor (failed %v): %s", failed, got)
+		if got := rec.last(); got != "session_restart:own" {
+			t.Errorf("session restart (failed %v): %s", failed, got)
 		}
 	}
 
@@ -265,7 +265,7 @@ func TestEveryJobEndsWithOneEvent(t *testing.T) {
 
 	// Every job above, and nothing else, ended.
 	want := []string{"create:own", "stop:carried", "stop:carried", "start:own", "rebuild:carried", "rebuild:own",
-		"supervisor:own", "supervisor:own", "delete:carried", "delete:carried"}
+		"session_restart:own", "session_restart:own", "delete:carried", "delete:carried"}
 	if got := rec.all(); strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("job ends\n got %v\nwant %v", got, want)
 	}
@@ -358,17 +358,17 @@ func TestAJobCutOffByADeleteEndsCancelled(t *testing.T) {
 		}
 	})
 
-	t.Run("supervisor", func(t *testing.T) {
+	t.Run("session", func(t *testing.T) {
 		e := lifecycleEnv(t)
 		v := e.running(t, alpha)
 		started := make(chan struct{})
-		e.p.SupervisorRestart = func(ctx context.Context, id string) error {
+		restart := func(ctx context.Context, id string) error {
 			close(started)
 			<-ctx.Done()
 			return ctx.Err()
 		}
 		mark := e.latest(t)
-		if err := e.p.RestartSupervisor(ctx, v.ID); err != nil {
+		if err := e.p.SessionJob(ctx, v.ID, "session_restart", restart); err != nil {
 			t.Fatal(err)
 		}
 		<-started
@@ -377,9 +377,9 @@ func TestAJobCutOffByADeleteEndsCancelled(t *testing.T) {
 		}
 		e.p.idle()
 		ends := e.jobEnds(t, v.ID, mark)
-		if len(ends) != 2 || ends[0].Kind != JobSupervisor || ends[0].Outcome != workspace.JobCancelled ||
+		if len(ends) != 2 || ends[0].Kind != "session_restart" || ends[0].Outcome != workspace.JobCancelled ||
 			ends[1].Kind != JobDelete || ends[1].Outcome != workspace.JobOK {
-			t.Fatalf("job ends %+v, want supervisor:cancelled then delete:ok", ends)
+			t.Fatalf("job ends %+v, want session_restart:cancelled then delete:ok", ends)
 		}
 	})
 }

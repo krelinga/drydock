@@ -296,8 +296,8 @@ func TestUpRefusesWithoutAGuard(t *testing.T) {
 	}
 }
 
-// read-configuration and exec are given the guard too, and the session
-// server's exec: each creates nothing, and the guard passes their docker
+// read-configuration and exec are given the guard too, and a web
+// terminal's exec (ExecCmd): each creates nothing, and the guard passes their docker
 // commands through. The pair goes among the CLI's options, never into the
 // command exec runs. Without a guard (a test's Manager) none is given.
 func TestEveryInvocationIsGuarded(t *testing.T) {
@@ -312,9 +312,11 @@ func TestEveryInvocationIsGuarded(t *testing.T) {
 		if _, err := m.ExecIn(context.Background(), ExecSpec{WorkspaceID: wsID, Folder: s.Folder, Argv: []string{"echo", "--docker-path"}}); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := m.StartSession(context.Background(), rec, SessionSpec{WorkspaceID: wsID, Folder: s.Folder, Capacity: 4}, 80, 24); err != nil {
+		c, err := m.ExecCmd(SessionSpec{WorkspaceID: wsID, Folder: s.Folder}, []string{"tmux", "attach"})
+		if err != nil {
 			t.Fatal(err)
 		}
+		rec.StartPTY(context.Background(), c, 80, 24)
 		if len(rec.calls) != 3 {
 			t.Fatalf("%d calls", len(rec.calls))
 		}

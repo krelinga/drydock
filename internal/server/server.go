@@ -57,7 +57,6 @@ import (
 	"github.com/krelinga/drydock/internal/auth"
 	"github.com/krelinga/drydock/internal/broker"
 	"github.com/krelinga/drydock/internal/catalog"
-	"github.com/krelinga/drydock/internal/classify"
 	"github.com/krelinga/drydock/internal/claudeimage"
 	"github.com/krelinga/drydock/internal/clone"
 	"github.com/krelinga/drydock/internal/config"
@@ -65,16 +64,13 @@ import (
 	"github.com/krelinga/drydock/internal/dockerguard"
 	"github.com/krelinga/drydock/internal/events"
 	"github.com/krelinga/drydock/internal/github"
-	"github.com/krelinga/drydock/internal/identity"
 	"github.com/krelinga/drydock/internal/life"
-	"github.com/krelinga/drydock/internal/login"
 	"github.com/krelinga/drydock/internal/preview"
 	"github.com/krelinga/drydock/internal/provision"
 	"github.com/krelinga/drydock/internal/reconcile"
 	"github.com/krelinga/drydock/internal/secrets"
 	"github.com/krelinga/drydock/internal/store"
 	"github.com/krelinga/drydock/internal/subproc"
-	"github.com/krelinga/drydock/internal/supervisor"
 	"github.com/krelinga/drydock/internal/sys"
 	"github.com/krelinga/drydock/internal/terminal"
 	"github.com/krelinga/drydock/internal/usage"
@@ -105,27 +101,16 @@ type Server struct {
 	// git remote, a remote env, a minimal config with --network=host — set
 	// between New and Serve.
 	Provisioner *provision.Provisioner
-	// Identity is the expiry watch over the shared Claude login (§7.3),
-	// always present: with no volume yet it reports absent, which is the
-	// first-run state. Its Source is a test's seam, set between New and
-	// Serve.
-	Identity *identity.Watch
-	// Supervisor runs each running workspace's `claude remote-control`
-	// server (§8). Like the Provisioner's, its exported fields are a test's
-	// seam between New and Serve.
-	Supervisor *supervisor.Manager
-	// SignIns is the per-workspace mode's sign-in checker (internal/wsclaude):
-	// each running workspace's own `claude auth status`. Nil in the shared
-	// mode, whose login is the identity watch's.
+	// SignIns is the sign-in checker (internal/wsclaude): each running
+	// workspace's own `claude auth status`.
 	SignIns *wsclaude.Checker
-	// Sessions is the per-workspace mode's sessions: the presses' job
-	// bodies, View session, and the 15-second observation. Nil in the
-	// shared mode.
+	// Sessions is the workspaces' Claude Code sessions: the presses' job
+	// bodies, View session, and the 15-second observation.
 	Sessions *wsclaude.Sessions
 	// Terminals is the web terminal's relay (per-workspace-claude design,
-	// stage 1): *Sign in* runs plain `claude` in the login container on
-	// the shared volume. Its Launchers are a test's seam, set between New
-	// and Serve.
+	// stage 1): *Sign in* runs plain `claude` in the workspace's own
+	// container, and *View session* attaches to its session. Its Launchers
+	// are a test's seam, set between New and Serve.
 	Terminals *terminal.Manager
 	// Usage measures each workspace's memory and disk and the workspace
 	// filesystem (§6 *Resources*, §12 *Disk full*). Nil when env has no
@@ -150,21 +135,17 @@ type Server struct {
 	// reconciled closes when boot reconciliation has finished, so a test
 	// can set up workspace rows reconciliation would otherwise move.
 	reconciled chan struct{}
-	// identityWork is the identity watch's group in Serve's work, stored as
-	// Serve starts the watch: a test stops it to see the check route refuse
-	// what nothing would answer.
-	identityWork atomic.Pointer[life.Group]
+	// claudeWork is the sign-in checks' and session observations' group in
+	// Serve's work, stored as Serve starts them: a test stops it to see the
+	// check route refuse what nothing would answer.
+	claudeWork atomic.Pointer[life.Group]
 	// terminalWork is the web terminal's group in Serve's work, stored for
 	// a test's look at it.
 	terminalWork atomic.Pointer[life.Group]
-	// supervisorWork is the session supervisors' group in Serve's work,
-	// stored for tests that wait for it.
-	supervisorWork atomic.Pointer[life.Group]
 	// provisionWork is the provisioner's group in Serve's work, stored
 	// likewise: a test stops it to see the workspace routes refuse.
 	provisionWork atomic.Pointer[life.Group]
-	// claudeImage is the Claude image's builder: the identity watch's, the
-	// shared sign-in's and, in the per-workspace mode, the logout helper's.
+	// claudeImage is the Claude image's builder: the logout helper's.
 	claudeImage *claudeimage.Builder
 	// clock is env's, for the bounds shutdown waits under.
 	clock sys.Clock
@@ -193,10 +174,8 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 		return nil, err
 	}
 	// Before anything can touch a container: whose containers these are is
-	// decided by the prefix the database was created with (§6), and what
-	// they were built for by its Claude Code mode (per-workspace-claude
-	// design, *Operations*).
-	if err := db.ClaimInstance(ctx, cfg.LabelPrefix, string(cfg.ClaudeMode), env.Clock.Now()); err != nil {
+	// decided by the prefix the database was created with (§6).
+	if err := db.ClaimInstance(ctx, cfg.LabelPrefix, env.Clock.Now()); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -218,10 +197,9 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 	// A token's mint and revocation are each a row and its event, one fact.
 	svc.Tokens.Events = s.Events
 	s.Workspaces = &workspace.Store{DB: db.DB, Events: s.Events, Env: env, Root: cfg.WorkspaceRoot, Cap: cfg.ContainerCap}
-	// Drydock's own uid owns the shared credential volume (§7.1): the dev
+	// Drydock's own uid owns each workspace's Claude Code volume: the dev
 	// container CLI, run as Drydock, gives every workspace's remote user
-	// this uid, and *Sign in*'s container writes the credential as it.
-	// The docker guard is this binary, run as "docker" from each
+	// this uid. The docker guard is this binary, run as "docker" from each
 	// workspace's guard directory (design §6, "The docker guard"). A path
 	// that cannot be found leaves Binary empty, and every devcontainer
 	// invocation then fails rather than run unguarded.
@@ -246,18 +224,11 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 	previews.Revoked = func(portID string) {
 		s.Proxy.CloseWhere(func(t preview.Target) bool { return t.PortID == portID })
 	}
-	// The Claude Code version is this binary's, not the Feature's default:
-	// the classifiers compiled in here were recorded against it, so a
-	// Feature release under the same major tag cannot move it (§11).
-	feature := map[string]any{"claudeCodeVersion": classify.ClaudeCodeVersion}
-	perWorkspace := cfg.ClaudeMode.PerWorkspace()
-	// The pinned version is the per-workspace mode's first-boot fallback
-	// only (decision 11): step 7 checks that claude runs, not which version.
-	claudeVersion := classify.ClaudeCodeVersion
-	if perWorkspace {
-		feature["claudeMode"] = string(config.ClaudePerWorkspace)
-		claudeVersion = ""
-	}
+	// The Feature runs the per-workspace mode, the only one. The pinned
+	// Claude Code version is its first-boot fallback only (decision 11):
+	// step 7 checks that claude runs, not which version, so the provisioner
+	// is given none to require.
+	feature := map[string]any{"claudeCodeVersion": claudeimage.ClaudeCodeVersion, "claudeMode": "per-workspace"}
 	if cfg.BotName != "" {
 		feature["botName"] = cfg.BotName
 	}
@@ -267,80 +238,49 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 	s.Provisioner = &provision.Provisioner{Workspaces: s.Workspaces, Events: s.Events, Containers: containers,
 		Feature: cfg.Feature, FeatureOptions: feature, Timeout: cfg.ProvisionTimeout,
 		Disk: env.Disk, DiskLimitPercent: cfg.DiskLimitPercent,
-		ClaudeVolume: cfg.ClaudeVolume, PerWorkspaceClaude: perWorkspace, ClaudeCodeVersion: claudeVersion,
 		Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
-	// The session supervisor (§8): started at step 8, at boot for every
-	// running workspace, and from POST …/supervisor; stopped, SIGTERM first,
-	// before a stop, a rebuild or a delete touches the container.
-	s.Supervisor = &supervisor.Manager{DB: db.DB, Events: s.Events, Env: env,
-		Runtime: supervisor.ContainerRuntime{Containers: containers, PTY: subproc.Exec{}},
-		Spec:    s.Provisioner.SessionSpec,
-		Logf:    func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
-	s.Provisioner.StartSupervisor = func(ctx context.Context, w workspace.Workspace) error {
-		return s.Supervisor.Start(ctx, w.ID)
+	// Step 8, and boot's resume of running workspaces, ask for the
+	// workspace's sign-in check; a stop, rebuild or delete ends its session
+	// and closes its terminals.
+	// Docker does not exec into a paused container: a check or an
+	// observation skips it, and it keeps its last state.
+	paused := func(ctx context.Context, id string) (bool, error) {
+		ids, err := s.Provisioner.Containers.Paused(ctx, id)
+		return len(ids) > 0, err
 	}
-	s.Provisioner.StopSupervisor = func(ctx context.Context, w workspace.Workspace) error {
-		return s.Supervisor.Stop(ctx, w.ID)
+	s.SignIns = &wsclaude.Checker{Workspaces: s.Workspaces, Events: s.Events, Clock: env.Clock,
+		Interval: cfg.IdentityInterval, Exec: s.workspaceExec, Paused: paused,
+		Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
+	s.Provisioner.StartClaude = func(ctx context.Context, w workspace.Workspace) error {
+		return s.SignIns.Check(w.ID)
 	}
-	s.Provisioner.ForgetSupervisor = s.Supervisor.Forget
-	s.Provisioner.ParkSupervisor = func(ctx context.Context, w workspace.Workspace, reason, detail string) error {
-		return s.Supervisor.Park(ctx, w.ID, supervisor.Reason(reason), detail)
+	// The session: its presses are provisioner jobs (SessionJob), and
+	// every running workspace's is observed every 15 s.
+	s.Sessions = &wsclaude.Sessions{Workspaces: s.Workspaces, Clock: env.Clock, Random: env.Random,
+		Spec: s.Provisioner.SessionSpec, Containers: &s.Provisioner.Containers, Paused: paused,
+		Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
+	// A Sign in that ends signed in starts the session, as New session
+	// would (decision 19): only the check after a sign-in calls this,
+	// and the start is the press's own job, through the provisioner's
+	// door. A start the door or the gate refuses is not made, and not
+	// owed: the workspace was stopped, already has a session, or is
+	// held by a job whose own end decides what it should have.
+	s.SignIns.AfterSignIn = func(ctx context.Context, id string, mark int64) {
+		err := s.Sessions.AfterSignIn(ctx, s.Provisioner, id, mark)
+		if ctx.Err() != nil {
+			return
+		}
+		if line := afterSignInLog(id, err); line != "" {
+			fmt.Fprintln(os.Stderr, line)
+		}
 	}
-	s.Provisioner.SupervisorRestart = s.Supervisor.Restart
-	// A sign-in resumes the supervisors waiting on one, each as a provisioner
-	// job (ResumeAwaitingLogin, wired to the identity watch below).
-	s.Provisioner.SupervisorsAwaitingLogin = s.Supervisor.AwaitingLogin
-	s.Provisioner.SupervisorResume = s.Supervisor.Resume
-	if perWorkspace {
-		// The per-workspace mode (per-workspace-claude design, stage 2) runs
-		// no remote-control server: step 8, and boot's resume of running
-		// workspaces, ask for the workspace's sign-in check instead; a stop,
-		// rebuild or delete closes the workspace's terminals. The supervisor
-		// is never handed a workspace.
-		// Docker does not exec into a paused container: a check or an
-		// observation skips it, and it keeps its last state.
-		paused := func(ctx context.Context, id string) (bool, error) {
-			ids, err := s.Provisioner.Containers.Paused(ctx, id)
-			return len(ids) > 0, err
-		}
-		s.SignIns = &wsclaude.Checker{Workspaces: s.Workspaces, Events: s.Events, Clock: env.Clock,
-			Interval: cfg.IdentityInterval, Exec: s.workspaceExec, Paused: paused,
-			Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
-		s.Provisioner.StartSupervisor = func(ctx context.Context, w workspace.Workspace) error {
-			return s.SignIns.Check(w.ID)
-		}
-		// The session: its presses are provisioner jobs (SessionJob), and
-		// every running workspace's is observed every 15 s.
-		s.Sessions = &wsclaude.Sessions{Workspaces: s.Workspaces, Clock: env.Clock, Random: env.Random,
-			Spec: s.Provisioner.SessionSpec, Containers: &s.Provisioner.Containers, Paused: paused,
-			Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
-		// A Sign in that ends signed in starts the session, as New session
-		// would (decision 19): only the check after a sign-in calls this,
-		// and the start is the press's own job, through the provisioner's
-		// door. A start the door or the gate refuses is not made, and not
-		// owed: the workspace was stopped, already has a session, or is
-		// held by a job whose own end decides what it should have.
-		s.SignIns.AfterSignIn = func(ctx context.Context, id string, mark int64) {
-			err := s.Sessions.AfterSignIn(ctx, s.Provisioner, id, mark)
-			if ctx.Err() != nil {
-				return
-			}
-			if line := afterSignInLog(id, err); line != "" {
-				fmt.Fprintln(os.Stderr, line)
-			}
-		}
-		// A stop, rebuild or delete ends the session as End does — SIGTERM
-		// to the wrapper, so claude archives its app session — and closes
-		// the workspace's terminals; it never fails the action, whose
-		// container step ends whatever is left.
-		s.Provisioner.StopSupervisor = func(ctx context.Context, w workspace.Workspace) error {
-			s.Terminals.CloseWorkspace(w.ID)
-			return workspace.Note(s.Sessions.EndForStop(ctx, w.ID) + " The workspace's terminals were closed.")
-		}
-		s.Provisioner.ParkSupervisor = nil
-		s.Provisioner.SupervisorRestart = nil
-		s.Provisioner.SupervisorsAwaitingLogin = nil
-		s.Provisioner.SupervisorResume = nil
+	// A stop, rebuild or delete ends the session as End does — SIGTERM
+	// to the wrapper, so claude archives its app session — and closes
+	// the workspace's terminals; it never fails the action, whose
+	// container step ends whatever is left.
+	s.Provisioner.StopClaude = func(ctx context.Context, w workspace.Workspace) error {
+		s.Terminals.CloseWorkspace(w.ID)
+		return workspace.Note(s.Sessions.EndForStop(ctx, w.ID) + " The workspace's terminals were closed.")
 	}
 	// Discovery reads each running container's socket table through the
 	// container manager, which resolves the container — and its PID, from
@@ -386,11 +326,9 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 		}
 		s.Secrets = &secrets.Store{DB: db.DB, Key: key, Events: s.Events, Env: env}
 		secretRoutes = s.Secrets
-		// A granted secret's value a session server prints is masked in its
-		// log as it is written (§13.5: redact by default).
-		s.Supervisor.Redact = s.secretValues
-		// …and so is one a failed build printed, in the build log it holds —
-		// failing closed: values that cannot be read withhold the log.
+		// A granted secret's value a failed build printed is masked in the
+		// build log it holds — failing closed: values that cannot be read
+		// withhold the log.
 		s.Provisioner.Redact = s.secretValuesStrict
 		// A removed repository's grants are deleted when nothing holds it
 		// any more (§4), by a workspace's removal or by a refresh; the
@@ -415,13 +353,10 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 			s.Broker.Secrets = s.Secrets
 			s.Catalog.GrantsDropped = s.Secrets.Invalidate
 		}
-		// The per-workspace mode's two verbs, for the in-container `drydock`
-		// command (decision 20): the workspace's recorded state, and "my
-		// sign-in ended", which asks for that workspace's check after a
-		// sign-in. Nil in the shared mode, which refuses both.
-		if s.SignIns != nil {
-			s.Broker.Claude = wsclaude.BrokerAnswers{Workspaces: s.Workspaces, Checker: s.SignIns}
-		}
+		// The two Claude Code verbs, for the in-container `drydock` command
+		// (decision 20): the workspace's recorded state, and "my sign-in
+		// ended", which asks for that workspace's check after a sign-in.
+		s.Broker.Claude = wsclaude.BrokerAnswers{Workspaces: s.Workspaces, Checker: s.SignIns}
 		repoCatalog = s.Catalog
 		s.Provisioner.Broker = s.Broker
 		s.Provisioner.Cloner = &clone.Cloner{DB: db.DB, GitHub: gh, Runner: subproc.Exec{}}
@@ -440,9 +375,6 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 			s.Terminals.CloseOwner(id)
 		}
 	}}.Handlers()
-	for name, h := range (api.SupervisorRoutes{Provisioner: s.Provisioner, Workspaces: s.Workspaces, Logs: s.supervisorLogs}).Handlers() {
-		handlers[name] = h
-	}
 	for name, h := range (api.RepoRoutes{Catalog: repoCatalog}).Handlers() {
 		handlers[name] = h
 	}
@@ -452,94 +384,33 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 	for name, h := range (api.TokenRoutes{Tokens: svc.Tokens}).Handlers() {
 		handlers[name] = h
 	}
-	for name, h := range (api.MetaRoutes{Version: cfg.Version, ClaudeMode: string(cfg.ClaudeMode)}).Handlers() {
+	for name, h := range (api.MetaRoutes{Version: cfg.Version}).Handlers() {
 		handlers[name] = h
 	}
 	for name, h := range (api.SecretRoutes{Store: secretRoutes}).Handlers() {
 		handlers[name] = h
 	}
-	// The Claude image is built on first need — the first check that finds
-	// a credential file — and reused; the file itself is read with the
-	// cleanup helper's busybox, so blanked and absent never wait on it.
-	// One builder for the watch and *Sign in*, so a first build is never
-	// run twice at once.
-	claudeImage := &claudeimage.Builder{Run: subproc.Exec{}, Base: cfg.ClaudeBaseImage, Version: classify.ClaudeCodeVersion}
-	s.Identity = &identity.Watch{DB: db.DB, Events: s.Events, Clock: env.Clock,
-		Volume: cfg.ClaudeVolume, Window: cfg.IdentityExpiringWindow, Interval: cfg.IdentityInterval,
-		Timeout: cfg.IdentityCheckTimeout,
-		Source: identity.DockerSource{Run: subproc.Exec{},
-			Image:     claudeImage,
-			FileImage: cfg.CleanupImage, Volume: cfg.ClaudeVolume, LabelPrefix: cfg.LabelPrefix, Clock: env.Clock,
-			Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }},
-		Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
-	// The supervisor defers to the stored identity the watch keeps (§7.3,
-	// frontend §6.6): a signed-out fleet starts no session server and spends
-	// no restart. Read through the watch, so there is one reader of the row.
-	s.Supervisor.Identity = func(ctx context.Context) (string, bool) {
-		v, err := s.Identity.Read(ctx)
-		if err != nil || v.State == nil {
-			return "", false
-		}
-		return string(*v.State), true
-	}
-	// …and a live login, announced, resumes every supervisor waiting on one:
-	// a direct call from the watch into the provisioner, which gives each a
-	// job of its own (§8). No component follows the event log; only the SSE
-	// stream does.
-	s.Identity.OnChange = func(ctx context.Context, v identity.View) {
-		if v.State == nil || !v.State.Live() {
-			return
-		}
-		// First every loop still running — one mid-start that the server is
-		// about to refuse as no_organization goes round again rather than
-		// park — then a job for each that has parked (supervisor.SignedIn).
-		s.Supervisor.SignedIn()
-		err := s.Provisioner.ResumeAwaitingLogin(ctx)
-		if err != nil && ctx.Err() == nil && !errors.Is(err, provision.ErrShuttingDown) && !errors.Is(err, context.Canceled) {
-			fmt.Fprintf(os.Stderr, "drydock: resuming session servers after a sign-in: %v\n", err)
-		}
-	}
-	for name, h := range (api.ClaudeRoutes{Watch: s.Identity, PerWorkspace: perWorkspace}).Handlers() {
+	for name, h := range (api.WorkspaceClaudeRoutes{Workspaces: s.Workspaces,
+		Checker: s.SignIns, Sessions: s.Sessions, Jobs: s.Provisioner}).Handlers() {
 		handlers[name] = h
 	}
-	wsRoutes := api.WorkspaceClaudeRoutes{Workspaces: s.Workspaces}
-	if s.SignIns != nil {
-		wsRoutes.Checker, wsRoutes.Sessions, wsRoutes.Jobs = s.SignIns, s.Sessions, s.Provisioner
-	}
-	for name, h := range wsRoutes.Handlers() {
-		handlers[name] = h
-	}
-	// The web terminal (per-workspace-claude design, *Stage 1, as decided*):
-	// *Sign in* is the login container running plain `claude` (S1), and
-	// when it ends the watch checks the volume (S6) — a check, not the
-	// handshake's LoggedIn, since a human-read screen tells Drydock nothing
-	// about whether a login happened. A check that finds one announces
-	// auth.identity, which resumes every workspace waiting on a sign-in.
-	s.claudeImage = claudeImage
-	if perWorkspace {
-		// Delete logs out (decision 13): by exec in a running container,
-		// otherwise in the logout helper, claudeimage's pinned build over
-		// the workspace's own volume — never the shared one. Best effort,
-		// bounded, and never halting the delete.
-		s.Provisioner.ClaudeLogout = (&wsclaude.Logout{Containers: &s.Provisioner.Containers,
-			Spec: s.Provisioner.SessionSpec, Image: claudeImage, Clock: env.Clock,
-			Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}).Run
-	}
-	var signIn terminal.Launcher = login.SignInLauncher{Docker: login.DockerLauncher{Run: subproc.Exec{}, Volumes: containers,
-		Image: claudeImage, Volume: cfg.ClaudeVolume, LabelPrefix: cfg.LabelPrefix,
-		UID: os.Getuid(), GID: os.Getgid(), Clock: env.Clock}}
-	if perWorkspace {
-		// The workspace's own container and config: never the shared
-		// volume, never a helper (wsclaude.SignInLauncher).
-		signIn = &wsclaude.SignInLauncher{Workspaces: s.Workspaces, Spec: s.Provisioner.SessionSpec,
-			Containers: &s.Provisioner.Containers}
-	}
-	launchers := map[terminal.Kind]terminal.Launcher{terminal.KindSignIn: signIn}
-	if perWorkspace {
-		// View session: attached to the workspace's conversation, never
-		// ending it.
-		launchers[terminal.KindSession] = &wsclaude.ViewLauncher{Workspaces: s.Workspaces,
-			Spec: s.Provisioner.SessionSpec, Containers: &s.Provisioner.Containers}
+	// Delete logs out (decision 13): by exec in a running container,
+	// otherwise in the logout helper, claudeimage's pinned build over the
+	// workspace's own volume. Best effort, bounded, and never halting the
+	// delete. Its image is warmed at boot (Serve).
+	s.claudeImage = &claudeimage.Builder{Run: subproc.Exec{}, Base: cfg.ClaudeBaseImage, Version: claudeimage.ClaudeCodeVersion}
+	s.Provisioner.ClaudeLogout = (&wsclaude.Logout{Containers: &s.Provisioner.Containers,
+		Spec: s.Provisioner.SessionSpec, Image: s.claudeImage, Clock: env.Clock,
+		Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}).Run
+	// The web terminal (per-workspace-claude design, stage 1): *Sign in*
+	// runs in the workspace's own container and config, never a helper
+	// (wsclaude.SignInLauncher); *View session* attaches to the workspace's
+	// conversation, never ending it.
+	launchers := map[terminal.Kind]terminal.Launcher{
+		terminal.KindSignIn: &wsclaude.SignInLauncher{Workspaces: s.Workspaces, Spec: s.Provisioner.SessionSpec,
+			Containers: &s.Provisioner.Containers},
+		terminal.KindSession: &wsclaude.ViewLauncher{Workspaces: s.Workspaces,
+			Spec: s.Provisioner.SessionSpec, Containers: &s.Provisioner.Containers},
 	}
 	s.Terminals = &terminal.Manager{Events: s.Events, Clock: env.Clock,
 		Launchers: launchers,
@@ -551,40 +422,32 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 			return svc.Sessions.Alive(ctx, owner)
 		},
 		OnEnd: func(ctx context.Context, v terminal.View) {
-			// At shutdown the watch is stopping too: nothing to ask.
-			if v.Kind != terminal.KindSignIn || ctx.Err() != nil {
+			// At shutdown the checks are stopping too: nothing to ask.
+			if v.Kind != terminal.KindSignIn || ctx.Err() != nil || v.WorkspaceID == nil {
 				return
 			}
-			if perWorkspace {
-				// A workspace's sign-in ended: check that workspace —
-				// the check after a sign-in, whose signed_in starts the
-				// session (decision 19), unless the sign-in ended because
-				// the workspace is going (wsclaude.StartsAfterSignIn).
-				if v.WorkspaceID != nil {
-					id := *v.WorkspaceID
-					check := s.SignIns.Check
-					if v.Reason != nil && wsclaude.StartsAfterSignIn(*v.Reason) {
-						// The run the sign-in ended in, read now: a check
-						// that answers after a stop and start, or a
-						// rebuild, then starts nothing (decision 10). A
-						// mark that cannot be read asks a plain check.
-						if mark, err := s.Workspaces.RunMark(ctx, id); err == nil {
-							check = func(id string) error { return s.SignIns.CheckAfterSignIn(id, mark) }
-						} else {
-							fmt.Fprintf(os.Stderr, "drydock: workspace %s: reading its run after a sign-in: %v\n", id, err)
-						}
-					}
-					if err := check(id); err != nil {
-						fmt.Fprintf(os.Stderr, "drydock: the check after a sign-in: %v\n", err)
-					}
+			// A workspace's sign-in ended: check that workspace — the
+			// check after a sign-in, whose signed_in starts the session
+			// (decision 19), unless the sign-in ended because the
+			// workspace is going (wsclaude.StartsAfterSignIn).
+			id := *v.WorkspaceID
+			check := s.SignIns.Check
+			if v.Reason != nil && wsclaude.StartsAfterSignIn(*v.Reason) {
+				// The run the sign-in ended in, read now: a check that
+				// answers after a stop and start, or a rebuild, then
+				// starts nothing (decision 10). A mark that cannot be
+				// read asks a plain check.
+				if mark, err := s.Workspaces.RunMark(ctx, id); err == nil {
+					check = func(id string) error { return s.SignIns.CheckAfterSignIn(id, mark) }
+				} else {
+					fmt.Fprintf(os.Stderr, "drydock: workspace %s: reading its run after a sign-in: %v\n", id, err)
 				}
-				return
 			}
-			if err := s.Identity.Trigger(); err != nil {
+			if err := check(id); err != nil {
 				fmt.Fprintf(os.Stderr, "drydock: the check after a sign-in: %v\n", err)
 			}
 		}}
-	for name, h := range (api.TerminalRoutes{Terminals: s.Terminals, Clock: env.Clock, PerWorkspace: perWorkspace}).Handlers() {
+	for name, h := range (api.TerminalRoutes{Terminals: s.Terminals, Clock: env.Clock}).Handlers() {
 		handlers[name] = h
 	}
 	routes := api.WorkspaceRoutes{Provisioner: s.Provisioner, Workspaces: s.Workspaces, Events: s.Events,
@@ -783,19 +646,12 @@ func apiSocketHandler(gate api.Gate, apiMux *http.ServeMux, ui http.Handler) htt
 //     context, and port discovery's scan, whose docker calls (each within
 //     subproc's 5 s WaitDelay) and transaction end with its context too;
 //
-//   - the identity watch's check, which ends with it too but then removes a
-//     cut-off read's helper container under its own 30-second bound;
+//   - each workspace's sign-in check and session observation, whose
+//     `docker exec` winds down within subproc's 5 s WaitDelay;
 //
 //   - a web terminal open, which kills its process, removes its container and
 //     announces its end within terminal.EndBound (30 s at worst), which
 //     terminalFits below holds inside this wait.
-//
-//   - each session supervisor's loop, which closes its terminal at once and
-//     signals no server — its own `devcontainer exec` is SIGTERMed and given
-//     KillWait (5 s) — after a docker call it was in winds down within
-//     subproc's 5 s WaitDelay; a stop under way keeps the terminal until it
-//     has decided, and that stop is a job's, cancelled with it: about 10 s;
-//     and the loop's own stop of a server hung at a gate, cut off the same way.
 //
 // So this is the longest of those and a little more.
 //
@@ -828,39 +684,10 @@ const jobFits = uint64(workShutdownWait - max(
 // the announcement), as jobFits above does for a job.
 const terminalFits = uint64(workShutdownWait - terminal.EndBound)
 
-// secretValues are the values of the secrets a workspace's repository is
-// granted, for its session server's log to mask. Asked on every terminal
-// read, so it touches the database at most once per workspace: the
-// repository id is cached (a workspace never changes repository), and the
-// values come from the broker's snapshot, which is no cache to go stale — a
-// secret write or a grant change rebuilds it, so a value granted a moment
-// ago is masked from the next read on (§10.3: no decryption per call).
-func (s *Server) secretValues(ctx context.Context, workspaceID string) []string {
-	var repo int64
-	if v, ok := s.repoOf.Load(workspaceID); ok {
-		repo = v.(int64)
-	} else {
-		w, err := s.Workspaces.Get(ctx, workspaceID)
-		if err != nil {
-			return nil
-		}
-		repo = w.RepositoryID
-		s.repoOf.Store(workspaceID, repo)
-	}
-	entries, err := s.Secrets.Resolve(ctx, repo)
-	if err != nil {
-		return nil
-	}
-	out := make([]string, 0, len(entries))
-	for _, e := range entries {
-		out = append(out, e.Value)
-	}
-	return out
-}
-
-// secretValuesStrict is secretValues for a log served on request: an error
-// when the values cannot be read, so the caller withholds rather than serves
-// a log it could not mask.
+// secretValuesStrict are the values of the secrets a workspace's repository
+// is granted, for its held build log to mask: an error when the values cannot
+// be read, so the caller withholds rather than serves a log it could not
+// mask.
 func (s *Server) secretValuesStrict(ctx context.Context, workspaceID string) ([]string, error) {
 	w, err := s.Workspaces.Get(ctx, workspaceID)
 	if err != nil {
@@ -875,15 +702,6 @@ func (s *Server) secretValuesStrict(ctx context.Context, workspaceID string) ([]
 		out = append(out, e.Value)
 	}
 	return out, nil
-}
-
-func (s *Server) supervisorLogs(id string, n int) ([]api.LogLine, bool, bool) {
-	lines, truncated, held := s.Supervisor.Logs(id, n)
-	out := make([]api.LogLine, len(lines))
-	for i, l := range lines {
-		out[i] = api.LogLine{N: l.N, At: l.At, Text: l.Text}
-	}
-	return out, truncated, held
 }
 
 // reconcileWarning is the boot reconciliation's failure in Drydock's words:
@@ -913,56 +731,44 @@ func (s *Server) Serve(ctx context.Context) error {
 	defer stop()
 	// work owns the goroutines of the components that have moved onto
 	// life.Group: shutdown stops it and waits for it before the database
-	// closes. Today that is the provisioner's jobs, the session
-	// supervisors, the catalog, port discovery, the identity watch and the
-	// web terminals;
+	// closes. Today that is the provisioner's jobs, the catalog, port
+	// discovery, the sign-in checks and session observations, and the web
+	// terminals;
 	// the rest still end on ctx.
 	work := life.NewGroup(ctx)
 	defer work.Stop()
-	// Every workspace job — a run, a stop, a delete, a session server
-	// restart — in work, before anything can ask for one: the routes, and
+	// Every workspace job — a run, a stop, a delete, a session press — in
+	// work, before anything can ask for one: the routes, and
 	// reconciliation's resumed deletes just below.
 	provisionWork := work.Child("provision")
 	s.provisionWork.Store(provisionWork)
 	if err := s.Provisioner.RunIn(provisionWork); err != nil {
 		fmt.Fprintf(os.Stderr, "drydock: provision: %v\n", err)
 	}
-	// Every session supervisor's loop, in work, before a job's step 8 or
-	// boot's adoption can start one. Its group stopping is the detach: every
-	// terminal closed, no server signalled (Spike 02: sessions survive a
-	// restart and reconnect).
-	supervisorWork := work.Child("supervisor")
-	s.supervisorWork.Store(supervisorWork)
-	if err := s.Supervisor.RunIn(supervisorWork); err != nil {
-		fmt.Fprintf(os.Stderr, "drydock: supervisor: %v\n", err)
+	// The sign-in checks' and session observations' group — started before
+	// the boot goroutine below, whose resume of every running workspace,
+	// after reconciliation has corrected the rows, is what asks for each
+	// one's first check: nothing checks a row reconciliation is about to
+	// mark stopped, and no ask finds the worker not yet started.
+	claudeWork := work.Child("claude")
+	s.claudeWork.Store(claudeWork)
+	if err := s.SignIns.Start(claudeWork); err != nil {
+		fmt.Fprintf(os.Stderr, "drydock: sign-in checks: %v\n", err)
 	}
-	// The identity watch's group; in the per-workspace mode, the sign-in
-	// checks' — started before the boot goroutine below, whose resume of
-	// every running workspace, after reconciliation has corrected the rows,
-	// is what asks for each one's first check: nothing checks a row
-	// reconciliation is about to mark stopped, and no ask finds the worker
-	// not yet started.
-	identityWork := work.Child("identity")
-	s.identityWork.Store(identityWork)
-	if s.SignIns != nil {
-		if err := s.SignIns.Start(identityWork); err != nil {
-			fmt.Fprintf(os.Stderr, "drydock: sign-in checks: %v\n", err)
-		}
-		if err := s.Sessions.Start(identityWork); err != nil {
-			fmt.Fprintf(os.Stderr, "drydock: session observations: %v\n", err)
-		}
-		// The logout helper's image, built now rather than at a delete,
-		// whose logout has only LogoutTimeout: a first build needs the
-		// network and minutes. A build that fails here is tried again by
-		// the next delete's logout, which then records its timeout.
-		identityWork.Go("claude image", func(ctx context.Context) {
-			bctx, cancel := sys.WithTimeout(ctx, s.clock, identity.DefaultBuildTimeout)
-			defer cancel()
-			if _, err := s.claudeImage.Ensure(bctx); err != nil && ctx.Err() == nil {
-				fmt.Fprintf(os.Stderr, "drydock: building the Claude image for the logout helper: %v\n", err)
-			}
-		})
+	if err := s.Sessions.Start(claudeWork); err != nil {
+		fmt.Fprintf(os.Stderr, "drydock: session observations: %v\n", err)
 	}
+	// The logout helper's image, built now rather than at a delete, whose
+	// logout has only LogoutTimeout: a first build needs the network and
+	// minutes. A build that fails here is tried again by the next delete's
+	// logout, which then records its timeout.
+	claudeWork.Go("claude image", func(ctx context.Context) {
+		bctx, cancel := sys.WithTimeout(ctx, s.clock, claudeimage.DefaultBuildTimeout)
+		defer cancel()
+		if _, err := s.claudeImage.Ensure(bctx); err != nil && ctx.Err() == nil {
+			fmt.Fprintf(os.Stderr, "drydock: building the Claude image for the logout helper: %v\n", err)
+		}
+	})
 	// Reconcile once at boot, beside serving rather than before it: a slow
 	// daemon must not keep the sign-in page down. A failure changes nothing
 	// (reconcile refuses to act on a list it could not read), is written to
@@ -976,8 +782,9 @@ func (s *Server) Serve(ctx context.Context) error {
 			s.Events.Emit(ctx, "", events.Warn, events.KindSystemReconcile, reconcileWarning(err), nil)
 		}
 		// Then the helper containers an earlier process left (§6), of every
-		// kind internal/ephemeral knows — cleanup helpers, log probes,
-		// identity reads, login containers, owner helpers: after
+		// kind internal/ephemeral knows — cleanup helpers, log probes, owner
+		// helpers, logout helpers, and the retired identity reads and login
+		// containers an older release may have left: after
 		// reconciliation, whose resumed deletes have finished by now, by this
 		// instance's prefix only, never a workspace container, and sparing
 		// whatever this process is running.
@@ -997,6 +804,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		// access, which is safe but not what anyone wants. A container
 		// found paused gets neither its socket nor its session server: one
 		// listing, shared by both.
+		// Its Claude Code check too.
 		var paused provision.Paused
 		if ctx.Err() == nil {
 			paused = s.Provisioner.PausedAtBoot(ctx)
@@ -1006,12 +814,12 @@ func (s *Server) Serve(ctx context.Context) error {
 				fmt.Fprintf(os.Stderr, "drydock: broker: %v\n", err)
 			}
 		}
-		// Then every running workspace's session server (§6: adopt, and
-		// restart the supervisor) — after the sockets, since the launch
-		// fetches the workspace's secrets through its socket.
+		// Then every running workspace's Claude Code side (§6: adopt): its
+		// sign-in check — after the sockets, since the in-container client
+		// reaches Drydock through its socket.
 		if ctx.Err() == nil {
-			if err := s.Provisioner.ResumeSupervisors(ctx, paused); err != nil && ctx.Err() == nil {
-				fmt.Fprintf(os.Stderr, "drydock: session servers: %v\n", err)
+			if err := s.Provisioner.ResumeClaude(ctx, paused); err != nil && ctx.Err() == nil {
+				fmt.Fprintf(os.Stderr, "drydock: Claude Code checks: %v\n", err)
 			}
 		}
 	}()
@@ -1022,16 +830,6 @@ func (s *Server) Serve(ctx context.Context) error {
 	if s.Secrets != nil {
 		if _, err := s.Secrets.Undeliverable(ctx); err != nil {
 			fmt.Fprintf(os.Stderr, "drydock: secrets: %v\n", err)
-		}
-	}
-	// The expiry watch (§7.3): a check at once and every six hours, and
-	// whatever POST /api/auth/claude/check and a sign-in's end ask for:
-	// one worker, in work.
-	// The per-workspace mode has no shared login to watch; its sign-in
-	// checks started above, before boot could ask for one.
-	if s.SignIns == nil {
-		if err := s.Identity.Start(identityWork); err != nil {
-			fmt.Fprintf(os.Stderr, "drydock: identity: %v\n", err)
 		}
 	}
 	// The web terminal: each relay and its helpers in work, so shutdown
@@ -1078,14 +876,13 @@ func (s *Server) Serve(ctx context.Context) error {
 	// close: every workspace job in flight, each of which fails the step it
 	// was on, saying Drydock shut down, and writes its workspace.job end
 	// (one that outlasts the wait is left mid-provision for boot
-	// reconciliation to mark failed); the catalog's refreshes; the identity
-	// watch's checks, periodic or asked for; and every web terminal, which
-	// ends saying Drydock shut down once its process is killed and its
-	// container removed. Nothing asked of them from here on starts — a
-	// route asking for a job answers 503 — and a sign-in that ends at
-	// shutdown asks the watch for no check. The session supervisors detach: every terminal closes
-	// and no server is signalled, so the servers keep serving for the next
-	// process to adopt.
+	// reconciliation to mark failed); the catalog's refreshes; the sign-in
+	// checks, periodic or asked for; and every web terminal, which ends
+	// saying Drydock shut down once its process is killed. Nothing asked of
+	// them from here on starts — a route asking for a job answers 503 — and
+	// a sign-in that ends at shutdown asks for no check. Each workspace's
+	// session runs on in its container's tmux, for the next process to
+	// observe.
 	work.Stop()
 	workStopped := make(chan struct{})
 	go func() {
@@ -1098,17 +895,6 @@ func (s *Server) Serve(ctx context.Context) error {
 				workShutdownWait, strings.Join(late, ", "))
 		}
 	}()
-	// The supervisors' loops end beside the jobs, and that is safe in
-	// either order: stop() above cancelled ctx, and with it every job's
-	// context and the supervisor group's, in one call, before anything here
-	// waits. A job's StopSupervisor after that signals nothing (docker exec
-	// is not started under a cancelled context, and a stop cut off records
-	// nothing). Its StartSupervisor (step 8, or a restart's second half) is
-	// ordered against the detach by the group itself: launchLocked takes the
-	// loop's goroutine with TryGo, under the mutex Stop takes, so one that
-	// got in first has a context that is already cancelled — its loop leaves
-	// before launching, or closes its terminal — and one after is ErrClosed,
-	// which the cancelled step reports as Drydock shutting down.
 	// Streams never go idle, so Shutdown would wait out its whole timeout on
 	// every open browser; ending the subscriptions ends the streams first.
 	// A job still ending writes its last events after this: they are rows
@@ -1194,7 +980,7 @@ func lookupGroup(name string) (int, error) {
 	return strconv.Atoi(g.Gid)
 }
 
-// workspaceExec is the per-workspace sign-in check's exec (wsclaude.Exec):
+// workspaceExec is the sign-in check's exec (wsclaude.Exec):
 // argv in the workspace's container as its remote user, by devcontainer exec
 // through the docker guard, with the spec the session's terminals use, and
 // the provisioner's container manager, read per call (a test's seam).

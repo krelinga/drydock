@@ -61,9 +61,8 @@
 // END from the secrets store's snapshot — no GitHub request, no decryption —
 // and writes secret_access before answering, or does not answer.
 //
-// Two verbs serve the per-workspace Claude mode's in-container `drydock`
-// command (per-workspace-claude design, decision 20), and are refused in the
-// shared mode (shared_mode: no Claude field), each with no arguments, ever:
+// Two verbs serve the Feature's in-container `drydock` command
+// (per-workspace-claude design, decision 20), each with no arguments, ever:
 // GET-CLAUDE answers `OK signin=<s> session=<s> checked_at=<t>`, the
 // workspace's *recorded* sign-in and session state (never a new check, and
 // nothing secret), and SIGNIN-ENDED says only "my sign-in ended": Drydock
@@ -178,9 +177,6 @@ const (
 	// not accepted one: the operator's to fix in the App's settings, and not
 	// a revocation, though GitHub answers both with a 422.
 	ReasonPermissionMissing = "app_permission_missing"
-	// GET-CLAUDE or SIGNIN-ENDED asked of a Drydock in the shared Claude
-	// mode, which has no per-workspace sign-in to report or check.
-	ReasonSharedMode = "shared_mode"
 )
 
 func okToken(token string, expires time.Time) string {

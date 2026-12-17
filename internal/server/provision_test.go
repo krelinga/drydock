@@ -73,7 +73,6 @@ func TestWorkspaceRoutesRefusedOnceProvisionStops(t *testing.T) {
 	for _, c := range []struct{ method, path string }{
 		{"POST", "/api/workspaces/" + created.ID + "/rebuild"},
 		{"POST", "/api/workspaces/" + created.ID + "/stop"},
-		{"POST", "/api/workspaces/" + created.ID + "/supervisor"},
 		{"DELETE", "/api/workspaces/" + created.ID + "?confirm=krelinga/alpha"},
 	} {
 		if status, b := call(c.method, c.path, ""); status != http.StatusServiceUnavailable || !strings.Contains(b, `"unavailable"`) {
@@ -83,8 +82,8 @@ func TestWorkspaceRoutesRefusedOnceProvisionStops(t *testing.T) {
 	if w, err := srv.Workspaces.Get(context.Background(), created.ID); err != nil || w.State != workspace.Running {
 		t.Errorf("after the refusals: %+v %v; want it running, untouched", w, err)
 	}
-	// What a job or a request for one writes; the session server the run
-	// started keeps writing its own (supervisor.state), which is not a job's.
+	// What a job or a request for one writes; the sign-in check the run
+	// started keeps writing its own (workspace.claude), which is not a job's.
 	var wrote int
 	if err := srv.DB.DB.QueryRow(`SELECT count(*) FROM event WHERE id > ? AND workspace_id = ? AND kind IN (?, ?, ?, ?)`,
 		mark, created.ID, events.KindWorkspaceState, events.KindWorkspaceStep, events.KindWorkspaceAction, events.KindWorkspaceJob).Scan(&wrote); err != nil {
@@ -108,7 +107,7 @@ func TestShutdownEndsARunInFlight(t *testing.T) {
 	entered := make(chan struct{})
 	var once sync.Once
 	dbAtReturn := make(chan error, 1)
-	srv.Provisioner.StartSupervisor = func(ctx context.Context, w workspace.Workspace) error {
+	srv.Provisioner.StartClaude = func(ctx context.Context, w workspace.Workspace) error {
 		once.Do(func() { close(entered) })
 		<-ctx.Done()
 		time.Sleep(300 * time.Millisecond)

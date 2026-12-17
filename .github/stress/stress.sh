@@ -38,7 +38,7 @@ echo "$MINUTES" >"$WORK/minutes"
 # shellcheck source=lib.sh
 . "$here/lib.sh"
 
-PRIORITY="preview supervisor provision identity login events life catalog server"
+PRIORITY="preview provision wsclaude terminal events life catalog server"
 
 remaining() { echo $((HARD_END - $(now))); }
 

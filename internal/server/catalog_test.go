@@ -100,6 +100,7 @@ func TestShutdownEndsATriggeredCatalogRefresh(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
+	srv.claudeImage.Run = refuseImageBuild{} // boot's image warm only logs
 	go func() { done <- srv.Serve(ctx) }()
 	r := &running{cfg: cfg, srv: srv, client: unixClient(cfg.APISocket), gh: f}
 

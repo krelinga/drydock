@@ -155,11 +155,11 @@
 // image rms them — never --force, never a prune, so Docker itself refuses an
 // image a container still uses.
 //
-// EnsureClaudeVolume (§6 step 4, and the login's first act, so the two never
-// disagree) makes the shared credential volume local and labelled
-// <prefix>.claude-config=true (exactly that value: a workspace's own volume
-// carries its id there, and is never taken for the shared one), refuses a
-// foreign or non-local one, and then runs the **owner helper**
+// EnsureWorkspaceClaudeVolume (§6 step 4) makes a workspace's own volume,
+// WorkspaceClaudeVolume (<prefix>-claude-<id>), local and labelled
+// <prefix>.claude-config=<id>, refuses a foreign or non-local one or one whose
+// label names anything else (the retired shared mode's volume, labelled
+// "true", included), and then runs the **owner helper**
 // (volumeowner.go: the pinned busybox as root with only CHOWN, FOWNER and
 // DAC_OVERRIDE, --network none, the volume alone, label
 // <prefix>.volume-owner, run as an internal/ephemeral helper): an *empty* volume, whoever owns it, is given to
@@ -172,7 +172,7 @@
 // volume-nocopy. feature/prepare-test-volumes.sh carries the same line for the
 // Feature's tests, compared by a Go test.
 //
-// The per-workspace mode's session (session.go): ObserveSession and
+// The workspace's Claude Code session (session.go): ObserveSession and
 // EndSession run constant scripts by `docker exec -u <ClaudeUID>` in the
 // workspace's one running container — tmux has-session and the wrapper's
 // files; SIGTERM to the pane's process, a bounded wait, kill-session — with
@@ -181,14 +181,11 @@
 //
 // ExecCmd builds a `devcontainer exec` of a given argv in a workspace's
 // container, through the docker guard, for a caller that runs it itself (the
-// per-workspace mode's terminals and checks); ExecIn runs one.
+// web terminals and internal/wsclaude's checks); ExecIn runs one.
 //
-// In the per-workspace mode, EnsureWorkspaceClaudeVolume does the same for a
-// workspace's own volume, WorkspaceClaudeVolume (<prefix>-claude-<id>,
-// labelled <prefix>.claude-config=<id>), refusing one whose label names
-// another workspace or is the shared volume's; RemoveWorkspaceClaudeVolume,
-// the delete's, removes only that name carrying that label, and confirms by a
-// listing that it is gone. Nothing removes the shared volume.
+// RemoveWorkspaceClaudeVolume, the delete's, removes only that name carrying
+// that label, and confirms by a listing that it is gone. Nothing removes the
+// retired shared mode's volume.
 //
 // Address (address.go) is the preview proxy's resolution, per dial: docker ps
 // for exactly one *running* container with the workspace's label (none is
@@ -253,7 +250,7 @@ type Manager struct {
 	// runs to remove what the drydock user cannot (cleanup.go), and the
 	// image the credential volume's owner helper runs (volumeowner.go).
 	CleanupImage string
-	// ClaudeUID and ClaudeGID own the shared credential volume: Drydock's
+	// ClaudeUID and ClaudeGID own each workspace's Claude Code volume: Drydock's
 	// own, which every workspace's remote user is given (volumeowner.go).
 	ClaudeUID, ClaudeGID int
 	// LocalAddrs lists the addresses this host holds, which Address never
@@ -359,10 +356,9 @@ type UpSpec struct {
 	// file mount pins the socket's inode, which a Drydock restart replaces.
 	// Empty mounts nothing.
 	BrokerDir string
-	// ClaudeVolume is the shared Claude credential volume (§7.1), mounted at
-	// ClaudeConfigMountPoint — the same volume in every workspace, which is
-	// what makes one login serve them all. EnsureClaudeVolume makes it.
-	// Empty mounts nothing, and the Feature then refuses the container.
+	// ClaudeVolume is the workspace's own Claude Code volume, mounted at
+	// ClaudeConfigMountPoint. EnsureWorkspaceClaudeVolume makes it. Empty
+	// mounts nothing, and the Feature then refuses the container.
 	ClaudeVolume string
 	// Features is --additional-features: feature reference → options. It
 	// composes with what the repository declares rather than replacing it.
@@ -588,7 +584,7 @@ func ContainerName(prefix, fullName, workspaceID string, r io.Reader) (string, e
 }
 
 // ownMounts are the --mount values Drydock gives up: the broker directory
-// and the shared credential volume. Args validates both.
+// and the workspace's Claude Code volume. Args validates both.
 func (m Manager) ownMounts(s UpSpec) []string {
 	var out []string
 	if s.BrokerDir != "" {

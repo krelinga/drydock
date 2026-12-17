@@ -24,6 +24,7 @@ import (
 	"github.com/krelinga/drydock/internal/config"
 	"github.com/krelinga/drydock/internal/github/githubtest"
 	"github.com/krelinga/drydock/internal/store"
+	"github.com/krelinga/drydock/internal/subproc"
 	"github.com/krelinga/drydock/internal/sys"
 	"github.com/krelinga/drydock/internal/web"
 )
@@ -44,6 +45,19 @@ type running struct {
 	stop func()
 }
 
+// refuseImageBuild stands in for docker under boot's Claude image warm, which
+// every Serve starts: the build fails at once and only logs, so no test
+// builds a real image or leaves a waiter on its clock for long.
+type refuseImageBuild struct{}
+
+func (refuseImageBuild) Run(context.Context, subproc.Cmd) subproc.Result {
+	return subproc.Result{ExitCode: 1}
+}
+
+func (refuseImageBuild) Start(context.Context, subproc.Cmd) (subproc.Process, error) {
+	return nil, errors.New("refuseImageBuild: no process")
+}
+
 func testConfig(t *testing.T, dir string) config.Config {
 	t.Helper()
 	u, err := user.Current()
@@ -55,9 +69,6 @@ func testConfig(t *testing.T, dir string) config.Config {
 		t.Fatal(err)
 	}
 	c := config.Default()
-	// The shared mode, retired at serve's boundary (cmd/drydock) but still
-	// run by the server package until the flag goes (stage 3's PR 3).
-	c.ClaudeMode = config.ClaudeShared
 	// Not a test of the disk: the host's own fill must never refuse a create here.
 	// The disk-full tests set their own limit and inject the figures.
 	c.DiskLimitPercent = 100
@@ -76,9 +87,6 @@ func testConfig(t *testing.T, dir string) config.Config {
 	c.BrokerDir = filepath.Join(short, "sock")
 	c.LabelPrefix = "drydock.test.server"
 	c.WorkspaceRoot = filepath.Join(dir, "ws") // never the real /srv/drydock
-	// Never the real login: a volume nobody creates, so the watch reports
-	// absent without building the Claude image.
-	c.ClaudeVolume = "drydock-test-server-no-volume"
 	return c
 }
 
@@ -110,6 +118,7 @@ func startWith(t *testing.T, dir string, conf func(*config.Config), seam func(*S
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	srv.claudeImage.Run = refuseImageBuild{} // boot's image warm only logs
 	go func() { done <- srv.Serve(ctx) }()
 	var once sync.Once
 	stop := func() { once.Do(func() { cancel(); <-done }) }
@@ -270,6 +279,7 @@ func TestServeEndsWhenAListenerFails(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
+	srv.claudeImage.Run = refuseImageBuild{} // boot's image warm only logs
 	go func() { done <- srv.Serve(ctx) }()
 	r := &running{cfg: cfg, srv: srv, client: unixClient(cfg.APISocket)}
 	if resp := r.do(t, req{method: "GET", path: "/api/auth/session"}); resp.StatusCode != http.StatusUnauthorized {
@@ -770,6 +780,7 @@ func TestEventStreamEndToEnd(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	srv.claudeImage.Run = refuseImageBuild{} // boot's image warm only logs
 	go func() { done <- srv.Serve(ctx) }()
 	r := &running{cfg: cfg, srv: srv, client: unixClient(cfg.APISocket)}
 	cookie := r.signIn(t)
@@ -857,34 +868,26 @@ func TestRefusesAChangedLabelPrefix(t *testing.T) {
 	again.DB.Close()
 }
 
-// A database records the Claude Code mode it was first started in, and a boot
-// under the other is refused before anything touches a container: every
-// workspace was built for the recorded layout (per-workspace-claude design,
-// *Operations*). The mode on a fresh database is the flag's.
-func TestRefusesAChangedClaudeMode(t *testing.T) {
+// A database records the one Claude Code mode, per-workspace, at its first
+// boot; a database that recorded the retired shared mode is store's and
+// cmd/drydock's to refuse (store.TestMigrateRefusesARecordedSharedMode).
+func TestRecordsThePerWorkspaceMode(t *testing.T) {
 	dir := t.TempDir()
 	cfg := testConfig(t, dir)
-	cfg.ClaudeMode = config.ClaudePerWorkspace
 	srv, err := New(context.Background(), cfg, sys.Production())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m, _ := srv.DB.ClaudeMode(context.Background()); m != string(config.ClaudePerWorkspace) {
-		t.Errorf("recorded %q, want the flag's", m)
+	if m, _ := srv.DB.ClaudeMode(context.Background()); m != "per-workspace" {
+		t.Errorf("recorded %q, want per-workspace", m)
 	}
 	srv.apiLn.Close()
 	srv.prevLn.Close()
 	srv.DB.Close()
-
-	cfg.ClaudeMode = config.ClaudeShared
-	if _, err := New(context.Background(), cfg, sys.Production()); !errors.Is(err, store.ErrModeMismatch) {
-		t.Errorf("New in the other mode: %v; want ErrModeMismatch", err)
-	}
-	// Control: the recorded mode still starts.
-	cfg.ClaudeMode = config.ClaudePerWorkspace
+	// Control: a second boot of the same database starts.
 	again, err := New(context.Background(), cfg, sys.Production())
 	if err != nil {
-		t.Fatalf("control: the recorded mode was refused: %v", err)
+		t.Fatalf("control: a second boot was refused: %v", err)
 	}
 	again.apiLn.Close()
 	again.prevLn.Close()
@@ -920,6 +923,7 @@ func TestRepoListEndToEnd(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	srv.claudeImage.Run = refuseImageBuild{} // boot's image warm only logs
 	go func() { done <- srv.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
 	r := &running{cfg: cfg, srv: srv, client: unixClient(cfg.APISocket)}

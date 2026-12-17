@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/krelinga/drydock/internal/api"
-	"github.com/krelinga/drydock/internal/config"
 	"github.com/krelinga/drydock/internal/github/githubtest"
 	"github.com/krelinga/drydock/internal/subproc"
 	"github.com/krelinga/drydock/internal/sys"
@@ -83,7 +82,7 @@ esac
 // TestPerWorkspaceModeEndToEnd drives the per-workspace mode's server half
 // through the real server and socket (the gate lifted, as only a test can):
 //
-//   - /api/meta says the mode, and the shared login's routes answer 409;
+//   - /api/meta names no mode, and the shared login's routes are gone (404);
 //   - a workspace reaches running with the Feature asked for claudeMode
 //     per-workspace, a step 7 that takes any Claude Code version, and a
 //     step 8 that starts no server but asks for its sign-in check, whose
@@ -93,12 +92,9 @@ esac
 //     -A -s signin claude` in its container, and a fleet-wide one is refused;
 //   - a stop closes the workspace's terminal, saying why, and kills the tmux
 //     session.
-//
-// The shared mode's version of each is the rest of this package's tests.
 func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	cfg := testConfig(t, dir)
-	cfg.ClaudeMode = config.ClaudePerWorkspace
 	f := githubtest.New(t, 5189455, time.Now)
 	f.Installations = []githubtest.Installation{{ID: 77, Account: "krelinga", Repos: []githubtest.Repo{
 		{ID: 1, FullName: "krelinga/alpha", DefaultBranch: "main", PushedAt: time.Now(),
@@ -115,9 +111,6 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 	srv, err := New(context.Background(), cfg, sys.Production())
 	if err != nil {
 		t.Fatal(err)
-	}
-	if srv.SignIns == nil {
-		t.Fatal("no sign-in checker in the per-workspace mode")
 	}
 	srv.Provisioner.Cloner.BaseURL = f.URL
 	run, calls := perWorkspaceFakes(t, f.URL+"/krelinga/alpha.git")
@@ -161,11 +154,11 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 		}
 	}
 
-	if got := do("GET", "/api/meta", ""); got.status != 200 || !strings.Contains(got.body, `"claude_mode":"per-workspace"`) {
+	if got := do("GET", "/api/meta", ""); got.status != 200 || strings.Contains(got.body, "claude_mode") || !strings.Contains(got.body, `"api"`) {
 		t.Errorf("meta: %+v", got)
 	}
 	for _, rt := range [][2]string{{"GET", "/api/auth/claude"}, {"POST", "/api/auth/claude/check"}} {
-		if got := do(rt[0], rt[1], ""); got.status != 409 || !strings.Contains(got.body, api.CodeClaudePerWorkspace) {
+		if got := do(rt[0], rt[1], ""); got.status != 404 {
 			t.Errorf("%s %s: %+v", rt[0], rt[1], got)
 		}
 	}
