@@ -48,6 +48,8 @@ them. Each one is also mentioned at the step where it bites.
    then refuses the newer database (`refusing to run an older Drydock against a newer database`),
    so the rollback does not start either. The same applies to a manual downgrade with `--version`.
    Back up the database before every upgrade ([step 10](#10-upgrade-roll-back-uninstall-logs)).
+   The upgrade to v0.27.0 is never rolled back at all: a failed start leaves v0.27.0 installed
+   ([Upgrading to v0.27.0](#upgrading-to-v0270), [10.2](#102-roll-back)).
 3. **The installer has no flag for the bot identity, the container cap or the label prefix.** The
    unit runs `drydock serve` with the built-in defaults: the bot identity of the **production** App
    (`krelinga-drydock[bot]`), at most 10 workspaces, and the label prefix `drydock`. Those
@@ -1682,7 +1684,7 @@ nothing when it does. Do these in order, on the server:
   (go back to step 1). Given `--claude-mode`, it refuses with
   `error: --claude-mode was removed in v0.27.0, …`. If v0.27.0 does not start, the installer
   leaves it installed and does not roll back:
-  `drydock v0.27.0 did not start, and is left installed: there is no rollback to an older release from this upgrade …`.
+  `error: drydock v0.27.0 did not start, and is left installed: there is no rollback to an older release from this upgrade …`.
   Read `journalctl -u drydock -b`, fix what it says, and run the line again.
 - [ ] **6. Remove the shared volume.** It holds the shared mode's Claude login, and nothing reads
   it now:
@@ -1697,10 +1699,24 @@ nothing when it does. Do these in order, on the server:
 ([Upgrading to v0.27.0](#upgrading-to-v0270)). Once v0.27.0 has started, v0.26.1 cannot run the
 database again, so the installer does not roll that upgrade back: a failed start leaves v0.27.0
 installed, and says
-`drydock v0.27.0 did not start, and is left installed: there is no rollback to an older release from this upgrade …`.
-Read `journalctl -u drydock -b`, fix forward, and run the installer again. Restoring step 2's
-backup under v0.26.1, as in *Manual* below, is by hand and unsupported, and loses everything
-since the backup.
+`error: drydock v0.27.0 did not start, and is left installed: there is no rollback to an older release from this upgrade …`.
+Read `journalctl -u drydock -b`, fix forward, and run the installer again.
+
+Going back to v0.26.1 means restoring step 2's backup by hand. That is not a supported rollback:
+it loses everything since the backup, and nothing tests it. *Manual* below cannot reach v0.26.1:
+the latest bootstrapper is v0.27.0's, which refuses `--claude-mode`, and without that flag
+v0.26.1's installer falls back to the shared mode (v0.27.0 dropped `DRYDOCK_CLAUDE_MODE` from
+`/etc/drydock/drydock.env`) and refuses the per-workspace database. Run v0.26.1's own installer
+instead:
+
+```sh
+sudo systemctl stop drydock
+sudo install -m 0600 -o drydock -g drydock /root/drydock.db.<timestamp> /var/lib/drydock/drydock.db
+sudo rm -f /var/lib/drydock/drydock.db-wal /var/lib/drydock/drydock.db-shm
+curl -fsSL https://github.com/krelinga/drydock/releases/download/v0.26.1/install.sh | sudo bash -s -- --claude-mode per-workspace
+```
+
+Step 2's backup was taken after step 1's switch, so it records the per-workspace mode.
 
 - **Automatic:** if the new binary does not start, the installer puts back
   `/usr/local/bin/drydock.previous`, and `drydock.service.previous` if the unit changed. It then
@@ -1708,7 +1724,7 @@ since the backup.
   above`. That works **unless the new binary already migrated the database**
   ([Known issue 2](#0-known-issues--read-these-first)). It is never done when the unit it
   replaced passed `--claude-mode` (v0.26.1 and earlier): that is the upgrade to v0.27.0, above.
-- **Manual**, to an older release:
+- **Manual**, to an older release (not from v0.27.0 to v0.26.1 or earlier; see above):
   ```sh
   sudo systemctl stop drydock
   sudo install -m 0600 -o drydock -g drydock /root/drydock.db.<timestamp> /var/lib/drydock/drydock.db
@@ -1805,8 +1821,8 @@ do not want.
 | Installer: `the new Caddy configuration does not validate` | Bad certificate or key file, or a path typo | Read the five lines above the error. Nothing under `/etc/caddy` was changed. |
 | Installer: `--github-app-id must be the numeric App ID` | The Client ID (`Iv…`) was given | `--github-app-id 5189455` |
 | Installer, or `drydock serve` refusing to start: `This database records the shared Claude Code mode, which this Drydock no longer runs. …` | The database was left in the shared mode by v0.26.1 or earlier, and v0.27.0 runs only the per-workspace mode | Switch on v0.26.1 first: step 1 of [Upgrading to v0.27.0](#upgrading-to-v0270). The installer changed nothing. |
-| Installer: `--claude-mode was removed in v0.27.0, …` | The flag is still passed, or with Ansible, the task's `--claude-mode` argument and `drydock_claude_mode` | Run it again without it. Nothing was changed. |
-| Installer: `drydock v0.27.0 did not start, and is left installed: there is no rollback to an older release from this upgrade …` | The upgrade from v0.26.1 failed to start; that upgrade is never rolled back | Read `journalctl -u drydock -b`, fix the cause, and run the installer again ([10.2](#102-roll-back)) |
+| Installer: `error: --claude-mode was removed in v0.27.0, …` | The flag is still passed, or with Ansible, the task's `--claude-mode` argument and `drydock_claude_mode` | Run it again without it. Nothing was changed. |
+| Installer: `error: drydock v0.27.0 did not start, and is left installed: there is no rollback to an older release from this upgrade …` | The upgrade from v0.26.1 failed to start; that upgrade is never rolled back | Read `journalctl -u drydock -b`, fix the cause, and run the installer again ([10.2](#102-roll-back)) |
 | `drydock claude-mode … per-workspace`, or `drydock serve --claude-mode shared`: `The shared Claude Code mode was retired after v0.26.1; …` | A mode was given; this release runs only the per-workspace mode and switches nothing | Without a mode, `drydock claude-mode --db /var/lib/drydock/drydock.db` prints the recorded one. A shared database switches on v0.26.1 ([Upgrading to v0.27.0](#upgrading-to-v0270)). |
 | Installer: `Drydock is installed and running, and answers through Caddy, but this host could not verify the certificate …` | Everything works except certificate verification. `unable to get local issuer certificate`: a private CA without `--ca-cert`, or the wrong CA file, or a public certificate whose `--cert` file lacks the intermediates. `no alternative certificate subject name matches`: the certificate is for another name | Option A: re-run with `--ca-cert /etc/caddy/certs/drydock-ca.pem` ([4.2](#42-the-tls-certificate-and-key)). Otherwise check the SAN and the full chain ([1.3](#13-a-tls-certificate-every-client-trusts-for-that-hostname)). Everything else is installed, so a re-run with the fix is all it takes. |
 | Installer: `… could not verify the certificate Caddy serves for drydock-check.<preview-domain> …`, or `end-to-end check failed: https://drydock-check.<preview-domain>/ answered …` (it wants `'302 https://drydock-check.<preview-domain>/.drydock/denied'`) | The UI is fine; the preview site is not. Either the preview certificate does not carry `*.<preview-domain>` or is not the full chain, or (option A) it is from a CA other than `--ca-cert`; or Caddy is not serving the preview site | Check the preview certificate as in [1.3](#13-a-tls-certificate-every-client-trusts-for-that-hostname) — the SAN must show `DNS:*.<preview-domain>` — and re-run with the right `--preview-cert`/`--preview-key` ([8.7](#87-optional-enable-previews)). Or turn previews off with `--no-preview`. |

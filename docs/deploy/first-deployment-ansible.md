@@ -801,9 +801,9 @@ the task stays unchanged on a re-run. The installer refuses a value that is not
 `[user@]host[:port]` before it changes anything (`--vscode-ssh-host refused: …`). An installer from
 before v0.10.0 has neither flag and stops at either with `unknown option`. No `--claude-mode` is
 passed: v0.27.0 has one mode, and its installer refuses the flag
-(`--claude-mode was removed in v0.27.0, …`). It refuses, before it changes anything, a database
+(`error: --claude-mode was removed in v0.27.0, …`). It refuses, before it changes anything, a database
 that recorded the shared mode
-(`This database records the shared Claude Code mode, which this Drydock no longer runs. …`),
+(`error: This database records the shared Claude Code mode, which this Drydock no longer runs. …`),
 which fails the task ([Upgrading to v0.27.0](#upgrading-to-v0270)). A port is
 previewed from the workspace's page in the UI, never from the playbook
 ([runbook §8.7](first-deployment.md#87-optional-enable-previews)). The runbook's real-Safari check
@@ -1422,9 +1422,9 @@ unsupported.**
   ([step 5](#5-install)).
 - **4. Upgrade:** remove `drydock_claude_mode` and the task's `--claude-mode` argument again, as
   this document's play has neither, and set `drydock_version: v0.27.0`, in one change; then run
-  the play. Left in, the installer refuses with `--claude-mode was removed in v0.27.0, …` and
+  the play. Left in, the installer refuses with `error: --claude-mode was removed in v0.27.0, …` and
   changes nothing. If v0.27.0 does not start, the task fails with
-  `drydock v0.27.0 did not start, and is left installed: there is no rollback to an older release from this upgrade …`:
+  `error: drydock v0.27.0 did not start, and is left installed: there is no rollback to an older release from this upgrade …`:
   read `journalctl -u drydock -b`, fix forward, and run the play again. Do not set
   `drydock_version` back: v0.26.1 cannot run the database ([10.2](#102-roll-back)).
 - **6. Remove the shared volume** by hand, as the runbook says:
