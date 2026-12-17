@@ -3,8 +3,7 @@
 //	drydock serve         [flags]   run the front door on its two Unix sockets
 //	drydock passwd        [flags]   set the operator password
 //	drydock count-secrets [flags]   print how many secrets are stored (read-only)
-//	drydock claude-mode   [flags] [shared|per-workspace]
-//	                                print or change the recorded Claude Code mode
+//	drydock claude-mode   [flags]   print the recorded Claude Code mode (read-only)
 //	drydock check-preview-domain [flags]
 //	                                refuse a preview domain same-site with the UI
 //	drydock check-vscode-ssh-host [flags]
@@ -38,14 +37,16 @@
 // runs; --if-unset makes it a no-op that never reads stdin once a password
 // exists, which is what keeps an installer re-run from signing everyone out.
 //
-// claude-mode --db prints the recorded Claude Code mode, and with an
-// argument changes it (per-workspace-claude design, *Operations*): refused
-// while any workspace exists, since the switch is a clean slate, and — unlike
-// passwd — it takes the instance lock, so it is refused while Drydock runs: a
-// running server would go on creating workspaces in the mode it booted in.
-// The next serve must then pass the same --claude-mode. A --db that does not
-// exist is refused rather than created (store.Open would create, migrate and
-// lock one, root's under sudo).
+// claude-mode --db prints the recorded Claude Code mode, read-only (as
+// count-secrets reads), which may be shared: the installer asks it before it
+// replaces anything. The shared mode was retired after v0.26.1
+// (per-workspace-claude design, *Stage 3, as planned*), so any argument — the
+// setter the switch used — is refused, naming v0.26.1, which still has it and
+// knows the database's schema. serve refuses the same boundary twice, after
+// its flags are parsed and before store.Open: a --claude-mode shared, and a
+// database that recorded shared (read through store.OpenReadOnly; no file is
+// a fresh one, any other error stat-ing it a refusal). A --db that does not
+// exist is refused rather than created.
 //
 // check-preview-domain --ui-host H --preview-domain D exits 0 only when
 // config.CrossSite passes, 1 naming why, 2 on a malformed call;
@@ -94,7 +95,7 @@ func main() {
 	}
 	switch os.Args[1] {
 	case "serve":
-		os.Exit(serve(os.Args[2:]))
+		os.Exit(serve(os.Args[2:], os.Stderr))
 	case "passwd":
 		os.Exit(passwd(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	case "count-secrets":
@@ -121,8 +122,7 @@ func usage(w io.Writer) {
   drydock serve         [flags]   run the front door on its two Unix sockets
   drydock passwd        [flags]   set the operator password (ends every session)
   drydock count-secrets [flags]   print how many secrets are stored (read-only; for the installer)
-  drydock claude-mode   [flags] [shared|per-workspace]
-                                  print, or change while Drydock is stopped and no workspace exists, the Claude Code mode
+  drydock claude-mode   [flags]   print the recorded Claude Code mode (read-only; for the installer)
   drydock check-preview-domain [flags]
                                   refuse a preview domain same-site with the UI host (for the installer)
   drydock check-vscode-ssh-host [flags]
@@ -133,10 +133,11 @@ Run any of them with -h for its flags.
 `)
 }
 
-func serve(args []string) int {
+func serve(args []string, stderr io.Writer) int {
 	cfg := config.Default()
 	cfg.Version = version
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	fs.StringVar(&cfg.UIOrigin, "ui-origin", "", "the exact origin the UI is served from, e.g. https://drydock.example.com (required)")
 	fs.StringVar(&cfg.UIHost, "ui-host", "", "the hostname the UI answers to (required)")
 	fs.StringVar(&cfg.PreviewDomain, "preview-domain", "", "the separate registrable domain previews are served from")
@@ -157,7 +158,7 @@ func serve(args []string) int {
 	fs.StringVar(&cfg.BotEmail, "bot-email", cfg.BotEmail, "git user.email in workspaces: <bot-user-id>+<app-slug>[bot]@users.noreply.github.com")
 	fs.DurationVar(&cfg.ProvisionTimeout, "provision-timeout", cfg.ProvisionTimeout, "how long one clone-to-running run may take")
 	fs.StringVar(&cfg.CleanupImage, "cleanup-image", cfg.CleanupImage, "image, pinned by digest, a delete runs as root to remove files the drydock user cannot")
-	fs.Var(&cfg.ClaudeMode, "claude-mode", "how workspaces run Claude Code: shared (one login on --claude-volume for every workspace) or per-workspace (a config volume and login each); recorded at first run, and changed only by `drydock claude-mode` while no workspace exists")
+	fs.Var(&cfg.ClaudeMode, "claude-mode", "how workspaces run Claude Code: per-workspace (a config volume and login each), the default and the only mode this release runs; shared was retired after "+lastSharedRelease+" and is refused")
 	fs.StringVar(&cfg.ClaudeVolume, "claude-volume", cfg.ClaudeVolume, "the shared Claude credential volume every workspace mounts and the identity watch reads (a local Docker volume, never NFS; made if absent)")
 	fs.StringVar(&cfg.ClaudeBaseImage, "claude-base-image", cfg.ClaudeBaseImage, "image, pinned by digest, Drydock builds its Claude Code image from")
 	fs.DurationVar(&cfg.IdentityInterval, "identity-interval", cfg.IdentityInterval, "how often to check the shared Claude login")
@@ -172,14 +173,20 @@ func serve(args []string) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	srv, err := server.New(ctx, cfg, sys.Production())
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "drydock serve: %v\n", err)
+	// The retired shared mode, refused before anything is opened for
+	// writing (retired.go).
+	if err := checkClaudeModeBoundary(ctx, cfg); err != nil {
+		fmt.Fprintf(stderr, "drydock serve: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(os.Stderr, "drydock: serving on %s and %s\n", cfg.APISocket, cfg.PreviewSocket)
+	srv, err := server.New(ctx, cfg, sys.Production())
+	if err != nil {
+		fmt.Fprintf(stderr, "drydock serve: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stderr, "drydock: serving on %s and %s\n", cfg.APISocket, cfg.PreviewSocket)
 	if err := srv.Serve(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "drydock serve: %v\n", err)
+		fmt.Fprintf(stderr, "drydock serve: %v\n", err)
 		return 1
 	}
 	return 0

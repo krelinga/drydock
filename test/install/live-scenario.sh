@@ -6,6 +6,7 @@ fails=0
 pass() { printf 'ok   %s\n' "$*"; }
 fail() { printf 'FAIL %s\n' "$*"; fails=$((fails + 1)); }
 check() { local d="$1"; shift; if "$@"; then pass "$d"; else fail "$d"; fi; }
+lacks() { ! grep -q "$@"; } # lacks GREP-ARGS...: no line matches
 
 UI=drydock.test
 PW="correct horse battery staple"
@@ -123,6 +124,45 @@ if [ -n "${ASSETS:-}" ]; then
 		}
 		check "a secret is stored on $prev" grep -q '"created":true' <<<"$(put)"
 
+		# The upgrade list (first-deployment.md, *Upgrading to v0.27.0*):
+		# an install that recorded the shared Claude Code mode is refused by
+		# v0.27.0 and on, and switches on its own release first. Whether it
+		# did is asked of the installed binary, as the runbook's step 1 does
+		# — never read off an installer — so this runs while Latest is
+		# v0.26.1 and is skipped once Latest records per-workspace itself.
+		db=/var/lib/drydock/drydock.db
+		mode=$(runuser -u drydock -- drydock claude-mode --db "$db" 2>/dev/null)
+		check "control: $prev's binary reads the recorded mode ($mode)" grep -Eqx 'shared|per-workspace' <<<"$mode"
+		if [ "$mode" = shared ]; then
+			pid=$(systemctl show -p MainPID --value drydock)
+			oneliner
+			check "the one-liner refuses to upgrade a database recording shared" [ "$rc" != 0 ]
+			check "naming the switch and the runbook" grep -qF "On v0.26.1: push your work" <<<"$out"
+			check "and saying nothing was changed" grep -qF "upgrading-to-v0270. Nothing was changed." <<<"$out"
+			check "$prev still runs" [ "$(drydock version)" = "$prev" ]
+			check "and was not restarted" [ "$(systemctl show -p MainPID --value drydock)" = "$pid" ]
+			check "the database still records shared" \
+				[ "$(runuser -u drydock -- drydock claude-mode --db "$db" 2>/dev/null)" = shared ]
+
+			# Step 1's switch, on $prev: stop, the setter, and $prev's own
+			# installer again with the mode.
+			systemctl stop drydock
+			out=$(runuser -u drydock -- drydock claude-mode --db "$db" per-workspace 2>&1)
+			rc=$?
+			printf '%s\n' "$out" | sed 's/^/    /'
+			check "$prev's claude-mode switches the stopped database" [ "$rc" = 0 ]
+			out=$(env -u DRYDOCK_DOWNLOAD_BASE DRYDOCK_VERIFY_CACERT="$CA" bash -s -- --claude-mode per-workspace \
+				<"$prev_sh" 2>&1)
+			rc=$?
+			printf '%s\n' "$out" | sed 's/^/    /'
+			check "$prev's installer runs again with --claude-mode per-workspace" [ "$rc" = 0 ]
+			check "$prev runs again" systemctl is-active --quiet drydock
+			check "its drydock.env says per-workspace" \
+				grep -qx DRYDOCK_CLAUDE_MODE=per-workspace /etc/drydock/drydock.env
+			check "its binary reads per-workspace back" \
+				[ "$(runuser -u drydock -- drydock claude-mode --db "$db" 2>/dev/null)" = per-workspace ]
+		fi
+
 		oneliner
 		check "the one-liner with no flags upgrades $prev to $RELEASE" [ "$rc" = 0 ]
 		check "and says so" grep -q "upgraded Drydock $prev -> $RELEASE" <<<"$out"
@@ -135,6 +175,10 @@ if [ -n "${ASSETS:-}" ]; then
 		# The same value again is not a rotation only if the stored one still
 		# opens under the kept key, through the migrated database.
 		check "the secret stored on $prev still decrypts" grep -q '"rotated":false' <<<"$(put)"
+		check "the database records per-workspace" \
+			[ "$(runuser -u drydock -- drydock claude-mode --db "$db" 2>/dev/null)" = per-workspace ]
+		check "drydock.env no longer carries the mode" lacks '^DRYDOCK_CLAUDE_MODE=' /etc/drydock/drydock.env
+		check "nor the unit --claude-mode" lacks -F -- '--claude-mode' /etc/systemd/system/drydock.service
 	fi
 fi
 

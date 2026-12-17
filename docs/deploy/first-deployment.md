@@ -645,16 +645,13 @@ step.
   Leave out the `--preview-*` flags. Previews are optional, and
   [8.7](#87-optional-enable-previews) adds them with a re-run whenever you like.
 
-  **The Claude Code mode.** Leave `--claude-mode` out for the **shared** mode, the default: one
-  Claude login, made once from Settings, for every workspace, and one `claude remote-control`
-  server per workspace ([8.6](#86-a-claude-session-phase-5)). Add `--claude-mode per-workspace` for
-  the **per-workspace** mode instead: each workspace signs in on its own card, on a volume of its
-  own, and runs one conversation in tmux that Claude Code keeps up to date itself
-  ([8.10](#810-optional-the-per-workspace-claude-code-mode),
-  [the design](../design/per-workspace-claude/per-workspace-claude-design.md)). The first start
-  records the mode in the database, and the flag is kept in `drydock.env` for later runs. Changing
-  it later is a clean slate: every workspace is deleted first
-  ([8.10](#810-optional-the-per-workspace-claude-code-mode)).
+  **The Claude Code mode.** There is one, so there is no flag: each workspace signs in on its own
+  card, on a volume of its own, and runs one conversation in tmux that Claude Code keeps up to
+  date itself ([8.10](#810-claude-code-per-workspace),
+  [the design](../design/per-workspace-claude/per-workspace-claude-design.md)). `--claude-mode`
+  was removed in v0.27.0, and the installer refuses it. An install v0.26.1 left in the shared mode
+  switches on v0.26.1 first ([Upgrading to v0.27.0](#upgrading-to-v0270)): until then the
+  installer refuses its database, and changes nothing.
 
 **What it does, in order.** It stops at the first failure. Steps 1 to 9 only check, stage and
 decide: a refusal there leaves the installed binary, the running Drydock and every file as they
@@ -671,7 +668,7 @@ the master key), it starts Drydock again before it exits and says so:
    changed it); certificate paths must be absolute files; `--ca-cert` must be a certificate, not a key;
    the App ID must be numeric (the Client ID starts with `Iv` and is refused); the key must look
    like a PEM private key; `--secrets-key` must be a regular file of exactly 32 bytes;
-   `--claude-mode` must be `shared` or `per-workspace`. The refusals name the file and its size,
+   `--claude-mode`, removed in v0.27.0, is refused. The refusals name the file and its size,
    never its contents.
 4. It checks that the `caddy` user can read the certificate and key.
 5. It decides about the Caddyfile: the Caddy package's stock file may be replaced (it is backed up
@@ -693,9 +690,9 @@ the master key), it starts Drydock again before it exits and says so:
    `==> drydock is running vA, not the installed /usr/local/bin/drydock (vB): an earlier run did not finish; it will be restarted`.
    With a database already there, it asks the new binary which Claude Code mode the database
    recorded (`drydock claude-mode`, read-only, beside the running Drydock), and refuses here if
-   `--claude-mode`, or the mode kept in `drydock.env`, is another:
-   `error: --claude-mode per-workspace is not the mode this Drydock recorded, shared, and switching is a clean slate. …`
-   ([8.10](#810-optional-the-per-workspace-claude-code-mode)).
+   it is `shared` (as is a database from before the mode was recorded that has run):
+   `error: This database records the shared Claude Code mode, which this Drydock no longer runs. … Nothing was changed.`
+   ([Upgrading to v0.27.0](#upgrading-to-v0270)).
    With a `--secrets-key` that differs from an installed key, it asks whether any secret is stored,
    and refuses here if one is ([6.3](#63-switch-an-installed-key-to-one-you-supply)).
 10. It installs `/usr/local/bin/drydock` (keeping the one it replaces as `drydock.previous`), then
@@ -738,10 +735,10 @@ sudo -u drydock drydock passwd --db /var/lib/drydock/drydock.db
 | user and group `drydock` | system | The service account. Member of `docker`. No login shell. |
 | `caddy` user | (from the package) | Gains supplementary group `drydock` through the drop-in, so it can reach the socket. |
 | `/usr/local/bin/drydock` | root `0755` | The binary. `drydock.previous` appears after an upgrade. |
-| `/etc/drydock/drydock.env` | root `0644` | Settings: hostnames, cert paths, the `--ca-cert` path, App ID, the `--vscode-ssh-host` address, the Claude Code mode (`DRYDOCK_CLAUDE_MODE`). Nothing secret. Parsed by the installer, never `source`d. |
+| `/etc/drydock/drydock.env` | root `0644` | Settings: hostnames, cert paths, the `--ca-cert` path, App ID, the `--vscode-ssh-host` address. Nothing secret. A `DRYDOCK_CLAUDE_MODE` line v0.26.1 or earlier wrote is dropped. Parsed by the installer, never `source`d. |
 | `/etc/drydock/github-app.pem` | drydock `0400` | The App key. Passed to Drydock as a path. |
 | `/etc/drydock/secrets.key` | drydock `0400` | The secrets master key: 32 raw bytes, the file given to `--secrets-key` or generated. **[Keep a copy](#6-the-secrets-master-key-supply-it-or-back-it-up).** |
-| `/etc/systemd/system/drydock.service` | root `0644` | `drydock serve …` as `drydock`, `ProtectSystem=strict`, the fixed `PATH`. `.previous` is kept for rollback. |
+| `/etc/systemd/system/drydock.service` | root `0644` | `drydock serve …` as `drydock`, `ProtectSystem=strict`, the fixed `PATH`. `.previous` is kept for rollback, which the upgrade to v0.27.0 does not have ([10.2](#102-roll-back)). |
 | `/etc/systemd/system/caddy.service.d/drydock.conf` | root `0644` | Caddy's `EnvironmentFile`, `SupplementaryGroups=drydock`, and `/run/caddy`. |
 | `/etc/caddy/Caddyfile` | root `0644` | Drydock's. The original is kept at `/etc/caddy/Caddyfile.before-drydock.<timestamp>`. |
 | `/etc/caddy/drydock.d/` | root `0755` | Optional sites. Empty unless previews are configured. |
@@ -751,8 +748,8 @@ sudo -u drydock drydock passwd --db /var/lib/drydock/drydock.db
 | `/run/caddy/admin.sock` | caddy `0600` | Caddy's admin API, moved off `localhost:2019`. |
 | `/srv/drydock/ws/` | drydock `0700` | Clones, at `/srv/drydock/ws/<id>/<repo>`, each named after its repository without the owner (less any leading characters other than a letter or digit, `.github` → `github`; `repo` if nothing is left). Mounted `nosuid,nodev` by your `/etc/fstab` line ([3.5](#35-the-workspace-root-nosuid-and-nodev)), not by the installer. |
 | `drydock.service`, `caddy.service` | enabled | Both start at boot. |
-| Docker volume `drydock-claude-config` | (Docker's) | The shared mode's. Created by Drydock, not the installer, at the first workspace or Claude sign-in. Once someone signs in ([§8.6](#86-a-claude-session-phase-5)), it holds a live Claude login. |
-| Docker volumes `drydock-claude-<workspace id>` | (Docker's) | The per-workspace mode's, one per workspace, labelled `drydock.claude-config=<workspace id>`. Each holds that workspace's Claude login, conversations and Claude Code install; its delete logs it out and removes it ([8.10](#810-optional-the-per-workspace-claude-code-mode)). |
+| Docker volume `drydock-claude-config` | (Docker's) | The shared mode's, which v0.27.0 no longer runs: left by v0.26.1 or earlier, never by the installer. Nothing reads it now, but once someone signed in ([§8.6](#86-a-claude-session-phase-5)) it holds a live Claude login: remove it ([Upgrading to v0.27.0](#upgrading-to-v0270), step 6). |
+| Docker volumes `drydock-claude-<workspace id>` | (Docker's) | One per workspace, labelled `drydock.claude-config=<workspace id>`. Each holds that workspace's Claude login, conversations and Claude Code install; its delete logs it out and removes it ([8.10](#810-claude-code-per-workspace)). |
 
 ---
 
@@ -1114,8 +1111,8 @@ root or Docker's data lives on a network mount, order both services after it.
 
 ### 8.6 A Claude session (Phase 5)
 
-This is the shared mode, the default. In the per-workspace mode, skip to
-[8.10](#810-optional-the-per-workspace-claude-code-mode).
+This was the shared mode, which v0.27.0 no longer runs: skip to
+[8.10](#810-claude-code-per-workspace).
 
 Sign in once, from Settings. Every workspace shares the login, because every container mounts the
 same `drydock-claude-config` volume at its `CLAUDE_CONFIG_DIR`
@@ -1422,38 +1419,26 @@ the rebuild, and rolling back to an earlier release leaves the labelled containe
 
 ---
 
-### 8.10 Optional: the per-workspace Claude Code mode
+### 8.10 Claude Code, per workspace
 
-Skip this unless you installed with `--claude-mode per-workspace`, or want to switch to it. In
-this mode each workspace has its own Claude Code: its own login, on its own volume
-`drydock-claude-<id>` mounted at its `CLAUDE_CONFIG_DIR`, and one conversation, run in tmux in its
-container and reachable from the Claude app. Claude Code updates itself there; the version the
-Feature pins is only the first start's fallback. There is no fleet banner and no Sign in to Claude
-in Settings: its Claude section says *Each workspace has its own Claude Code login, on a volume of
-its own: sign in, and start a session, from the workspace's card. Deleting a workspace logs it
-out.* Every sign-in below needs you in a browser with a real account.
+Each workspace has its own Claude Code: its own login, on its own volume `drydock-claude-<id>`
+mounted at its `CLAUDE_CONFIG_DIR`, and one conversation, run in tmux in its container and
+reachable from the Claude app. Claude Code updates itself there; the version the Feature pins is
+only the first start's fallback. There is no fleet banner and no Sign in to Claude in Settings: its
+Claude section says *Each workspace has its own Claude Code login, on a volume of its own: sign in,
+and start a session, from the workspace's card. Deleting a workspace logs it out.* Every sign-in
+below needs you in a browser with a real account.
 
-**Switching modes**, either way, is a clean slate: nothing is carried over, and every workspace is
-deleted first, which deletes its clone. The installer refuses a `--claude-mode` other than the
-recorded one and says these steps:
+This is the only mode since v0.27.0. An install v0.26.1 left in the shared mode switched in step 1
+of [Upgrading to v0.27.0](#upgrading-to-v0270). To see the mode the database recorded, which
+works while Drydock runs:
 
-- [ ] Push your work, then delete every workspace in Drydock's UI.
-- [ ] Stop Drydock, and switch the database:
-  ```sh
-  sudo systemctl stop drydock
-  sudo runuser -u drydock -- drydock claude-mode --db /var/lib/drydock/drydock.db per-workspace
-  ```
-  It says `The Claude Code mode is now per-workspace. Start Drydock with --claude-mode per-workspace.`
-  While a workspace exists it refuses, `drydock claude-mode: 1 workspace(s) exist. …`, and while
-  Drydock runs, `… Drydock is running against this database; stop it first (systemctl stop drydock)`.
-  With no mode, `drydock claude-mode --db /var/lib/drydock/drydock.db` prints the recorded one,
-  and works while Drydock runs.
-- [ ] Run the installer again with `--claude-mode per-workspace`. It keeps the flag in
-  `drydock.env` and starts Drydock in that mode. Started with the other mode, `drydock serve`
-  refuses: `this database records Claude Code mode "per-workspace", not "shared": …`.
-- [ ] To go back, the same steps with `shared`. The shared mode's `drydock-claude-config` volume
-  is left as it was, with its login, for you to remove by hand if you will not go back
-  ([10.4](#104-uninstall)).
+```sh
+sudo runuser -u drydock -- drydock claude-mode --db /var/lib/drydock/drydock.db   # per-workspace
+```
+
+Given a mode, it refuses and changes nothing: `The shared Claude Code mode was retired after
+v0.26.1; …`.
 
 **Each workspace, once it is running.** The card's Claude line, and the workspace's page, say
 where it stands:
@@ -1462,8 +1447,7 @@ where it stands:
   checks each running workspace with `claude auth status` in its own container when it starts,
   after a sign-in, every six hours, and on **Check now**.
 - [ ] **Sign in** opens a terminal page, *Sign in to Claude*, running plain `claude` in the
-  workspace's folder, in its own container. Answer it as in [8.6](#86-a-claude-session-phase-5):
-  the text style, then your **Claude account** (the subscription), never an Anthropic Console API
+  workspace's folder, in its own container. Answer it: the text style, then your **Claude account** (the subscription), never an Anthropic Console API
   key; yes to trusting the folder; the sign-in link, and the code pasted into the line box with
   **Send ⏎**. Then type `/exit` or press the **/exit** button. The page says *Signed in. Drydock
   starts this workspace’s session by itself, unless one is already running; its page shows it.*,
@@ -1504,8 +1488,8 @@ where it stands:
 - [ ] **Delete** logs the workspace's Claude Code out, then removes its volume, with its login and
   conversation history. The delete's *Logging Claude Code out* step says what the logout found,
   `Logged the workspace's Claude Code out of its account.` or why not (`… its login may still be
-  listed at claude.ai; the delete goes on.`); it never stops the delete. Drydock never logs out
-  the shared mode's volume.
+  listed at claude.ai; the delete goes on.`); it never stops the delete. Drydock never touches
+  `drydock-claude-config`, the volume v0.26.1's shared mode left.
 
 **VS Code first, without Drydock's page** (the design's decision 20). Every container in this
 mode has a `drydock` command, so a workspace can be signed in and its session joined from a
@@ -1574,11 +1558,6 @@ terminal of the container alone:
 - **A workspace that signed in with an Anthropic Console API key** says *Signed in without an
   organization*: **Sign in** again and choose the subscription. If it still does, push its work and
   delete it, which logs it out and removes its volume, and create it again.
-- **A Console login in the shared mode** is the design's recovery
-  ([Sign in again, then check](../design/per-workspace-claude/per-workspace-claude-design.md#the-owners-check-of-s1-and-s6)).
-  Its last step, `claude auth logout` against the shared `drydock-claude-config` volume, **signs
-  out every workspace**. It is the one exception to the shared volume's rules, run by the owner by
-  hand and only by the owner: Drydock never runs it, in either mode.
 
 ## 9. What does not work yet
 
@@ -1589,9 +1568,9 @@ None of the following is a deployment fault. These are the phases still being bu
   (the card's capacity fraction) and the log viewer. These do not exist yet: memory and
   disk per workspace on the card, and the rest of the failure-mode
   messages from §12.
-- **Secret staleness is *"applies to new commands"* in the shared mode.** In the per-workspace
-  mode a session holds the secrets it started with, and its card says *Restart to apply secret
-  changes* ([8.10](#810-optional-the-per-workspace-claude-code-mode)).
+- **A secret change reaches a session only when it starts again.** A session holds the secrets it
+  started with, and its card says *Restart to apply secret changes*
+  ([8.10](#810-claude-code-per-workspace)).
 - **The container cap (10) is fixed** by the installer ([Known issue 3](#0-known-issues--read-these-first)).
   A create beyond the cap is refused, and you choose what to stop.
 
@@ -1648,13 +1627,87 @@ None of the following is a deployment fault. These are the phases still being bu
   **Rebuild** keeps the clone and replaces the container, so anything installed in the container
   outside the clone goes with it, as on any rebuild.
 
+#### Upgrading to v0.27.0
+
+**v0.27.0 has no rollback path. Once it has started, v0.26.1 cannot run your database again. The
+backup in step 2 is your only safety net, and restoring it under v0.26.1 is by hand and
+unsupported.**
+
+v0.27.0 runs only the per-workspace Claude Code mode ([8.10](#810-claude-code-per-workspace)). Its
+installer refuses a database that recorded the shared mode, and `--claude-mode`, and changes
+nothing when it does. Do these in order, on the server:
+
+- [ ] **1. A shared install switches first, on v0.26.1.** Check two things:
+  ```sh
+  sudo runuser -u drydock -- drydock claude-mode --db /var/lib/drydock/drydock.db
+  sudo grep -x DRYDOCK_CLAUDE_MODE=per-workspace /etc/drydock/drydock.env
+  ```
+  - Both say `per-workspace`: skip this step.
+  - The database says `per-workspace` but the `grep` prints nothing: a switch was begun with
+    `drydock claude-mode` and never put through the installer, so the unit still says `shared`
+    and Drydock is down. Run only the installer line below.
+  - The database says `shared`: all of this step. Switching is a clean slate: nothing is carried
+    over, and deleting a workspace deletes its clone. Push your work, and delete every workspace
+    in Drydock's UI. Then:
+    ```sh
+    sudo systemctl stop drydock
+    sudo runuser -u drydock -- drydock claude-mode --db /var/lib/drydock/drydock.db per-workspace
+    curl -fsSL https://github.com/krelinga/drydock/releases/download/v0.26.1/install.sh | sudo bash -s -- --claude-mode per-workspace
+    ```
+
+  The installer is v0.26.1's, from its versioned URL, so `drydock.env` and the unit say
+  `per-workspace` and Drydock starts in that mode. Never `latest`: once v0.27.0 is *Latest*, its
+  installer refuses `--claude-mode`. A plain `sudo systemctl start drydock` fails instead: the unit
+  still passes `--claude-mode=shared`, and v0.26.1 refuses a database that records
+  `per-workspace` under it. With Ansible, set `drydock_claude_mode: per-workspace`, keep
+  `drydock_version` at v0.26.1, and run the play after the stop and the `claude-mode` command
+  ([its counterpart](first-deployment-ansible.md#upgrading-to-v0270)). Then the two checks
+  should both say `per-workspace`.
+- [ ] **2. Back up the database**, as above:
+  ```sh
+  sudo systemctl stop drydock
+  sudo install -m 0600 -o root -g root /var/lib/drydock/drydock.db /root/drydock.db.$(date +%Y%m%d%H%M%S)
+  sudo systemctl start drydock
+  ```
+  The start works because step 1 ran the installer. This backup is your only safety net. The
+  Ansible play takes it itself.
+- [ ] **4. Run the line with no flags** (or the play), and no `--claude-mode`:
+  ```sh
+  sudo -v
+  curl -fsSL https://github.com/krelinga/drydock/releases/latest/download/install.sh | sudo bash
+  ```
+  It ends with `==> upgraded Drydock v0.26.1 -> v0.27.0`. Over a database that still records
+  `shared`, it refuses and changes nothing:
+  `error: This database records the shared Claude Code mode, which this Drydock no longer runs. … Nothing was changed.`
+  (go back to step 1). Given `--claude-mode`, it refuses with
+  `error: --claude-mode was removed in v0.27.0, …`. If v0.27.0 does not start, the installer
+  leaves it installed and does not roll back:
+  `drydock v0.27.0 did not start, and is left installed: there is no rollback to an older release from this upgrade …`.
+  Read `journalctl -u drydock -b`, fix what it says, and run the line again.
+- [ ] **6. Remove the shared volume.** It holds the shared mode's Claude login, and nothing reads
+  it now:
+  ```sh
+  sudo docker volume rm drydock-claude-config
+  ```
+  An install that never signed in to the shared mode gets `no such volume`, which is fine.
+
 ### 10.2 Roll back
+
+**There is no supported rollback from the upgrade to v0.27.0**
+([Upgrading to v0.27.0](#upgrading-to-v0270)). Once v0.27.0 has started, v0.26.1 cannot run the
+database again, so the installer does not roll that upgrade back: a failed start leaves v0.27.0
+installed, and says
+`drydock v0.27.0 did not start, and is left installed: there is no rollback to an older release from this upgrade …`.
+Read `journalctl -u drydock -b`, fix forward, and run the installer again. Restoring step 2's
+backup under v0.26.1, as in *Manual* below, is by hand and unsupported, and loses everything
+since the backup.
 
 - **Automatic:** if the new binary does not start, the installer puts back
   `/usr/local/bin/drydock.previous`, and `drydock.service.previous` if the unit changed. It then
   restarts the service and exits with `the upgrade failed and was rolled back to vA; see the log
   above`. That works **unless the new binary already migrated the database**
-  ([Known issue 2](#0-known-issues--read-these-first)).
+  ([Known issue 2](#0-known-issues--read-these-first)). It is never done when the unit it
+  replaced passed `--claude-mode` (v0.26.1 and earlier): that is the upgrade to v0.27.0, above.
 - **Manual**, to an older release:
   ```sh
   sudo systemctl stop drydock
@@ -1751,8 +1804,10 @@ do not want.
 | Installer: `/etc/caddy/Caddyfile was not written by this installer` | Caddy already serves other sites | Move them elsewhere, or `--take-over-caddy` (a backup is kept) |
 | Installer: `the new Caddy configuration does not validate` | Bad certificate or key file, or a path typo | Read the five lines above the error. Nothing under `/etc/caddy` was changed. |
 | Installer: `--github-app-id must be the numeric App ID` | The Client ID (`Iv…`) was given | `--github-app-id 5189455` |
-| Installer: `--claude-mode per-workspace is not the mode this Drydock recorded, shared, and switching is a clean slate. …` (or the other way round) | The database records the mode its first start ran in, and a change of mode deletes every workspace first | Run it with the recorded mode to stay, or switch as the message says ([8.10](#810-optional-the-per-workspace-claude-code-mode)). Nothing was changed. |
-| `drydock serve` refuses to start: `this database records Claude Code mode "…", not "…"` | The database was switched with `drydock claude-mode`, but the service still runs the old mode | Run the installer again with `--claude-mode` set to the new mode ([8.10](#810-optional-the-per-workspace-claude-code-mode)) |
+| Installer, or `drydock serve` refusing to start: `This database records the shared Claude Code mode, which this Drydock no longer runs. …` | The database was left in the shared mode by v0.26.1 or earlier, and v0.27.0 runs only the per-workspace mode | Switch on v0.26.1 first: step 1 of [Upgrading to v0.27.0](#upgrading-to-v0270). The installer changed nothing. |
+| Installer: `--claude-mode was removed in v0.27.0, …` | The flag is still passed, or with Ansible, the task's `--claude-mode` argument and `drydock_claude_mode` | Run it again without it. Nothing was changed. |
+| Installer: `drydock v0.27.0 did not start, and is left installed: there is no rollback to an older release from this upgrade …` | The upgrade from v0.26.1 failed to start; that upgrade is never rolled back | Read `journalctl -u drydock -b`, fix the cause, and run the installer again ([10.2](#102-roll-back)) |
+| `drydock claude-mode … per-workspace`, or `drydock serve --claude-mode shared`: `The shared Claude Code mode was retired after v0.26.1; …` | A mode was given; this release runs only the per-workspace mode and switches nothing | Without a mode, `drydock claude-mode --db /var/lib/drydock/drydock.db` prints the recorded one. A shared database switches on v0.26.1 ([Upgrading to v0.27.0](#upgrading-to-v0270)). |
 | Installer: `Drydock is installed and running, and answers through Caddy, but this host could not verify the certificate …` | Everything works except certificate verification. `unable to get local issuer certificate`: a private CA without `--ca-cert`, or the wrong CA file, or a public certificate whose `--cert` file lacks the intermediates. `no alternative certificate subject name matches`: the certificate is for another name | Option A: re-run with `--ca-cert /etc/caddy/certs/drydock-ca.pem` ([4.2](#42-the-tls-certificate-and-key)). Otherwise check the SAN and the full chain ([1.3](#13-a-tls-certificate-every-client-trusts-for-that-hostname)). Everything else is installed, so a re-run with the fix is all it takes. |
 | Installer: `… could not verify the certificate Caddy serves for drydock-check.<preview-domain> …`, or `end-to-end check failed: https://drydock-check.<preview-domain>/ answered …` (it wants `'302 https://drydock-check.<preview-domain>/.drydock/denied'`) | The UI is fine; the preview site is not. Either the preview certificate does not carry `*.<preview-domain>` or is not the full chain, or (option A) it is from a CA other than `--ca-cert`; or Caddy is not serving the preview site | Check the preview certificate as in [1.3](#13-a-tls-certificate-every-client-trusts-for-that-hostname) — the SAN must show `DNS:*.<preview-domain>` — and re-run with the right `--preview-cert`/`--preview-key` ([8.7](#87-optional-enable-previews)). Or turn previews off with `--no-preview`. |
 | Browser: a preview URL goes to Drydock's sign-in page every time, even signed in | The device's Drydock session is gone (signed out, *Sign out everywhere*, a password change, or 14 days unused) — a preview sign-in dies with it, by design | Sign in on the UI host and open the preview again. If it still loops, check the device allows cookies for both the UI host and the preview domain. |

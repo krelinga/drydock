@@ -71,6 +71,9 @@ func TestBootSweepsLeftoverHelpers(t *testing.T) {
 	u, _ := user.Current()
 	g, _ := user.LookupGroupId(u.Gid)
 	cfg := config.Default()
+	// The shared mode, retired at serve's boundary (cmd/drydock) but still
+	// run by the server package until the flag goes (stage 3's PR 3).
+	cfg.ClaudeMode = config.ClaudeShared
 	// Not a test of the disk: the runner's own fill must never refuse its creates (design §12).
 	cfg.DiskLimitPercent = 100
 	cfg.UIOrigin, cfg.UIHost = "https://drydock.test", "drydock.test"
