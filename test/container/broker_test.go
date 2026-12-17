@@ -313,8 +313,9 @@ func secretsInContainer(t *testing.T, ctx context.Context, sec *secrets.Store, c
 		}
 	}
 
-	// The installed wrapper runs exactly this line, once.
-	if out, code := run(`grep -cF '` + secretsLine + `' "$(command -v drydock-session)"`); code != 0 || out != "1\n" {
+	// The installed wrapper runs exactly this line, once (its header comment
+	// quotes it too, so comment lines are left out of the count).
+	if out, code := run(`grep -v '^[[:space:]]*#' "$(command -v drydock-session)" | grep -cF '` + secretsLine + `'`); code != 0 || out != "1\n" {
 		t.Fatalf("the installed drydock-session runs %q on %q lines (exit %d); want 1", secretsLine, out, code)
 	}
 	// A command as the wrapper runs claude: the secrets line, then the
