@@ -1732,9 +1732,11 @@ There is no uninstall command. This list is derived from what the installer crea
 ```sh
 # 1. Delete every workspace in the UI first. That removes containers, clones and sockets properly.
 #    Then stop Drydock, so it starts no container while you remove the rest, and remove anything
-#    left over, by label: workspaces, cleanup helpers, login containers, log probes and logout helpers.
+#    left over, by label: workspaces and every kind of helper — cleanup, volume-owner, log probe,
+#    logout, and the identity and login helpers an older Drydock ran.
 sudo systemctl disable --now drydock
-for l in drydock.workspace drydock.cleanup drydock.login drydock.log-probe drydock.logout; do
+for l in drydock.workspace drydock.cleanup drydock.identity drydock.login drydock.log-probe \
+         drydock.volume-owner drydock.logout; do
   sudo docker ps -aq --filter "label=$l" | xargs -r sudo docker rm -f
 done
 # 2. The Claude logins (see the warning above): any workspace's volume a delete did not remove, and
