@@ -549,23 +549,18 @@ check "the refusals replaced no file" [ "$(installed)" = "$conf_before" ]
 check "and restarted nothing" [ "$(mainpid drydock)" = "$pid_m" ]
 
 # An install v0.26.1 left in the per-workspace mode: its drydock.env says the
-# mode, and its unit passes it to serve (this tree's serve still takes the flag).
+# mode, and its unit passes it to serve. Not restarted: this tree's serve no
+# longer takes the flag, and the installer reads the unit, not the process.
 seed_mode() {
 	printf 'DRYDOCK_CLAUDE_MODE=per-workspace\n' >>"$ENV"
 	# shellcheck disable=SC2016 # the unit's own ${…}, for systemd
 	awk '{ print } /^  --socket-group=drydock \\$/ { print "  --claude-mode=${DRYDOCK_CLAUDE_MODE} \\" }' "$UNITF" >/root/unit.seeded
 	cat /root/unit.seeded >"$UNITF"
 	systemctl daemon-reload
-	systemctl restart drydock
-	# A simple unit's restart returns at the fork, not the exec: wait (bounded)
-	# for the new process to be serve, so its command line is read, not the fork's.
-	for _ in $(seq 100); do
-		grep -q -- ' serve ' <<<"$(cmdline 2>/dev/null)" && break
-		sleep 0.1
-	done
 }
 seed_mode
-check "control: the old unit passes the mode" grep -q -- "--claude-mode=per-workspace " <<<"$(cmdline)"
+# shellcheck disable=SC2016 # the unit's own ${…}, as written
+check "control: the old unit passes the mode" grep -qF -- '--claude-mode=${DRYDOCK_CLAUDE_MODE}' "$UNITF"
 install v0.0.4
 check "an upgrade of an old env and unit carrying the mode succeeds" [ "$rc" = 0 ] || printf '%s\n' "$out"
 check "the binary is v0.0.4" [ "$(drydock version)" = v0.0.4 ]
@@ -606,8 +601,18 @@ python3 - /root/drydock.db.real /root/fix-shared.db /root/fix-pre10.db <<'PY'
 import shutil, sqlite3, sys
 real, shared, pre10 = sys.argv[1:]
 shutil.copy(real, shared)
+# As v0.26.1 left it: schema 12, whose instance table still allowed shared
+# (migration 13 allows only per-workspace).
 c = sqlite3.connect(shared)
-c.execute("UPDATE instance SET claude_mode = 'shared'")
+c.executescript("""
+CREATE TABLE instance_old (id INTEGER PRIMARY KEY CHECK (id = 1), label_prefix TEXT NOT NULL, created_at TEXT NOT NULL,
+  claude_mode TEXT NOT NULL DEFAULT 'per-workspace' CHECK (claude_mode IN ('shared', 'per-workspace')));
+INSERT INTO instance_old (id, label_prefix, created_at) SELECT id, label_prefix, created_at FROM instance;
+DROP TABLE instance;
+ALTER TABLE instance_old RENAME TO instance;
+UPDATE instance SET claude_mode = 'shared';
+PRAGMA user_version = 12;
+""")
 c.commit()
 c.close()
 c = sqlite3.connect(pre10)

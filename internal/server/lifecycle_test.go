@@ -59,6 +59,7 @@ func appServer(t *testing.T, dir string) (*Server, func() *running) {
 	return srv, func() *running {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
+		srv.claudeImage.Run = refuseImageBuild{} // boot's image warm only logs
 		go func() { done <- srv.Serve(ctx) }()
 		var once sync.Once
 		stop := func() { once.Do(func() { cancel(); <-done }) }

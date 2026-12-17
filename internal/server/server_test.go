@@ -24,6 +24,7 @@ import (
 	"github.com/krelinga/drydock/internal/config"
 	"github.com/krelinga/drydock/internal/github/githubtest"
 	"github.com/krelinga/drydock/internal/store"
+	"github.com/krelinga/drydock/internal/subproc"
 	"github.com/krelinga/drydock/internal/sys"
 	"github.com/krelinga/drydock/internal/web"
 )
@@ -42,6 +43,19 @@ type running struct {
 	gh *githubtest.Fake
 	// stop ends Serve and waits for it (startIn only).
 	stop func()
+}
+
+// refuseImageBuild stands in for docker under boot's Claude image warm, which
+// every Serve starts: the build fails at once and only logs, so no test
+// builds a real image or leaves a waiter on its clock for long.
+type refuseImageBuild struct{}
+
+func (refuseImageBuild) Run(context.Context, subproc.Cmd) subproc.Result {
+	return subproc.Result{ExitCode: 1}
+}
+
+func (refuseImageBuild) Start(context.Context, subproc.Cmd) (subproc.Process, error) {
+	return nil, errors.New("refuseImageBuild: no process")
 }
 
 func testConfig(t *testing.T, dir string) config.Config {
@@ -104,6 +118,7 @@ func startWith(t *testing.T, dir string, conf func(*config.Config), seam func(*S
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	srv.claudeImage.Run = refuseImageBuild{} // boot's image warm only logs
 	go func() { done <- srv.Serve(ctx) }()
 	var once sync.Once
 	stop := func() { once.Do(func() { cancel(); <-done }) }
@@ -264,6 +279,7 @@ func TestServeEndsWhenAListenerFails(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
+	srv.claudeImage.Run = refuseImageBuild{} // boot's image warm only logs
 	go func() { done <- srv.Serve(ctx) }()
 	r := &running{cfg: cfg, srv: srv, client: unixClient(cfg.APISocket)}
 	if resp := r.do(t, req{method: "GET", path: "/api/auth/session"}); resp.StatusCode != http.StatusUnauthorized {
@@ -764,6 +780,7 @@ func TestEventStreamEndToEnd(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	srv.claudeImage.Run = refuseImageBuild{} // boot's image warm only logs
 	go func() { done <- srv.Serve(ctx) }()
 	r := &running{cfg: cfg, srv: srv, client: unixClient(cfg.APISocket)}
 	cookie := r.signIn(t)
@@ -906,6 +923,7 @@ func TestRepoListEndToEnd(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	srv.claudeImage.Run = refuseImageBuild{} // boot's image warm only logs
 	go func() { done <- srv.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
 	r := &running{cfg: cfg, srv: srv, client: unixClient(cfg.APISocket)}

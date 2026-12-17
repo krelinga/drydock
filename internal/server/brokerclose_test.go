@@ -85,7 +85,7 @@ func TestTheBrokerOutlivesEveryJob(t *testing.T) {
 func TestAJobOutlastingShutdownOpensNoSocket(t *testing.T) {
 	srv, serve := appServer(t, t.TempDir())
 	clock := sys.NewFakeClock(time.Now())
-	srv.clock = clock // only shutdown's wait for work reads it
+	srv.clock = clock // shutdown's wait for work reads it (and boot's image warm)
 	release := make(chan struct{})
 	opened := make(chan error, 1)
 	r, id := stragglingRun(t, srv, serve, func(id string) {
@@ -99,11 +99,20 @@ func TestAJobOutlastingShutdownOpensNoSocket(t *testing.T) {
 			t.Fatal("shutdown never began its wait for work")
 		}
 	}
-	clock.Advance(workShutdownWait)
-	select {
-	case <-stopped:
-	case <-time.After(60 * time.Second):
-		t.Fatal("Serve did not return once its wait gave up")
+	// Advanced until Serve returns: a waiter seen above may be another's
+	// (boot's image warm reads this clock too), registered before
+	// shutdown's own, which a single Advance would then miss.
+	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		clock.Advance(workShutdownWait)
+		select {
+		case <-stopped:
+		default:
+			if time.Now().After(deadline) {
+				t.Fatal("Serve did not return once its wait gave up")
+			}
+			continue
+		}
+		break
 	}
 	select {
 	case <-opened:

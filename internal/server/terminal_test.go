@@ -99,6 +99,7 @@ func newTermRig(t *testing.T, good string) *termRig {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	srv.claudeImage.Run = refuseImageBuild{} // boot's image warm only logs
 	go func() { done <- srv.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
 	r := &running{cfg: cfg, srv: srv, client: unixClient(cfg.APISocket)}
