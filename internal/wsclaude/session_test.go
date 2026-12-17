@@ -21,14 +21,18 @@ import (
 )
 
 // sessionFakes is a devcontainer that records its argv (exit from
-// dir/dc-exit) and a docker whose ps lists one container and whose exec
+// dir/dc-exit; a sign-in probe's from dir/probe-exit) and a docker whose ps lists one container and whose exec
 // answers the observation from dir/obs and End from dir/end-exit; every call
 // is a line of dir/calls.
 func sessionFakes(t *testing.T) (subproc.Runner, string) {
 	t.Helper()
 	dir := t.TempDir()
 	calls := filepath.Join(dir, "calls")
-	dc := "#!/bin/sh\necho \"devcontainer $*\" >> '" + calls + "'\n[ -e '" + dir + "/dc-exit' ] && exit \"$(cat '" + dir + "/dc-exit')\"\nexit 0\n"
+	dc := "#!/bin/sh\necho \"devcontainer $*\" >> '" + calls + "'\n" +
+		// drydock signin --probe answers dir/probe-exit (0 if none), or
+		// hangs while dir/probe-hang exists.
+		"case \"$*\" in *' -- drydock signin --probe') [ -e '" + dir + "/probe-hang' ] && exec sleep 30\n" +
+		"  exit \"$(cat '" + dir + "/probe-exit' 2>/dev/null || echo 0)\" ;; esac\n[ -e '" + dir + "/dc-exit' ] && exit \"$(cat '" + dir + "/dc-exit')\"\nexit 0\n"
 	dk := "#!/bin/sh\ncase \"$1\" in\nps) echo 2d6aa4580d9140d295314c8214f67e4a4f4429cf53ac2324379b6d8ff595f7e3 ;;\n" +
 		"exec) case \"$*\" in\n" +
 		"  *list-panes*) echo \"docker end $*\" >> '" + calls + "'; exit \"$(cat '" + dir + "/end-exit' 2>/dev/null || echo 0)\" ;;\n" +
@@ -341,6 +345,9 @@ func TestTheSessionStartsAfterSignIn(t *testing.T) {
 	f.ws.SetClaudeSignIn(ctx, id, "signed_in", f.clock.Now(), false)
 	// A view read while the start runs (when it reads the workspace's
 	// spec, before tmux) says it is starting: a card loaded then shows it.
+	// The first read is the gate's probe, before the announcement, which
+	// is not yet made (signin-without-tmux design: the probe precedes
+	// writeHow).
 	spec := s.Spec
 	var during []bool
 	s.Spec = func(ctx context.Context, id string) (container.SessionSpec, error) {
@@ -353,8 +360,8 @@ func TestTheSessionStartsAfterSignIn(t *testing.T) {
 	if err := s.AfterSignIn(ctx, door, id, runMark(t, f, id)); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(during, []bool{true}) {
-		t.Errorf("the view during the start: %v, want starting", during)
+	if !slices.Equal(during, []bool{false, true}) {
+		t.Errorf("the view at the probe, then during the start: %v, want not yet, then starting", during)
 	}
 	if !slices.Equal(door.kinds, []string{JobSessionNew}) || !slices.Equal(door.sources, []string{events.SourceAfterSignIn}) || starts() != 1 {
 		t.Fatalf("jobs %v from %v, %d starts; want one session_new after_sign_in, started", door.kinds, door.sources, starts())

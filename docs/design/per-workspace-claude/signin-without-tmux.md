@@ -170,7 +170,7 @@ The relay already records a natural end's exit code (`View.ExitCode`). `OnEnd` a
 | Natural end, exit `73` (declined) | A plain `Check` | The relay ends with the prompt's answer |
 | Exit `64` or `127` (a Feature older than `--web`) | A plain `Check`. As built, the launcher runs no `--probe` first and there is no tmux fallback (the owner's decision 1): a workspace on an older Feature is told to rebuild | *"Rebuild the workspace to update its Drydock Feature."* |
 | Web *End*, idle, sign-out of Drydock | `CheckAfterSignIn`, as today (a login finished before an End is a login) | as today |
-| Shutdown, or the workspace stops, rebuilds or is deleted | Nothing, as today | — |
+| Shutdown, or the workspace stops, rebuilds or is deleted | Shutdown: nothing. A stop, rebuild or delete: a plain `Check`, as today (it presses nothing) | — |
 
 **`Remove` runs `drydock signin --end web-<boot nonce>-<relay id>` on every end** of a relay it
 launched with `--web`, not only a killed one. It is bounded on the injected clock, and a failure is

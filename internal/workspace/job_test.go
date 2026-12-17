@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/krelinga/drydock/internal/events"
@@ -113,6 +114,8 @@ func TestEndJobOutcomes(t *testing.T) {
 		{ctx, errors.New("x"), JobFailed},
 		{cancelled, errors.New("x"), JobCancelled},
 		{cancelled, nil, JobOK}, // it finished before it saw the cancellation
+		{ctx, fmt.Errorf("a sign-in runs: %w", ErrJobWithheld), JobWithheld},
+		{cancelled, fmt.Errorf("a sign-in runs: %w", ErrJobWithheld), JobWithheld},
 	} {
 		end := NewJobEnd(c.job, w.ID, "stop")
 		before, _ := f.events.Latest(ctx)
@@ -125,6 +128,15 @@ func TestEndJobOutcomes(t *testing.T) {
 		evs, _ := f.events.Since(ctx, before)
 		if len(evs) != 1 || jobOf(t, evs[0]).Outcome != c.want {
 			t.Errorf("err %v, cancelled %v: %+v, want one %s", c.err, c.job.Err() != nil, evs, c.want)
+			continue
+		}
+		// Withheld and ok are info; a failure or a cut-off is warn.
+		wantLevel := events.Warn
+		if c.want == JobOK || c.want == JobWithheld {
+			wantLevel = events.Info
+		}
+		if evs[0].Level != wantLevel {
+			t.Errorf("err %v: level %s, want %s", c.err, evs[0].Level, wantLevel)
 		}
 	}
 }

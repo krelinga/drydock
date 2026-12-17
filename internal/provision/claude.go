@@ -38,7 +38,8 @@ func (p *Provisioner) SessionJob(ctx context.Context, id, kind string, body func
 // running and free, so nothing admitted after it can change what it read
 // before the job holds the workspace; its error refuses the job, with
 // nothing written. A press reads its gate before the request (the route's
-// 409s) and passes nil.
+// 409s) and passes nil. A body that returns workspace.ErrJobWithheld
+// (wrapped) did nothing by choice: its end is withheld, and it is not logged.
 func (p *Provisioner) SessionJobFrom(ctx context.Context, id, kind, source string, allowed func(ctx context.Context, id string) error,
 	body func(ctx context.Context, id string) error) error {
 	p.mu.Lock()
@@ -68,7 +69,11 @@ func (p *Provisioner) SessionJobFrom(ctx context.Context, id, kind, source strin
 	}
 	a.launchFrom(id, kind, source, func(ctx context.Context) error {
 		if err := body(ctx, id); err != nil {
-			p.logf("drydock: workspace %s: %s: %v", id, kind, err)
+			// A withheld job did nothing by choice (its end says
+			// withheld): not a line for the journal.
+			if !errors.Is(err, workspace.ErrJobWithheld) {
+				p.logf("drydock: workspace %s: %s: %v", id, kind, err)
+			}
 			return err
 		}
 		return nil

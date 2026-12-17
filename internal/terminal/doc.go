@@ -68,17 +68,26 @@
 // runs plain interactive `claude`; the server's OnEnd asks the identity watch
 // for a check, since only the credential file can say whether a login
 // happened. In the per-workspace mode (stage 2) KindSignIn is a workspace's:
-// its Launcher (internal/wsclaude) execs a tmux client running `claude` in
-// the tmux session signin in that workspace's container, keyed by the
-// workspace, and CloseWorkspace ends a workspace's relays when it stops or
-// goes (reason workspace). KindSession is View session: a tmux client
-// attached to =drydock in a workspace's container, whose end only detaches.
-// Each tmux client declares what Screen draws (wsclaude.TmuxClient: UTF-8,
-// 256 colours, RGB, hyperlinks) and turns its session's status line off.
+// its Launcher (internal/wsclaude) execs the Feature's `drydock signin --web
+// <id>` straight on the relay's PTY in that workspace's container — no tmux
+// between (signin-without-tmux design), so Claude Code's OSC 8 link to the
+// sign-in URL arrives whole — keyed by the workspace, and CloseWorkspace
+// ends a workspace's relays when it stops or goes (reason workspace). The
+// command's exit code is the relay's, and a sign-in relay's natural end
+// says what it means (message): 75 taken over from a terminal in the
+// container (ExitTakenOver), 73 declined beside a sign-in already running
+// (ExitDeclined), 64 or 127 a Feature too old for --web (ExitUsage,
+// ExitNoCommand), which says to rebuild the workspace. Live tells whether a
+// relay of a kind is open for a workspace (the session start after a Sign
+// in waits for none). KindSession is View session: a tmux client attached
+// to =drydock in a workspace's container, whose end only detaches; it
+// declares what Screen draws (wsclaude.TmuxClient: UTF-8, 256 colours, RGB,
+// hyperlinks) and turns its session's status line off.
 //
 // A snapshot adds two things to the screen's text (present.go): an http(s)
 // URL the program printed as bare text is a link to the whole URL on every
-// row it spans, for a tmux older than 3.4 that drops OSC 8 — found across
+// row it spans, for a tmux older than 3.4 that drops OSC 8 (View session's
+// still; a test can switch it off, SetNoBareLinks) — found across
 // soft wraps (autowrap marks a row's last cell) and, by a heuristic resting
 // on Claude Code's output, across a URL a program broke at the row's edge
 // itself, as Claude Code breaks its sign-in URL (a whole row of URL

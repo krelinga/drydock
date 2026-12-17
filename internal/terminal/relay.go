@@ -60,6 +60,22 @@ const (
 	ReasonWorkspace Reason = "workspace"
 )
 
+// Exit codes a KindSignIn relay's program — the Feature's `drydock signin
+// --web` (signin-without-tmux design) — ends with that Drydock reads, each
+// with its own ended sentence (message) and its own check (the server's
+// OnEnd).
+const (
+	// ExitTakenOver: a terminal in the container took the sign-in over.
+	ExitTakenOver = 75
+	// ExitDeclined: another sign-in held the lock and was not taken over
+	// (the prompt answered no, or the other was still starting).
+	ExitDeclined = 73
+	// ExitUsage: a Feature before 2.1.0, which does not know --web.
+	ExitUsage = 64
+	// ExitNoCommand: no drydock in the container at all.
+	ExitNoCommand = 127
+)
+
 // View is a relay as its events and the routes carry it. There is no field
 // for anything typed or shown, and none for the owner.
 type View struct {
@@ -275,6 +291,9 @@ type Manager struct {
 	// afterLaunch is a test's seam: run between a launch that started the
 	// program and drive (export_test.go).
 	afterLaunch func()
+	// noBareLinks is a test's seam: each relay's Screen finds no bare URLs
+	// (export_test.go).
+	noBareLinks bool
 }
 
 // Start runs the manager's relays under g until g stops; each relay and its
@@ -419,7 +438,7 @@ func (m *Manager) Open(ctx context.Context, req OpenRequest) (View, error) {
 	t := &relay{m: m, owner: req.Owner, key: k, launcher: l,
 		begun: make(chan struct{}), closeReq: make(chan Reason, 1), done: make(chan struct{}),
 		changed: make(chan struct{}), last: m.Clock.Now(), cols: req.Cols, rows: req.Rows,
-		view: View{ID: id, Kind: req.Kind, State: Starting, StartedAt: now, Message: message(req.Kind, Starting, "")}}
+		view: View{ID: id, Kind: req.Kind, State: Starting, StartedAt: now, Message: message(req.Kind, Starting, "", nil)}}
 	if req.WorkspaceID != "" {
 		ws := req.WorkspaceID
 		t.view.WorkspaceID = &ws
@@ -470,6 +489,21 @@ func (m *Manager) Current(owner string) []View {
 		}
 	}
 	return out
+}
+
+// Live reports whether a relay of kind k for workspace ws is open: begun
+// and not yet ended (an ended relay has left the registry before its OnEnd
+// runs).
+func (m *Manager) Live(k Kind, ws string) bool {
+	kk := key(k, ws)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.terms {
+		if t.key == kk {
+			return true
+		}
+	}
+	return false
 }
 
 // Listed is a relay as the list route shows it: its View, and whether the
@@ -745,7 +779,8 @@ func (m *Manager) emit(ctx context.Context, kind events.Kind, v View) {
 }
 
 // message is the sentence for a relay's state. Never built from the stream.
-func message(k Kind, s State, r Reason) string {
+// code is a natural end's exit code, nil for any other end.
+func message(k Kind, s State, r Reason, code *int) string {
 	what := "The terminal"
 	switch k {
 	case KindSignIn:
@@ -767,6 +802,16 @@ func message(k Kind, s State, r Reason) string {
 	}
 	switch r {
 	case ReasonExited:
+		if k == KindSignIn && code != nil {
+			switch *code {
+			case ExitTakenOver:
+				return "This sign-in was ended from a terminal in the workspace's container."
+			case ExitDeclined:
+				return what + " ended: another sign-in is running in this workspace, and it was left running."
+			case ExitUsage, ExitNoCommand:
+				return "Rebuild the workspace to update its Drydock Feature."
+			}
+		}
 		if k == KindSession {
 			return what + " ended: the session is gone, or there was none."
 		}
@@ -871,11 +916,12 @@ func (t *relay) drive(ctx context.Context, p *Proc) Reason {
 		default:
 		}
 	})
+	t.screen.noBareLinks = m.noBareLinks
 	t.proc = p
 	t.notify()
 	t.mu.Unlock()
 	t.m.mu.Lock()
-	t.view.State, t.view.Message = Running, message(t.view.Kind, Running, "")
+	t.view.State, t.view.Message = Running, message(t.view.Kind, Running, "", nil)
 	t.m.mu.Unlock()
 
 	readDone := make(chan struct{})
@@ -1057,7 +1103,7 @@ func (t *relay) finish(ctx context.Context, p *Proc, why Reason, killed bool) {
 		code := p.code
 		t.view.ExitCode = &code
 	}
-	t.view.Message = message(t.view.Kind, Ended, why)
+	t.view.Message = message(t.view.Kind, Ended, why, t.view.ExitCode)
 	t.mu.Lock()
 	if why == ReasonFailed && t.failSentence != "" {
 		t.view.Message = t.failSentence

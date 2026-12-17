@@ -81,6 +81,25 @@ describe('a workspace.job ends the press that started its job', () => {
     }
   })
 
+  it('a withheld end settles like ok and changes nothing (signin-without-tmux, New waits)', async () => {
+    freshBackend({ signedIn: true, scriptMode: 'manual' })
+    const stream = useStreamStore()
+    const ws = useWorkspacesStore()
+    await ws.newClaudeSession(WS_RUNNING)
+    expect(claudeSessionKey(WS_RUNNING) in stream.inFlight).toBe(true)
+    const before = stream.entities.workspaces[WS_RUNNING]
+    const withheld = { ...jobEnd(WS_RUNNING, 'session_new', 'withheld'), level: 'info' as const }
+    stream.receive(withheld)
+    expect(claudeSessionKey(WS_RUNNING) in stream.inFlight).toBe(false)
+    expect(stream.entities.workspaces[WS_RUNNING]).toBe(before)
+    expect(stream.entities.feeds[WS_RUNNING]?.some((e) => e.id === withheld.id)).toBe(true)
+    // Control, same function: an ok end, which is what withheld is treated as.
+    await ws.newClaudeSession(WS_RUNNING)
+    expect(claudeSessionKey(WS_RUNNING) in stream.inFlight).toBe(true)
+    stream.receive(jobEnd(WS_RUNNING, 'session_new', 'ok'))
+    expect(claudeSessionKey(WS_RUNNING) in stream.inFlight).toBe(false)
+  })
+
   it('settlesJob is exactly: this kind, this workspace, newer than the mark', () => {
     const ends = settlesJob(WS_RUNNING, 'rebuild', 10)
     const ev = (over: Partial<StreamEvent>): StreamEvent => ({

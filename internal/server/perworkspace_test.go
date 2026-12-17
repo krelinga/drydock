@@ -44,7 +44,8 @@ func perWorkspaceFakes(t *testing.T, origin string) (subproc.Runner, string) {
 		"  *\" claude --version \"*) echo '2.1.400 (Claude Code)' ;;\n" +
 		"  *\" claude auth status --json \"*) cat <<'EOF'\n" + read("authstatus/valid.json") + "\nEOF\n;;\n" +
 		"  *\" tmux new-session -d -s drydock \"*) touch '" + dir + "/session' ;;\n" +
-		"  *\" new-session -A \"*) exec sleep 60 ;;\n" +
+		"  *\" drydock signin --web \"*) exec sleep 60 ;;\n" +
+		"  *\" drydock signin --\"*) exit 0 ;;\n" +
 		"  esac ;;\n" +
 		"*) exit 64 ;;\nesac\n"
 	p := filepath.Join(dir, "devcontainer")
@@ -90,10 +91,11 @@ esac
 //     step 8 that starts no server but asks for its sign-in check, whose
 //     verdict reaches the view as `claude`;
 //   - *Check now* is 202 and checks again;
-//   - *Sign in* opens a terminal on that workspace, running `tmux new-session
-//     -A -s signin claude` in its container, and a fleet-wide one is refused;
-//   - a stop closes the workspace's terminal, saying why, and kills the tmux
-//     session.
+//   - *Sign in* opens a terminal on that workspace, running `drydock signin
+//     --web <nonce>-<relay id>` in its container (no tmux), and a fleet-wide
+//     one is refused;
+//   - a stop closes the workspace's terminal, saying why, and ends its
+//     sign-in in the container (`--end web-<nonce>-<relay id>`).
 func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	cfg := testConfig(t, dir)
@@ -226,7 +228,7 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 	}
 	waitUntil("the sign-in's exec", func() bool {
 		return strings.Contains(callsNow(), "--id-label drydock.test.server.workspace="+id.ID) &&
-			strings.Contains(callsNow(), " tmux new-session -A -d -s signin claude ; set-option -t =signin: status off ; attach-session -t =signin")
+			strings.Contains(callsNow(), " -- drydock signin --web "+srv.signIn.Nonce+"-")
 	})
 	listed := func() string { return do("GET", "/api/terminals", "").body }
 	waitUntil("the terminal running", func() bool { return strings.Contains(listed(), `"state":"running"`) })
@@ -342,7 +344,7 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 		t.Fatalf("sign in a third time: %+v", opened)
 	}
 	waitUntil("the third terminal running", func() bool { return strings.Contains(listed(), `"state":"running"`) })
-	signinKills := strings.Count(callsNow(), "-- tmux kill-session -t signin")
+	signinKills := strings.Count(callsNow(), "-- drydock signin --end web-"+srv.signIn.Nonce+"-")
 	// View session: the web terminal attached to the conversation, in the
 	// workspace's container; the shared kind refuses no kind here.
 	if got := do("POST", "/api/terminals", `{"kind":"session","workspace_id":"`+id.ID+`","cols":80,"rows":24}`); got.status != 202 {
@@ -372,5 +374,7 @@ func TestPerWorkspaceModeEndToEnd(t *testing.T) {
 	}
 	waitUntil("the stop ending the session as End does", func() bool { return strings.Count(callsNow(), "list-panes") > ends })
 	waitUntil("the terminal closed by the stop", func() bool { return !strings.Contains(listed(), term.ID) })
-	waitUntil("the tmux session killed", func() bool { return strings.Count(callsNow(), "-- tmux kill-session -t signin") > signinKills })
+	waitUntil("the sign-in ended in the container", func() bool {
+		return strings.Count(callsNow(), "-- drydock signin --end web-"+srv.signIn.Nonce+"-") > signinKills
+	})
 }

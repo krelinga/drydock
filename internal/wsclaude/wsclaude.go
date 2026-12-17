@@ -45,20 +45,44 @@
 //     BrokerAnswers also answers GET-CLAUDE, the recorded state.
 //
 //   - **Sign in** (SignInLauncher), the web terminal's signin kind for a
-//     workspace: `devcontainer exec` on the relay's PTY running `tmux -u -T
-//     256,RGB,hyperlinks new-session -A -d -s signin claude ; set-option -t
-//     =signin: status off ; attach-session -t =signin` (SignInArgv) — plain
-//     interactive `claude` in the workspace folder, on the workspace's own
-//     config, whose first run (the theme, the login, the folder's trust) a
-//     human reads and answers, then /exit. tmux holds it if the relay's
-//     process is lost; opening the terminal again attaches to it. An end
-//     Drydock caused (End, idle, sign out, the workspace stopping, shutdown)
-//     kills the tmux session too; an /exit has ended it already. Only a
-//     running workspace's. Every web-terminal tmux client starts with
-//     TmuxClient's flags (fewer on a tmux before 3.2, which has no -T), without which tmux (measured, 3.4, under docker
-//     exec's TERM=xterm and no locale) draws Claude Code's symbols as `_`,
-//     its colours as eight, and drops its OSC 8 sign-in link; and turns its
-//     session's status line off before attaching.
+//     workspace (signin-without-tmux design): `devcontainer exec` on the
+//     relay's PTY running the Feature's `drydock signin --web
+//     <nonce>-<relay id>` (SignInArgv), no tmux between — plain interactive
+//     `claude` in the workspace folder, on the workspace's own config, whose
+//     first run (the theme, the login, the folder's trust) a human reads and
+//     answers, then /exit. The command holds the workspace's one sign-in
+//     lock: a terminal in the container asks before it takes over (the web
+//     relay then ends 75), and one the page opens beside a terminal's asks
+//     in the page, where typing y is the whole takeover (no button, no
+//     route; declined, 73). The id's nonce is drawn once per process: every
+//     end of the relay runs `drydock signin --end web-<nonce>-<relay id>`
+//     (Remove, bounded by the relay), since a docker exec client can end
+//     while the command it ran does not, and boot, after reconciliation and
+//     before a running workspace's first check, ends an earlier process's
+//     web sign-in and nothing else (EndOrphans, `--end-web-except <nonce>`).
+//     A Feature older than --web ends 64 or 127, and the relay says to
+//     rebuild the workspace: there is no tmux fallback (the owner's
+//     decision). The check after a sign-in (AfterSignInEnd) is
+//     CheckAfterSignIn for 0, claude's own codes, End and idle, and a plain
+//     Check for 75, 73, 64 and 127, which press nothing. Only a running
+//     workspace's.
+//
+//     The session start a Sign in sets off waits for no sign-in to be
+//     running (Sessions' signInRunning, first in its job's body, before
+//     anything is announced): none of this process's relays live for the
+//     workspace (SignInLive), and the container's `drydock signin --probe`
+//     answering 0 within ProbeTimeout on the injected clock (64 or 127, an
+//     older Feature, leaves it to the relay check). Otherwise the job is
+//     withheld (ErrSignInRunning, workspace.ErrJobWithheld: outcome
+//     withheld, at info, not logged) — the sign-in still running ends in a
+//     check of its own.
+//
+//     Every web-terminal tmux client (View session) starts with
+//     TmuxClient's flags (fewer on a tmux before 3.2, which has no -T),
+//     without which tmux (measured, 3.4, under docker exec's TERM=xterm and
+//     no locale) draws Claude Code's symbols as `_`, its colours as eight,
+//     and drops its OSC 8 links; and turns its session's status line off
+//     before attaching.
 //
 //   - **The session** (Sessions; session.go): one conversation per
 //     workspace, the Feature's drydock-session wrapper in the tmux session
@@ -324,6 +348,23 @@ func StartsAfterSignIn(reason terminal.Reason) bool {
 		return false
 	}
 	return true
+}
+
+// AfterSignInEnd is StartsAfterSignIn for a whole ended relay
+// (signin-without-tmux design, *Ends*): an exit code drydock signin gives
+// for an end that is not this sign-in's own — 75, taken over by a terminal
+// in the container (whose sign-in asks when it ends); 73, declined beside
+// another; 64 or 127, a Feature too old for --web (whose relay says to
+// rebuild) — asks a plain Check, never the check that presses New. Any
+// other end is StartsAfterSignIn's: 0, claude's own codes and 137 included.
+func AfterSignInEnd(v terminal.View) bool {
+	if v.ExitCode != nil {
+		switch *v.ExitCode {
+		case terminal.ExitTakenOver, terminal.ExitDeclined, terminal.ExitUsage, terminal.ExitNoCommand:
+			return false
+		}
+	}
+	return v.Reason != nil && StartsAfterSignIn(*v.Reason)
 }
 
 // Asked is how many runs have been asked for, for a test.
