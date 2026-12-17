@@ -126,7 +126,7 @@ test('a parked session says where to look', async ({ signedIn: page, stack }) =>
 // is refused, offered End-and-open right there (never a pointer at Settings,
 // whose Claude section this mode replaces), and once the desktop's terminal
 // has ended it opens its own. The stand-in devcontainer (harness.ts) holds
-// the sign-in's terminal open, and logs the `tmux kill-session` an End runs:
+// the sign-in's terminal open, and logs the `drydock signin --end` an End runs:
 // what the button's copy says ending does.
 test('a sign-in open on another device is ended and opened here from the refusal', async ({ signedIn: desktop, stack, browser }) => {
   seed(stack, { claude_signin: 'signed_out', claude_signin_at: hourAgo(), claude_session: 'none' })
@@ -136,6 +136,8 @@ test('a sign-in open on another device is ended and opened here from the refusal
     await desktop.locator('[data-test="claude-section"] [data-test="claude-signin"]').click()
     await expect(desktop).toHaveURL(/\/terminal\/[0-9a-f]{24}$/, { timeout: 30_000 })
     const theirs = desktop.url().split('/').pop()!
+    // The End of the desktop's sign-in: `--end web-<nonce>-<its relay id>`.
+    const endsTheirs = (l: string) => l.includes('-- drydock signin --end web-') && l.endsWith(`-${theirs}`)
     await expect(desktop.locator('[data-test="terminal-screen"]')).toContainText('Stand-in sign-in, waiting.', { timeout: 30_000 })
 
     const phone = await phoneContext.newPage()
@@ -150,16 +152,16 @@ test('a sign-in open on another device is ended and opened here from the refusal
     await expect(s).not.toContainText('Settings')
     const overflow = await phone.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
     expect(overflow, 'horizontal scroll at 360 px').toBeLessThanOrEqual(0)
-    expect(stack.devcontainerLog().filter((l) => l.endsWith('-- tmux kill-session -t signin'))).toHaveLength(0)
+    expect(stack.devcontainerLog().filter(endsTheirs)).toHaveLength(0)
 
     await box.getByRole('button', { name: 'End it and sign in here' }).click()
     await expect(phone).toHaveURL(/\/terminal\/[0-9a-f]{24}$/, { timeout: 30_000 })
     expect(phone.url().split('/').pop()).not.toBe(theirs)
     await expect(phone.locator('[data-test="terminal-screen"]')).toContainText('Stand-in sign-in, waiting.', { timeout: 30_000 })
-    // The desktop's terminal ended as closed, and its sign-in's tmux session
-    // was killed: ending a sign-in stops it, as the copy says.
+    // The desktop's terminal ended as closed, and its sign-in was ended in the
+    // container by its own id: ending a sign-in stops it, as the copy says.
     await expect(desktop.locator('[data-test="terminal-ended"]')).toContainText('The sign-in terminal was closed.')
-    expect(stack.devcontainerLog().filter((l) => l.endsWith('-- tmux kill-session -t signin'))).toHaveLength(1)
+    expect(stack.devcontainerLog().filter(endsTheirs)).toHaveLength(1)
 
     // The phone's own: ended from its page, so the specs after this have none open.
     await phone.getByRole('button', { name: 'End', exact: true }).click()
