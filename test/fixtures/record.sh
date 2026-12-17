@@ -268,8 +268,8 @@ record_identity() {
 			"$(case $name in
 				absent)  echo 'loggedIn:false — indistinguishable from blanked; the FILE separates them';;
 				valid)   echo 'loggedIn:true';;
-				expired) echo 'loggedIn:TRUE — auth status ignores expiry; the countdown comes from the file';;
-				blanked) echo 'loggedIn:false — every workspace just died; different words from absent';;
+				expired) echo 'loggedIn:TRUE — auth status ignores the token's expiry; only the file shows it';;
+				blanked) echo 'loggedIn:false — a dead login, its tokens emptied; only the file separates it from absent';;
 			esac)"
 		say "  authstatus/$name.json: $(jq -c '{loggedIn,authMethod}' "$HERE/authstatus/$name.json" 2>/dev/null)"
 	done
