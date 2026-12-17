@@ -14,8 +14,8 @@ extension's client tier; `harness.ts` is this tier's stack around them.
   Claude image it warms) and a preview's container. A **stand-in
   `devcontainer`** beside it answers only a workspace's *Sign in* (a terminal that stays open until
   Drydock kills it or `/exit` is typed, with echo off as Claude Code's login prompt has it, logging
-  each typed line's SHA-256 and never the line: `Stack.typedHashes()`), the `tmux kill-session` an
-  End runs, the sign-in check (`claude auth status`, signed in once a spec says so:
+  each typed line's SHA-256 and never the line: `Stack.typedHashes()`), the `drydock signin --end` an
+  End runs (and `--probe`, free, and boot's `--end-web-except`), the sign-in check (`claude auth status`, signed in once a spec says so:
   `Stack.wsLoggedIn`) and the session's start (held while a spec says so, `Stack.holdSessionStart`,
   then refused), logging each (`Stack.devcontainerLog()`); every other exec is refused, as the real
   CLI would be with no container.
@@ -53,8 +53,8 @@ inline style the control), the typed line in a request body at the `type=line` p
 Origin, reaching the PTY (its hash in the stand-in's log, the control) and in no file under the
 root, request path, URL, page, field or storage; and the owner's two-device case, in two
 signed-in contexts: a *Sign in* left open on one, refused on the other with **End it and sign in
-here** in place of any pointer at Settings, which ends the first device's terminal (its tmux
-session killed, as the copy says) and opens one on the second. The seeded rows are deleted after
+here** in place of any pointer at Settings, which ends the first device's terminal (its sign-in
+ended by its id, as the copy says) and opens one on the second. The seeded rows are deleted after
 the file with Drydock stopped (`withDrydockStopped`, which starts it again whatever happened).
 
 The update notice (`update.spec.ts`, frontend §4.3a): a page loaded from a binary stamped

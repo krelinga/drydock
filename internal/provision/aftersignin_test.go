@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -348,4 +350,82 @@ func TestAStopOrDeleteBesideTheStartAfterSignInWinsCleanly(t *testing.T) {
 			e.p.idle()
 		}
 	})
+}
+
+// TestAWithheldStartIsNoFailure: a start after Sign in whose body withholds
+// it (wsclaude.ErrSignInRunning wraps workspace.ErrJobWithheld) ends
+// withheld, at info, saying the session was not started because a sign-in
+// is running, and logs nothing. The control, in the same function: a body
+// that fails ends failed, at warn, and is logged.
+func TestAWithheldStartIsNoFailure(t *testing.T) {
+	ctx := context.Background()
+	e := lifecycleEnv(t)
+	v := e.running(t, alpha)
+	var mu sync.Mutex
+	var journal []string
+	e.p.Logf = func(f string, a ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		journal = append(journal, fmt.Sprintf(f, a...))
+	}
+	logged := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), journal...)
+	}
+	end := func(t *testing.T, since int64) events.Event {
+		t.Helper()
+		for _, ev := range e.allEvents(t, v.ID) {
+			if ev.Kind == events.KindWorkspaceJob && ev.ID > since {
+				return ev
+			}
+		}
+		t.Fatal("no workspace.job")
+		return events.Event{}
+	}
+
+	withheld := fmt.Errorf("a sign-in is running: %w", workspace.ErrJobWithheld)
+	mark := e.latest(t)
+	if err := e.p.SessionJobFrom(ctx, v.ID, kindNew, events.SourceAfterSignIn, nil,
+		func(context.Context, string) error { return withheld }); err != nil {
+		t.Fatal(err)
+	}
+	e.p.idle()
+	e.endsOnce(t, v.ID, mark, kindNew, workspace.JobWithheld)
+	if ev := end(t, mark); ev.Level != events.Info || ev.Message != "The Claude Code session was not started: a sign-in is running." {
+		t.Errorf("a withheld start's end: %s %q", ev.Level, ev.Message)
+	}
+	if l := logged(); len(l) != 0 {
+		t.Errorf("a withheld start was logged: %q", l)
+	}
+
+	// Withheld because the probe could not answer: the same outcome, and a
+	// message that says Drydock could not tell (never "a sign-in is running").
+	unsure := fmt.Errorf("could not tell: %w", workspace.ErrJobWithheldUnsure)
+	mark = e.latest(t)
+	if err := e.p.SessionJobFrom(ctx, v.ID, kindNew, events.SourceAfterSignIn, nil,
+		func(context.Context, string) error { return unsure }); err != nil {
+		t.Fatal(err)
+	}
+	e.p.idle()
+	e.endsOnce(t, v.ID, mark, kindNew, workspace.JobWithheld)
+	if ev := end(t, mark); ev.Level != events.Info ||
+		ev.Message != "The Claude Code session was not started: Drydock could not tell whether a sign-in is running." {
+		t.Errorf("an unsure withheld start's end: %s %q", ev.Level, ev.Message)
+	}
+
+	// The control: a failure is warn, and logged.
+	mark = e.latest(t)
+	if err := e.p.SessionJobFrom(ctx, v.ID, kindNew, events.SourceAfterSignIn, nil,
+		func(context.Context, string) error { return errors.New("tmux refused") }); err != nil {
+		t.Fatal(err)
+	}
+	e.p.idle()
+	e.endsOnce(t, v.ID, mark, kindNew, workspace.JobFailed)
+	if ev := end(t, mark); ev.Level != events.Warn {
+		t.Errorf("a failed start's end is %s", ev.Level)
+	}
+	if l := logged(); len(l) != 1 || !strings.Contains(l[0], "tmux refused") {
+		t.Errorf("a failed start's journal: %q", l)
+	}
 }

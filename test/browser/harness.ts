@@ -267,7 +267,9 @@ exit 0
     // The stand-in devcontainer: a workspace's Sign in (claudemode.spec.ts),
     // a terminal that stays open until Drydock kills it or /exit is typed,
     // with echo off and each line's SHA-256 appended to typed.log (never the
-    // line), and the tmux kill-session an End runs after it — both logged. The workspace's `claude auth status` says signed in once
+    // line), and the `drydock signin --end` an End runs after it — both
+    // logged; `--probe` says no sign-in is held (signin-without-tmux design).
+    // The workspace's `claude auth status` says signed in once
     // a spec has written ws-loggedin (wsLoggedIn), and signed out before.
     // The session's start waits while a spec holds it (holdSessionStart) and
     // then fails, as with no container. Anything else is refused, as the
@@ -277,7 +279,7 @@ exit 0
 S='${state}'
 printf '%s\\n' "$*" >>"$S/devcontainer.log"
 case " $* " in
-*" tmux new-session -A -d -s signin claude ; set-option -t =signin: status off ; attach-session -t =signin ")
+*" -- drydock signin --web "*)
 	printf 'Stand-in sign-in, waiting.\\r\\n'
 	stty -echo 2>/dev/null
 	while IFS= read -r l; do
@@ -285,7 +287,9 @@ case " $* " in
 		printf '%s' "$l" | tr -d '\\r' | sha256sum | cut -d' ' -f1 >>"$S/typed.log"
 	done
 	exit 0 ;;
-*" -- tmux kill-session -t signin ") exit 0 ;;
+*" -- drydock signin --end web-"*) exit 0 ;;
+*" -- drydock signin --end-web-except "*) exit 0 ;;
+*" -- drydock signin --probe ") exit 0 ;;
 *" -- claude auth status --json ")
 	[ -e "$S/ws-loggedin" ] && exec cat '${fx}/authstatus/valid.json'
 	cat '${fx}/authstatus/absent.json'; exit 1 ;;

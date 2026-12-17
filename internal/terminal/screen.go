@@ -125,6 +125,18 @@ type Screen struct {
 	reply func([]byte)
 
 	version int // bumped on every change
+
+	// noBareLinks turns bareLinks off: a test's seam (export_test.go), to
+	// show a link's target came from the program's own OSC 8.
+	noBareLinks bool
+}
+
+// bare is bareLinks over rows, or no links when they are switched off.
+func (s *Screen) bare(rows [][]cell) [][]string {
+	if s.noBareLinks {
+		return make([][]string, len(rows))
+	}
+	return bareLinks(rows)
 }
 
 // NewScreen returns a blank screen. reply may be nil.
@@ -1004,9 +1016,9 @@ func (s *Screen) Snapshot(sbv int) Snapshot {
 	var sbLinks, lineLinks [][]string
 	if s.altActive {
 		if withSB {
-			sbLinks = bareLinks(s.scrollback)
+			sbLinks = s.bare(s.scrollback)
 		}
-		lineLinks = bareLinks(s.lines)
+		lineLinks = s.bare(s.lines)
 	} else {
 		n := len(s.scrollback)
 		from := 0
@@ -1016,7 +1028,7 @@ func (s *Screen) Snapshot(sbv int) Snapshot {
 				from--
 			}
 		}
-		all := bareLinks(append(s.scrollback[from:n:n], s.lines...))
+		all := s.bare(append(s.scrollback[from:n:n], s.lines...))
 		sbLinks, lineLinks = all[:n-from], all[n-from:]
 	}
 	if withSB {

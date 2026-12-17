@@ -170,7 +170,7 @@ The relay already records a natural end's exit code (`View.ExitCode`). `OnEnd` a
 | Natural end, exit `73` (declined) | A plain `Check` | The relay ends with the prompt's answer |
 | Exit `64` or `127` (a Feature older than `--web`) | A plain `Check`. As built, the launcher runs no `--probe` first and there is no tmux fallback (the owner's decision 1): a workspace on an older Feature is told to rebuild | *"Rebuild the workspace to update its Drydock Feature."* |
 | Web *End*, idle, sign-out of Drydock | `CheckAfterSignIn`, as today (a login finished before an End is a login) | as today |
-| Shutdown, or the workspace stops, rebuilds or is deleted | Nothing, as today | — |
+| Shutdown, or the workspace stops, rebuilds or is deleted | Shutdown: nothing. A stop, rebuild or delete: a plain `Check`, as today (it presses nothing) | — |
 
 **`Remove` runs `drydock signin --end web-<boot nonce>-<relay id>` on every end** of a relay it
 launched with `--web`, not only a killed one. It is bounded on the injected clock, and a failure is
@@ -206,9 +206,14 @@ card shows no error, since the UI treats `withheld` like `ok` and ends the in-fl
 verdict is still recorded, as the check already did, and the running sign-in's own end asks again.
 
 Anything but `0` withholds New, including `1` (which is also `drydock`'s refusal: fail closed), a
-timeout or an exec error, since a probe refuses rather than guesses. On `64` or `127` (an older
-Feature) the gate is the relay check alone: such a Feature has no lock to probe, and a sign-in
-there only says to rebuild.
+timeout or an exec error, since a probe refuses rather than guesses. A timeout or an error is
+withheld under its own sentinel, `wsclaude.ErrSignInUnknown`, whose message says what is known:
+*"The Claude Code session was not started: Drydock could not tell whether a sign-in is running."*
+A busybox `flock` without `-w` makes `--probe` exit `1` with its rebuild message; Drydock reads
+that `1` as a sign-in running and withholds New, which is acceptable, since a sign-in on that
+workspace cannot run either until it is rebuilt. On `64` or `127` (an older Feature) the gate is
+the relay check alone: such a Feature has no lock to probe, and a sign-in there only says to
+rebuild.
 
 The gate is best effort, not a lock: a terminal sign-in begun between the probe's `0` and `New`
 still runs beside the new session, as it can today. The gate closes the two cases above, which are

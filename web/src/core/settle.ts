@@ -104,6 +104,16 @@ export type JobKind = 'create' | 'start' | 'rebuild' | 'approve' | 'stop' | 'del
   | 'session_new' | 'session_end' | 'session_restart'
 
 /**
+ * How a job ended, as `workspace.job`'s `outcome` says it (internal/workspace
+ * Job*). `withheld` is a job that found it should do nothing and did
+ * nothing — the session start after a *Sign in* while a sign-in still runs
+ * in the workspace (signin-without-tmux design, *New waits*) — at info: no
+ * failure, treated like `ok`. Nothing here branches on the outcome: the end
+ * settles the press whatever it says, and changes no entity.
+ */
+export type JobOutcome = 'ok' | 'failed' | 'cancelled' | 'withheld'
+
+/**
  * The end of the job a press started: a `workspace.job` of this kind, for
  * this workspace, newer than the mark (`since`, the stream position when it
  * was made). The server writes exactly one as every job ends — ok, failed or

@@ -48,6 +48,8 @@ func TestMain(m *testing.M) {
 //	exit N    exits with N
 //	size      prints the terminal's size
 //	decckm    switches the cursor keys to application mode
+//	cat PATH  writes the file's bytes as they are (a recorded program's
+//	          output, through the PTY)
 //	anything  prints its length, its SHA-256 and its bytes in hex —
 //	          never the line itself, so a canary reaches the screen only
 //	          through the terminal's own echo
@@ -72,6 +74,14 @@ func child() {
 			}
 			fmt.Print("deaf now\r\n")
 			select {} // reads nothing more, ever
+		case strings.HasPrefix(line, "cat "):
+			b, err := os.ReadFile(strings.TrimPrefix(line, "cat "))
+			if err != nil {
+				fmt.Printf("cat: %v\r\n", err)
+				continue
+			}
+			os.Stdout.Write(b)
+			fmt.Print("\r\ncat done\r\n")
 		case line == "decckm":
 			fmt.Print("\x1b[?1hdecckm on\r\n")
 		default:

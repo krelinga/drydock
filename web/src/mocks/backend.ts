@@ -22,6 +22,7 @@ import type {
 } from '../core/types'
 import { checkDescription, checkName, checkReach, checkValue, type SecretRefusal } from '../lib/secretRules'
 import { bindWhere, loopbackSentence } from '../core/lib/portDiagnosis'
+import type { JobOutcome } from '../core/settle'
 
 export const MOCK_PASSWORD = 'drydock'
 const LOCKOUT_AFTER = 5
@@ -794,11 +795,14 @@ function failed(out: Array<(at?: string) => void>): Script {
   return Object.assign(out, { outcome: 'failed' as const })
 }
 
-/** The one `workspace.job` event every job ends with (internal/workspace KindJob). */
-function emitJob(b: MockBackend, id: string, kind: JobKind, outcome: 'ok' | 'failed' | 'cancelled', at?: string): void {
-  const said = outcome === 'ok' ? 'finished' : outcome === 'cancelled' ? 'was cut off' : 'failed'
+/**
+ * The one `workspace.job` event every job ends with (internal/workspace
+ * KindJob). A withheld job did nothing by choice: at info, as ok is.
+ */
+function emitJob(b: MockBackend, id: string, kind: JobKind, outcome: JobOutcome, at?: string): void {
+  const said = { ok: 'finished', cancelled: 'was cut off', failed: 'failed', withheld: 'was withheld' }[outcome]
   emit(b, 'workspace.job', {
-    workspace_id: id, level: outcome === 'ok' ? 'info' : 'warn', message: `The ${kind} job ${said}.`,
+    workspace_id: id, level: outcome === 'ok' || outcome === 'withheld' ? 'info' : 'warn', message: `The ${kind} job ${said}.`,
     data: { kind, outcome }, ...(at ? { at } : {}),
   })
 }

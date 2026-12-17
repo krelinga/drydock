@@ -147,6 +147,9 @@ type Server struct {
 	provisionWork atomic.Pointer[life.Group]
 	// claudeImage is the Claude image's builder: the logout helper's.
 	claudeImage *claudeimage.Builder
+	// signIn is the web terminal's sign-in launcher, kept for boot's end
+	// of an earlier process's web sign-ins (endOrphanSignIns).
+	signIn *wsclaude.SignInLauncher
 	// clock is env's, for the bounds shutdown waits under.
 	clock sys.Clock
 	// repoOf caches each workspace's repository id for secretValues: it is
@@ -258,7 +261,11 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 	// every running workspace's is observed every 15 s.
 	s.Sessions = &wsclaude.Sessions{Workspaces: s.Workspaces, Clock: env.Clock, Random: env.Random,
 		Spec: s.Provisioner.SessionSpec, Containers: &s.Provisioner.Containers, Paused: paused,
-		Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
+		Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) },
+		// The session start after a Sign in is withheld while one of this
+		// process's sign-in relays is live for the workspace (and while
+		// the container's drydock signin --probe says one runs there).
+		SignInLive: func(id string) bool { return s.Terminals.Live(terminal.KindSignIn, id) }}
 	// A Sign in that ends signed in starts the session, as New session
 	// would (decision 19): only the check after a sign-in calls this,
 	// and the start is the press's own job, through the provisioner's
@@ -406,9 +413,16 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 	// runs in the workspace's own container and config, never a helper
 	// (wsclaude.SignInLauncher); *View session* attaches to the workspace's
 	// conversation, never ending it.
+	// Each web sign-in's id in the container carries this process's boot
+	// nonce, so boot can end an earlier process's (endOrphanSignIns).
+	nonce, err := wsclaude.NewNonce(env.Random)
+	if err != nil {
+		return nil, fmt.Errorf("boot nonce: %w", err)
+	}
+	s.signIn = &wsclaude.SignInLauncher{Workspaces: s.Workspaces, Spec: s.Provisioner.SessionSpec,
+		Containers: &s.Provisioner.Containers, Nonce: nonce, Clock: env.Clock}
 	launchers := map[terminal.Kind]terminal.Launcher{
-		terminal.KindSignIn: &wsclaude.SignInLauncher{Workspaces: s.Workspaces, Spec: s.Provisioner.SessionSpec,
-			Containers: &s.Provisioner.Containers},
+		terminal.KindSignIn: s.signIn,
 		terminal.KindSession: &wsclaude.ViewLauncher{Workspaces: s.Workspaces,
 			Spec: s.Provisioner.SessionSpec, Containers: &s.Provisioner.Containers},
 	}
@@ -429,10 +443,11 @@ func New(ctx context.Context, cfg config.Config, env sys.Env) (*Server, error) {
 			// A workspace's sign-in ended: check that workspace — the
 			// check after a sign-in, whose signed_in starts the session
 			// (decision 19), unless the sign-in ended because the
-			// workspace is going (wsclaude.StartsAfterSignIn).
+			// workspace is going, or drydock signin's exit code says the
+			// end was not this sign-in's own (wsclaude.AfterSignInEnd).
 			id := *v.WorkspaceID
 			check := s.SignIns.Check
-			if v.Reason != nil && wsclaude.StartsAfterSignIn(*v.Reason) {
+			if wsclaude.AfterSignInEnd(v) {
 				// The run the sign-in ended in, read now: a check that
 				// answers after a stop and start, or a rebuild, then
 				// starts nothing (decision 10). A mark that cannot be
@@ -814,6 +829,13 @@ func (s *Server) Serve(ctx context.Context) error {
 				fmt.Fprintf(os.Stderr, "drydock: broker: %v\n", err)
 			}
 		}
+		// An earlier process's web sign-ins: no relay survived the
+		// restart to end them, so each is ended now, before its
+		// workspace's first check — and nothing else is: not a sign-in of
+		// this process, nor one from a terminal in the container.
+		if ctx.Err() == nil {
+			s.endOrphanSignIns(ctx, paused)
+		}
 		// Then every running workspace's Claude Code side (§6: adopt): its
 		// sign-in check — after the sockets, since the in-container client
 		// reaches Drydock through its socket.
@@ -996,6 +1018,37 @@ func (s *Server) workspaceExec(ctx context.Context, id string, argv []string, st
 	cmd.Stdout, cmd.Stderr = stdout, io.Discard
 	res := s.Provisioner.Containers.Run.Run(ctx, cmd)
 	return res.ExitCode, res.Err
+}
+
+// endOrphanSignIns is boot's end of an earlier process's web sign-ins, in
+// each running workspace whose container is not paused, after
+// reconciliation: a few at once, the whole pass bounded by one
+// wsclaude.OrphanTimeout, so a wedged daemon holds ResumeClaude back by that
+// much and no more however many workspaces run. A failure is logged and
+// changes nothing else.
+func (s *Server) endOrphanSignIns(ctx context.Context, paused provision.Paused) {
+	all, err := s.Workspaces.List(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "drydock: ending earlier sign-ins: %v\n", err)
+		return
+	}
+	var ids []string
+	for _, w := range all {
+		if w.State == workspace.Running && !paused[w.ID] {
+			ids = append(ids, w.ID)
+		}
+	}
+	err = s.signIn.EndOrphans(ctx, ids)
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	errs := []error{err}
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		errs = j.Unwrap()
+	}
+	for _, e := range errs {
+		fmt.Fprintf(os.Stderr, "drydock: ending an earlier sign-in: %v\n", e)
+	}
 }
 
 // afterSignInLog is the journal line for a session start after a Sign in

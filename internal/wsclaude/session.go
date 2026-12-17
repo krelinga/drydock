@@ -60,6 +60,15 @@ var (
 	// the workspace has moved (stopped, started, rebuilt) since the sign-in
 	// ended (decision 10).
 	ErrRunChanged = errors.New("wsclaude: the workspace has stopped, started or rebuilt since the sign-in ended")
+	// ErrSignInRunning: the session start after a Sign in, withheld in its
+	// job because a sign-in is running in the workspace (a live relay, or
+	// the container's `drydock signin --probe` not answering 0). Its job
+	// ends withheld (workspace.ErrJobWithheld), not ok and not failed.
+	ErrSignInRunning = fmt.Errorf("wsclaude: a sign-in is running in the workspace: %w", workspace.ErrJobWithheld)
+	// ErrSignInUnknown: the same withheld start when the probe timed out or
+	// failed, so Drydock cannot tell whether a sign-in is running: withheld
+	// as well (a probe refuses rather than guesses), saying so truthfully.
+	ErrSignInUnknown = fmt.Errorf("wsclaude: could not tell whether a sign-in is running in the workspace: %w", workspace.ErrJobWithheldUnsure)
 )
 
 // Session kinds, as the provisioner's job kinds name them.
@@ -83,6 +92,12 @@ type Sessions struct {
 	// observation; nil observes every running workspace.
 	Paused func(ctx context.Context, id string) (bool, error)
 	Logf   func(string, ...any)
+	// SignInLive reports whether a sign-in relay of this process is live
+	// for the workspace (terminal.Manager's Live); nil is none.
+	SignInLive func(id string) bool
+	// ProbeTimeout bounds the session start after a Sign in's probe; zero
+	// is DefaultTimeout, the sign-in check's (and its pause probe's) bound.
+	ProbeTimeout time.Duration
 
 	c life.Coalescer[struct{}, struct{}]
 	// mu orders a press's settling write against an observation's: settled
@@ -219,7 +234,19 @@ func (s *Sessions) AfterSignIn(ctx context.Context, jobs Jobs, id string, mark i
 // settling write ends the announcement; one that could not be written (the
 // job cut off) is ended here, under a bound of its own, so no card shows a
 // start that is over.
+//
+// Before all of that, the gate (signin-without-tmux design, *Decision 19's
+// New waits*): no live sign-in relay for the workspace, and the container's
+// `drydock signin --probe` answering 0 — else ErrSignInRunning (or
+// ErrSignInUnknown, when the probe could not answer), with
+// nothing announced. A Feature older than --probe (64, 127) has no lock to
+// probe, and the relay check alone decides. It runs here, in the job, not in
+// AfterSignIn's allowed, which runs under the provisioner's lock, where an
+// exec would hold every other workspace's door.
 func (s *Sessions) newAfterSignIn(ctx context.Context, id string) error {
+	if err := s.signInRunning(ctx, id); err != nil {
+		return err
+	}
 	defer func() {
 		cctx, cancel := sys.Cleanup(ctx, s.Clock, endStartingTimeout)
 		defer cancel()
@@ -231,6 +258,53 @@ func (s *Sessions) newAfterSignIn(ctx context.Context, id string) error {
 		s.logf("drydock: workspace %s: announcing the session start after Sign in: %v", id, err)
 	}
 	return s.New(ctx, id)
+}
+
+// signInRunning is newAfterSignIn's gate: nil when no sign-in is running
+// that Drydock can see, ErrSignInRunning for a live relay or a probe
+// answering anything but 0 (1, which is also drydock's refusal),
+// ErrSignInUnknown for a probe that timed out or failed: a probe refuses rather than guesses. A cut-off job
+// returns its context's error.
+func (s *Sessions) signInRunning(ctx context.Context, id string) error {
+	if s.SignInLive != nil && s.SignInLive(id) {
+		return ErrSignInRunning
+	}
+	d := s.ProbeTimeout
+	if d <= 0 {
+		d = DefaultTimeout
+	}
+	pctx, cancel := sys.WithTimeout(ctx, s.Clock, d)
+	defer cancel()
+	code, err := s.probe(pctx, id)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	switch {
+	case sys.TimedOut(pctx):
+		s.logf("drydock: workspace %s: drydock signin --probe: timed out after %s", id, d)
+		return ErrSignInUnknown
+	case err != nil:
+		s.logf("drydock: workspace %s: drydock signin --probe: %v", id, err)
+		return ErrSignInUnknown
+	case code == 0, oldFeature(code):
+		return nil
+	}
+	return ErrSignInRunning
+}
+
+// probe runs `drydock signin --probe` in the workspace's container and
+// returns its exit code.
+func (s *Sessions) probe(ctx context.Context, id string) (int, error) {
+	spec, err := s.Spec(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	cmd, err := s.Containers.ExecCmd(spec, ProbeArgv)
+	if err != nil {
+		return 0, err
+	}
+	res := s.Containers.Run.Run(ctx, cmd)
+	return res.ExitCode, res.Err
 }
 
 // Restart is End, then the wrapper started again with the stored uuid: it

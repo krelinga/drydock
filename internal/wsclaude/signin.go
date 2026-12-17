@@ -2,21 +2,22 @@ package wsclaude
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/krelinga/drydock/internal/container"
 	"github.com/krelinga/drydock/internal/subproc"
+	"github.com/krelinga/drydock/internal/sys"
 	"github.com/krelinga/drydock/internal/terminal"
 	"github.com/krelinga/drydock/internal/workspace"
 )
 
-// SignInSession is the tmux session *Sign in* runs in, beside the
-// conversation's (drydock, stage 2's session routes).
-const SignInSession = "signin"
-
-// TmuxClient starts each tmux client the web terminal runs (Sign in, View
-// session) and declares what the relay's terminal (internal/terminal's
+// TmuxClient starts each tmux client the web terminal runs (View session) and declares what the relay's terminal (internal/terminal's
 // Screen) can draw, which tmux cannot learn by itself: the exec's TERM is
 // docker's xterm, whose terminfo has eight colours and no hyperlinks, and
 // the container may have no UTF-8 locale. Without these, measured on tmux
@@ -65,14 +66,58 @@ func attachArgs(session string, first ...string) []string {
 	return append(argv, "set-option", "-t", "="+session+":", "status", "off", ";", "attach-session", "-t", "="+session)
 }
 
-// SignInArgv is what *Sign in* runs in the workspace's container: plain
-// interactive `claude` in the workspace folder (the exec's working
-// directory), in tmux, attaching to one already running: `new-session -A -d`
-// creates the session, or does nothing to one that exists.
-var SignInArgv = attachArgs(SignInSession, "new-session", "-A", "-d", "-s", SignInSession, "claude")
+// The sign-in (signin-without-tmux design): the Feature's `drydock signin`
+// run straight on the relay's terminal by devcontainer exec, no tmux between,
+// so Claude Code's OSC 8 sign-in link reaches the Screen whole. The command
+// holds the workspace's one sign-in lock in the container: a second sign-in,
+// from the page or a terminal in the container, asks before it takes over.
+//
+// Each web sign-in's id is web-<boot nonce>-<relay id> (WebID): the nonce,
+// drawn once per process, tells this process's sign-ins from an earlier
+// one's, which boot ends (EndOrphans). `--web` is given the id without its
+// web- prefix, which the command adds.
 
-// signInKillArgv ends the sign-in's tmux session.
-var signInKillArgv = []string{"tmux", "kill-session", "-t", SignInSession}
+// WebID is a web sign-in's id in the container, as `--end` names it.
+func WebID(nonce, relayID string) string { return "web-" + nonce + "-" + relayID }
+
+// SignInArgv is what *Sign in* runs in the workspace's container, its
+// working directory the workspace folder: `drydock signin --web
+// <nonce>-<relay id>`. Its exit code is the relay's: 0 or claude's own, 75
+// taken over (terminal.ExitTakenOver), 73 declined (terminal.ExitDeclined),
+// and 64 or 127 a Feature older than --web (terminal.ExitUsage,
+// terminal.ExitNoCommand), whose relay says to rebuild: there is no tmux
+// fallback (the owner's decision, 2026-12-17).
+func SignInArgv(nonce, relayID string) []string {
+	return []string{"drydock", "signin", "--web", nonce + "-" + relayID}
+}
+
+// signInEndArgv ends the sign-in id names if it holds the lock, and nothing
+// else: after a takeover, the taker runs on.
+func signInEndArgv(webID string) []string { return []string{"drydock", "signin", "--end", webID} }
+
+// endWebExceptArgv ends a web sign-in holding the lock whose id does not
+// carry nonce, and nothing else: not this process's, not a terminal's.
+func endWebExceptArgv(nonce string) []string {
+	return []string{"drydock", "signin", "--end-web-except", nonce}
+}
+
+// ProbeArgv asks whether a sign-in is running in the container: 0 no, 1 one
+// is (or drydock refused), 64 or 127 a Feature older than the command.
+var ProbeArgv = []string{"drydock", "signin", "--probe"}
+
+// oldFeature is an exit code meaning the container's Feature predates
+// `drydock signin`'s flags: 64, it does not know them; 127, no drydock.
+func oldFeature(code int) bool {
+	return code == terminal.ExitUsage || code == terminal.ExitNoCommand
+}
+
+// OrphanTimeout bounds boot's whole pass of ending earlier web sign-ins
+// (EndOrphans), every workspace's together: a wedged daemon holds the first
+// checks back by this much, never by this much per workspace.
+const OrphanTimeout = 30 * time.Second
+
+// OrphanParallel is how many workspaces EndOrphans ends at once.
+const OrphanParallel = 4
 
 var _ terminal.Launcher = (*SignInLauncher)(nil)
 
@@ -85,11 +130,24 @@ type SignInLauncher struct {
 	// SessionSpec: its folder, override config and remote env).
 	Spec func(ctx context.Context, id string) (container.SessionSpec, error)
 	// Containers is read at each launch (the provisioner's, whose Run a
-	// test replaces): its Run runs the kill, and starts the exec on the
+	// test replaces): its Run runs the ends, and starts the exec on the
 	// relay's terminal.
 	Containers *container.Manager
+	// Nonce is this process's boot nonce, in every web sign-in's id: [0-9a-f]+.
+	Nonce string
+	// Clock bounds EndOrphans.
+	Clock sys.Clock
 
 	launched sync.Map // relay id → workspace id
+}
+
+// NewNonce draws a boot nonce from r: 12 hex digits.
+func NewNonce(r io.Reader) (string, error) {
+	var b [6]byte
+	if _, err := io.ReadFull(r, b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
 }
 
 // Launch implements terminal.Launcher. A workspace is required, and must be
@@ -110,11 +168,14 @@ func (l *SignInLauncher) Launch(ctx context.Context, id, workspaceID string, col
 		return nil, &LaunchError{Message: "The sign-in runs in the workspace's container, and the workspace is not running. Start it first.",
 			Detail: errNotRunning.Error()}
 	}
+	if l.Nonce == "" {
+		return nil, &LaunchError{Message: "The sign-in could not start.", Detail: "no boot nonce"}
+	}
 	spec, err := l.Spec(ctx, workspaceID)
 	if err != nil {
 		return nil, &LaunchError{Message: "The sign-in could not start: Drydock could not read the workspace.", Detail: err.Error()}
 	}
-	cmd, err := l.Containers.ExecCmd(spec, SignInArgv)
+	cmd, err := l.Containers.ExecCmd(spec, SignInArgv(l.Nonce, id))
 	if err != nil {
 		return nil, &LaunchError{Message: "The sign-in could not start.", Detail: err.Error()}
 	}
@@ -130,27 +191,99 @@ func (l *SignInLauncher) Launch(ctx context.Context, id, workspaceID string, col
 	return p, nil
 }
 
-// Remove implements terminal.Launcher. The relay's local exec has ended. An
-// end Drydock caused ends the tmux session too, so a sign-in never runs on
-// unseen; one that ended by itself (an /exit) has none left to end.
-func (l *SignInLauncher) Remove(ctx context.Context, id string, killed bool) error {
+// Remove implements terminal.Launcher. The relay's local exec has ended, by
+// itself or killed: either way `drydock signin --end <its id>` runs in the
+// container, since a docker exec client can end while the command it ran
+// does not, which would leave claude running unseen. It ends nothing when
+// the id no longer holds the lock (after a takeover, or once it ended), and
+// a Feature older than --end (64, 127) has nothing of this relay's to end.
+// The relay bounds it (terminal.RemoveTimeout) and logs its error.
+func (l *SignInLauncher) Remove(ctx context.Context, id string, _ bool) error {
 	v, ok := l.launched.LoadAndDelete(id)
-	if !ok || !killed {
+	if !ok {
 		return nil
 	}
-	ws := v.(string)
-	spec, err := l.Spec(ctx, ws)
+	return l.run(ctx, v.(string), signInEndArgv(WebID(l.Nonce, id)))
+}
+
+// EndOrphans is boot's, for the running workspaces given, after
+// reconciliation and before their first check: in each it ends a web
+// sign-in an earlier process started — no relay survives a restart, so
+// nothing would end it — and nothing else: not a sign-in this process
+// started (its nonce), nor a terminal's. At most OrphanParallel run at
+// once, and the whole pass is bounded by one OrphanTimeout on Clock; a
+// workspace not begun by then is not begun. It returns once every end it
+// began has returned, its failures joined, each naming its workspace; an
+// older Feature's 64 or 127 is nothing to end, not a failure. When the
+// budget is what stopped one, its error says so (ErrOrphanPassRanOut), not
+// only the context's cancellation.
+func (l *SignInLauncher) EndOrphans(ctx context.Context, workspaceIDs []string) error {
+	octx, cancel := sys.WithTimeout(ctx, l.Clock, OrphanTimeout)
+	defer cancel()
+	var (
+		mu   sync.Mutex
+		errs []error
+		wg   sync.WaitGroup
+	)
+	slots := make(chan struct{}, OrphanParallel)
+	for _, id := range workspaceIDs {
+		select {
+		case slots <- struct{}{}:
+		case <-octx.Done():
+		}
+		if octx.Err() != nil {
+			mu.Lock()
+			errs = append(errs, fmt.Errorf("workspace %s: not begun: %w", id, orphanCause(octx)))
+			mu.Unlock()
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			if err := l.run(octx, id, endWebExceptArgv(l.Nonce)); err != nil {
+				if errors.Is(context.Cause(octx), sys.ErrTimedOut) {
+					err = fmt.Errorf("%w: %w", ErrOrphanPassRanOut, err)
+				}
+				mu.Lock()
+				errs = append(errs, fmt.Errorf("workspace %s: %w", id, err))
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// ErrOrphanPassRanOut is why an end of boot's pass was cut off or never
+// begun when its one OrphanTimeout ran out.
+var ErrOrphanPassRanOut = fmt.Errorf("boot's %s pass to end earlier sign-ins ran out", OrphanTimeout)
+
+// orphanCause is why octx ended: ErrOrphanPassRanOut when its budget ran
+// out, else its parent's cause.
+func orphanCause(octx context.Context) error {
+	if c := context.Cause(octx); !errors.Is(c, sys.ErrTimedOut) {
+		return c
+	}
+	return ErrOrphanPassRanOut
+}
+
+// run execs argv in the workspace's container, its output discarded (a nil
+// Stdout is the null device: no pipe for a straggler to hold open).
+func (l *SignInLauncher) run(ctx context.Context, workspaceID string, argv []string) error {
+	spec, err := l.Spec(ctx, workspaceID)
 	if err != nil {
 		return err
 	}
-	cmd, err := l.Containers.ExecCmd(spec, signInKillArgv)
+	cmd, err := l.Containers.ExecCmd(spec, argv)
 	if err != nil {
 		return err
 	}
 	res := l.Containers.Run.Run(ctx, cmd)
-	// Exit 1 is tmux saying there is no such session: already gone.
-	if res.Err != nil {
-		return res.Err
+	switch {
+	case res.Err != nil:
+		return fmt.Errorf("%s: %w", strings.Join(argv, " "), res.Err)
+	case res.ExitCode != 0 && !oldFeature(res.ExitCode):
+		return fmt.Errorf("%s: exited %d", strings.Join(argv, " "), res.ExitCode)
 	}
 	return nil
 }

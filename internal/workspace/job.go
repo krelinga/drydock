@@ -2,6 +2,8 @@ package workspace
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/krelinga/drydock/internal/events"
@@ -16,12 +18,31 @@ import (
 // error path has to remember to say so with an event that merely implies it.
 
 // Job outcomes: the job did what it was asked, failed on its own, or was cut
-// off — by Drydock's shutdown, or by a delete that preempted it.
+// off — by Drydock's shutdown, or by a delete that preempted it — or
+// withheld: it found it should not do what it was asked, and did nothing
+// (ErrJobWithheld). A withheld job is no failure: info, and the client ends
+// its in-flight mark as on ok.
 const (
 	JobOK        = "ok"
 	JobFailed    = "failed"
 	JobCancelled = "cancelled"
+	JobWithheld  = "withheld"
 )
+
+// ErrJobWithheld is a job's result when it chose to do nothing: its end is
+// outcome withheld, at info. A job wraps it in a sentinel of its own
+// (wsclaude.ErrSignInRunning), whose message is the job's to say; one that
+// could not tell whether to go ahead wraps ErrJobWithheldUnsure.
+var ErrJobWithheld = errors.New("the job was withheld")
+
+// ErrJobWithheldUnsure is ErrJobWithheld for a job that withheld itself
+// because it could not tell whether it should go ahead (a probe that timed
+// out or failed): the same outcome, a message that says it could not tell
+// (wsclaude.ErrSignInUnknown).
+var ErrJobWithheldUnsure = fmt.Errorf("could not tell whether to go ahead: %w", ErrJobWithheld)
+
+// errJobFailed stands in for the error of a job Ending marked failed.
+var errJobFailed = errors.New("the job failed")
 
 // JobData is a workspace.job event's data.
 type JobData struct {
@@ -75,28 +96,31 @@ func (j *JobEnd) Written() bool {
 	return j.written
 }
 
-// outcome is how a job that failed (or not) ended: a failure under a
-// cancelled job context is the cancellation's.
-func (j *JobEnd) outcome(failed bool) string {
+// outcome is how a job whose result was err ended: a withheld job is
+// withheld whatever its context, and a failure under a cancelled job context
+// is the cancellation's.
+func (j *JobEnd) outcome(err error) string {
 	switch {
-	case !failed:
+	case err == nil:
 		return JobOK
+	case errors.Is(err, ErrJobWithheld):
+		return JobWithheld
 	case j.job.Err() != nil:
 		return JobCancelled
 	}
 	return JobFailed
 }
 
-func (j *JobEnd) event(failed bool) (events.Event, error) {
-	o := j.outcome(failed)
+func (j *JobEnd) event(err error) (events.Event, error) {
+	o := j.outcome(err)
 	level := events.Info
-	if o != JobOK {
+	if o != JobOK && o != JobWithheld {
 		level = events.Warn
 	}
-	return events.NewEvent(j.id, level, events.KindWorkspaceJob, jobMessage(j.kind, j.source, o), JobData{Kind: j.kind, Outcome: o, Source: j.source})
+	return events.NewEvent(j.id, level, events.KindWorkspaceJob, jobMessage(j.kind, j.source, o, errors.Is(err, ErrJobWithheldUnsure)), JobData{Kind: j.kind, Outcome: o, Source: j.source})
 }
 
-func jobMessage(kind, source, outcome string) string {
+func jobMessage(kind, source, outcome string, unsure bool) string {
 	if source == events.SourceAfterSignIn {
 		// The session start a Sign in set off (decision 19): what the
 		// activity feed reads, so it never looks like a press.
@@ -105,6 +129,11 @@ func jobMessage(kind, source, outcome string) string {
 			return "Started the Claude Code session after Sign in."
 		case JobCancelled:
 			return "Starting the Claude Code session after Sign in was cut off."
+		case JobWithheld:
+			if unsure {
+				return "The Claude Code session was not started: Drydock could not tell whether a sign-in is running."
+			}
+			return "The Claude Code session was not started: a sign-in is running."
 		}
 		return "The Claude Code session did not start after Sign in."
 	}
@@ -120,6 +149,8 @@ func jobMessage(kind, source, outcome string) string {
 		return what + " finished."
 	case JobCancelled:
 		return what + " was cut off."
+	case JobWithheld:
+		return what + " was withheld."
 	}
 	return what + " failed."
 }
@@ -166,7 +197,11 @@ func trailer(ctx context.Context, id string) ([]events.Event, func(), error) {
 	if written {
 		return nil, func() {}, nil
 	}
-	ev, err := e.end.event(e.failed)
+	var result error
+	if e.failed {
+		result = errJobFailed
+	}
+	ev, err := e.end.event(result)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -180,7 +215,8 @@ func trailer(ctx context.Context, id string) ([]events.Event, func(), error) {
 // EndJob writes the job's workspace.job event in a commit of its own, unless
 // its last act already carried it: the provisioner calls it once the job
 // has returned, so the event follows every event the job wrote. err is the
-// job's result; one under a cancelled job context is a cancellation.
+// job's result: ErrJobWithheld (wrapped) is withheld, at info; any other
+// error under a cancelled job context is a cancellation, else a failure.
 //
 // Only the job's own goroutine ends it, so the check and the write need no
 // lock held across them (and holding end's across the event log's would
@@ -189,7 +225,7 @@ func (s *Store) EndJob(ctx context.Context, end *JobEnd, err error) error {
 	if end.Written() {
 		return nil
 	}
-	ev, eerr := end.event(err != nil)
+	ev, eerr := end.event(err)
 	if eerr != nil {
 		return eerr
 	}

@@ -194,17 +194,7 @@ func TestTmuxClientDraws(t *testing.T) {
 		t.Fatalf("the stand-in with no tmux: %+v", control)
 	}
 
-	signIn := append([]string(nil), SignInArgv...)
-	n := 0
-	for i, a := range signIn {
-		if a == "claude" {
-			signIn[i] = prog
-			n++
-		}
-	}
-	if n != 1 {
-		t.Fatalf("SignInArgv %q runs claude %d times", SignInArgv, n)
-	}
+	signIn := tmuxSignIn(prog)
 	// Twice: the second attaches to the session the first left running (the
 	// relay's process lost, Sign in opened again), and tmux redraws it.
 	env, _ = server("signin")
@@ -226,7 +216,7 @@ func TestTmuxClientDraws(t *testing.T) {
 	// client without them loses the link and both colours.
 	if major == 3 && minor == 4 {
 		env, _ := server("unflagged")
-		bare := []string{tmux, "new-session", "-A", "-s", SignInSession, prog}
+		bare := []string{tmux, "new-session", "-A", "-s", tmuxSignInSession, prog}
 		got := drawn(t, bare, env, cols, rows, func(l look) bool { return strings.Contains(l.text, "Paste") })
 		if got.link != "" || got.orange == control.orange || got.box || !got.status {
 			t.Errorf("tmux 3.4 with no flags drew %+v; the measurement this fix rests on no longer holds", got)
@@ -384,12 +374,7 @@ func TestTmuxSignInURLIsOneLink(t *testing.T) {
 		t.Fatalf("the stand-in with no tmux: %q", got)
 	}
 
-	signIn := append([]string(nil), SignInArgv...)
-	for i, a := range signIn {
-		if a == "claude" {
-			signIn[i] = prog
-		}
-	}
+	signIn := tmuxSignIn(prog)
 	if got, _ := screenOf(t, signIn, server("signin")); !oneLink(got) {
 		t.Errorf("Sign in through tmux %d.%d: %q", major, minor, got)
 	}
@@ -397,7 +382,7 @@ func TestTmuxSignInURLIsOneLink(t *testing.T) {
 	if major < 3 || major == 3 && minor < 2 {
 		return // TmuxClient is -2 -u there, which drops OSC 8: covered above
 	}
-	noLinks := []string{tmux, "-u", "-T", "256,RGB", "new-session", "-A", "-s", SignInSession, prog}
+	noLinks := []string{tmux, "-u", "-T", "256,RGB", "new-session", "-A", "-s", tmuxSignInSession, prog}
 	got, raw := screenOf(t, noLinks, server("nolinks"))
 	if strings.Contains(raw, "\x1b]8;") || !strings.Contains(raw, signInRows()[1]) {
 		t.Fatalf("the client was to draw the URL with no OSC 8: %q", raw)
@@ -463,4 +448,14 @@ func TestTmuxClientChoosesByTmux(t *testing.T) {
 			t.Errorf("tmux %s ran with %q, want %q", c.version, got, want)
 		}
 	}
+}
+
+// tmuxSignInSession and tmuxSignIn are the tmux sign-in Sign in ran until
+// the signin-without-tmux design: a TmuxClient creating, or attaching to,
+// a session running prog. Kept as a TmuxClient whose session it creates,
+// where View session's attaches to one already running.
+const tmuxSignInSession = "signin"
+
+func tmuxSignIn(prog string) []string {
+	return attachArgs(tmuxSignInSession, "new-session", "-A", "-d", "-s", tmuxSignInSession, prog)
 }
