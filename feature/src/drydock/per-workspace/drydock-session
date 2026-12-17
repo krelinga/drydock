@@ -199,10 +199,11 @@ wait_child() {
 	done
 }
 
-# hold MESSAGE: parked, open, until End session.
+# hold MESSAGE: parked, open, until End session. The message goes out before the
+# state that announces it, so whoever sees `parked` can already read why.
 hold() {
-	state parked
 	echo "$1" >&2
+	state parked
 	while [ "$stopping" = 0 ]; do
 		gap hold
 		sleep 3600 &
