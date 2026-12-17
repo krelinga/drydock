@@ -557,6 +557,12 @@ seed_mode() {
 	cat /root/unit.seeded >"$UNITF"
 	systemctl daemon-reload
 	systemctl restart drydock
+	# A simple unit's restart returns at the fork, not the exec: wait (bounded)
+	# for the new process to be serve, so its command line is read, not the fork's.
+	for _ in $(seq 100); do
+		grep -q -- ' serve ' <<<"$(cmdline 2>/dev/null)" && break
+		sleep 0.1
+	done
 }
 seed_mode
 check "control: the old unit passes the mode" grep -q -- "--claude-mode=per-workspace " <<<"$(cmdline)"
