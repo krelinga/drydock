@@ -1010,7 +1010,7 @@ mode" would break production.
 | `--claude-mode` and `DRYDOCK_CLAUDE_MODE`, accepting `per-workspace` | Every existing `drydock.env` carries the variable, and the unit's `ExecStart` passes `--claude-mode=${DRYDOCK_CLAUDE_MODE}`. Refusing the flag outright would stop a working install at its next restart. |
 | `--identity-interval` (`config.IdentityInterval`) | Despite its name, it drives `wsclaude.Checker`'s six-hourly sweep (`internal/server`). Keep it and reword its help. |
 | `identity.DefaultBuildTimeout` | The boot warm of the `logout` image uses it. Move it to `internal/claudeimage` before `internal/identity` goes. |
-| `internal/claudeimage`, `--claude-base-image`, `classify.ClaudeCodeVersion` | They are the `logout` helper's image, the Feature's fallback pin and harness-11b's image. `ClaudeCodeVersion` moves out of the code that is retired. |
+| `internal/claudeimage`, `--claude-base-image`, `classify.ClaudeCodeVersion` | They are the `logout` helper's image, the Feature's fallback pin and harness-11b's image. `ClaudeCodeVersion` moves out of the code that is retired, and its importers follow it, `test/extension/stack/fakes_test.go` (the stand-in's `claude --version`) among them. |
 | `classify.ClassifySignIn`, `classify.ClassifyContainer`, `classify.FixtureRoot`, `test/fixtures/authstatus/`, `test/fixtures/devcontainer/` | `ClassifySignIn` is the `auth status` gate. `ClassifyContainer` parses `devcontainer up`'s JSON and has nothing to do with Claude. |
 | The provisioner hooks `StartSupervisor`, `StopSupervisor` and `ResumeSupervisors` | In this mode, `StartSupervisor` is the sign-in check at start. `StopSupervisor` closes the terminals and ends the session on a stop. Boot's first sign-in checks are `ResumeSupervisors`'s. **Rename them; do not delete them.** |
 | `provision.PausedAtBoot` and `ReopenSockets` | The broker socket exists in both modes, and a container paused at boot still gets no socket. |
@@ -1031,7 +1031,7 @@ mode" would break production.
 | What | Verdict | Why |
 |---|---|---|
 | `internal/supervisor` | remove | It owns the shared mode's `claude remote-control`. Only `internal/server` imports it. |
-| `internal/identity` | remove | It is the shared credential's expiry watch, imported by `internal/server`, `internal/supervisor` and `api/claude_routes.go`. Move `DefaultBuildTimeout` first. Removing it moots #238. |
+| `internal/identity` | remove | It is the shared credential's expiry watch, imported by `internal/server`, `internal/supervisor` and `api/claude_routes.go`, and by one test outside them: `internal/api/wsclaude_routes_test.go`'s `stubWatch` returns `identity.View`, and goes with `ClaudeRoutes.Watch`. Move `DefaultBuildTimeout` first. Removing it moots #238. |
 | `internal/login` | remove | It is the shared volume's *Sign in* helper. Only `internal/server` imports it, and `wsclaude.SignInLauncher` replaces it. |
 | `classify.ClassifyRefusal`, `ClassifyDiscovery`, `ClassifyIdentity(Within)`, `ExpiringWindow` | remove | They are the supervisor's and the watch's scrapes. |
 | `internal/claudetest`, `fakeclaude` | rewrite | Narrow them to the replays the terminal tests use. The `remote-control` scenarios (refusals, hangs, env-status, crash) go. |
@@ -1044,8 +1044,11 @@ mode" would break production.
 | `broker`'s `ReasonSharedMode` branch | remove | `Claude` is never nil. |
 | `provision`: step 4's shared volume (`EnsureClaudeVolume`), `RestartSupervisor`, `ResumeAwaitingLogin` and the owed-resume machinery, `SupervisorsAwaitingLogin` | remove | A server waiting on a login exists only in the shared mode. Keep step 4's per-workspace branch (`EnsureWorkspaceClaudeVolume`). |
 | `provision`'s `ClaudeVolume` and `PerWorkspaceClaude` fields | remove | There is one mode. |
+| `provision`'s hooks `ForgetSupervisor`, `ParkSupervisor`, `SupervisorRestart`, `SupervisorsAwaitingLogin`, `SupervisorResume` | remove | `ForgetSupervisor` is wired unconditionally (`server.go`, to `Supervisor.Forget`) and called by delete (`lifecycle.go`); it is harmless in this mode and goes with the supervisor. The other four are nil in the per-workspace mode: `SupervisorRestart` backs the removed restart route, and the last two are `ResumeAwaitingLogin`'s. |
+| `ResumeSupervisors`' legacy-broker-mount branch (`LegacyBrokerMount`, `ParkStaleBrokerMount`, `LegacyMountSentence` there) and its paused-container park | remove, with the rename | Both are gated on `ParkSupervisor != nil`, so in this mode the paused branch only logs and the legacy-mount branch never runs. A per-workspace container cannot predate the legacy-mount fix, since the switch deleted every workspace. The renamed boot hook keeps skipping a paused container (no socket, no check), which `PausedAtBoot` already gives it. Start's step-7 check (`steps.go`'s `errLegacyMount`) is outside this plan and stays. |
 | `config`: `ClaudeVolume`, `IdentityExpiringWindow`, `IdentityCheckTimeout`, and the flags `--claude-volume`, `--identity-expiring-window`, `--identity-check-timeout` | remove | Only the watch and the shared volume read them. The installer writes none of them, so only a hand-edited unit is affected, and `serve` names the unknown flag. |
-| `config.ClaudeMode`, `ParseClaudeMode` | rewrite | Accept `per-workspace` and refuse `shared` with the sentence below. The default becomes `per-workspace`. |
+| `config.Default()`'s `ClaudeMode`, and the boundaries: `serve`'s flag (so `DRYDOCK_CLAUDE_MODE`, which the unit passes as the flag), `drydock claude-mode <mode>`, serve's read-only check, the installer | rewrite, in PR 1 | The default becomes `per-workspace`, and each boundary refuses `shared` with the sentences below. `config.Validate`, `ParseClaudeMode`, `ClaudeMode.Set` and `store.ClaimInstance` **still accept `shared` after PR 1**, so the package tests that build a shared config keep compiling and passing against code that is still there. |
+| `config.ParseClaudeMode`, `ClaudeShared`, `Validate`'s mode check, `internal/config/claudemode_test.go` | rewrite, in PR 3 | Accept only `per-workspace`, once nothing in the tree builds a shared config. `ClaimInstance` keeps taking a string, and `'shared'` stays legal in the `CHECK` (see [*The schema*](#the-schema-leave-the-tables)). |
 | `container`'s shared-volume helpers | remove | The volume-owner helper itself stays, since `EnsureWorkspaceClaudeVolume` uses it. |
 | `server.go`'s wiring of all of the above | rewrite | That is the supervisor, the watch, `login.SignInLauncher`, `Supervisor.Redact`/`Logs`/`RunIn`, the `OnChange` chain, `Identity.Trigger` after a sign-in, and the `if SignIns == nil` start. |
 | Store tables `supervisor`, `rc_session`, `claude_identity` | keep | See [*The schema*](#the-schema-leave-the-tables). |
@@ -1054,7 +1057,7 @@ mode" would break production.
 
 | What | Verdict | Why |
 |---|---|---|
-| The `claudeMode` option | remove | Removing an option is a breaking Feature change, so this is Feature **2.0.0**. `feature-publish.yml` bumps the major for a breaking change, so an older Drydock keeps the `:1` it knows. |
+| The `claudeMode` option | remove | Removing an option is a breaking Feature change, so this is Feature **2.0.0**, which PR 4 writes into `devcontainer-feature.json` itself: `feature-publish.yml` only publishes the version it finds there. Publishing `2.0.0` adds `:2` and leaves `:1`, so an older Drydock keeps the `:1` it knows. |
 | `containerEnv`'s `DISABLE_AUTOUPDATER` and `CLAUDE_ENV_FILE` | remove | Only the shared mode wants them, and the shim and wrapper unset them anyway. |
 | `etc/claude-env.sh` (the `CLAUDE_ENV_FILE` prelude) | remove | The wrapper runs the same line, per session. |
 | `bin/drydock-claude-config` and its `postCreateCommand` | remove | It seeds `remoteDialogSeen` and the trust record into the shared volume. In this mode it already exits 0 (decision 8: no seeding). |
@@ -1081,7 +1084,7 @@ mode" would break production.
 | Specs for identity, supervisor, session card and sign-in | remove or rewrite | They follow the source above. |
 | Extension `claude.ts` (`SHARED`, `MODE_UNKNOWN`, `drydock.claudeShared`, `claudeKnown`) and `package.json`'s `when` clauses | rewrite | The extension always runs the per-workspace mode. |
 | Extension `hub.ts`, `flows.ts`, `tree.ts`, `adapter/extension.ts`, their specs, `test/fakeDrydock.ts`, `test/client/client.spec.ts` | rewrite | Drop the `perWorkspace` parameters. The client tier stops expecting `409 claude_shared`. |
-| `extension/contract.json`'s `supervisor.state` and `session.status` | remove | Its routes all stay. |
+| `extension/contract.json`'s `supervisor.state` and `session.status` | remove, with no `api` bump | Its routes all stay. A released extension talking to a per-workspace server never received either kind, and its `reducer.ts` already treats `supervisor` as optional, so nothing it relies on changes. A bump would instead put every released extension in `server_newer` through `skew()`. The contract's `$comment` says "an `api` bump … or the route or kind is kept"; PR 2 rewords it to allow removing a kind that the server's only mode never emits. |
 | `docs/design/frontend/`: §1, §3, §4.1–§4.5, §5, §6.1, §6.2, §6.2a, §6.4, §6.6, §9–§11, §13.2; diagrams `03-card-states`, `04-handshake-loop`, `06-fleet-override` | rewrite or remove | §6.6 and `06-fleet-override` go. A fault with one cause still gets one message, but now a workspace's sign-in has only one card. |
 | `prototype/prototype.html` | rewrite | Its fleet banner, *Sign in to Claude*, *Restart session server* and *Open in Claude* go. |
 
@@ -1112,7 +1115,18 @@ mode" would break production.
 | `docs/deploy/first-deployment-ansible.md`, `deploy/README.md`, the root `README.md` | rewrite | Default the variable to `per-workspace` and drop the two-mode wording. |
 | Overall design §7 (7.1–7.3), §8, §10.3, §11, §13 (13.4, 13.5), and §4's three tables | rewrite | §7 becomes the per-workspace sign-in and its `auth status` gate. §8 becomes the wrapper in tmux and Drydock's 15 s observation. §10.3 becomes the wrapper's per-session prelude. §11 becomes the one-mode Feature. In §13, the cross-workspace path through the shared `CLAUDE_CONFIG_DIR` is gone, though workspaces remain one trust domain through the clone and VS Code. §4 marks `supervisor`, `rc_session` and `claude_identity` retired: unwritten, and kept for rollback. |
 | Testing §11.1 (the bump ritual) and §8's rows for the retired findings | rewrite | See [*The ritual*](#the-ritual-after-stage-3). |
-| CLAUDE.md: the `supervisor`, `identity`, `login`, `claudetest` and `classify` rows; the mode wording in `config` and `feature/` | rewrite or remove | Each changes in the PR that changes its package. |
+| CLAUDE.md: the `config` and `cmd/drydock` rows | rewrite, in PR 1 | The default and the boundaries' refusal. |
+| CLAUDE.md: the `supervisor`, `identity`, `login`, `claudetest` and `classify` rows; the `provision` row's owed resume and *Container paused* park; the `api` row's mode flags; the `broker` row's `shared_mode` | rewrite or remove, in PR 3 | Each changes in the PR that changes its package. |
+| CLAUDE.md: the `internal/ephemeral` row's kinds | rewrite, in PR 3 | `identity` and `login` become sweep-only retired kinds (see the table above). |
+| CLAUDE.md: *Releases and CI*'s stress package list (`supervisor`, `identity`, `login`) | rewrite, in PR 3 | It follows `stress.yml`. |
+| CLAUDE.md: the `feature/` row's `claudeMode` option | rewrite, in PR 4 | Feature 2 has no option. |
+| CLAUDE.md: *What Drydock is* and *Architecture in one pass* (the supervised `claude remote-control`, the session supervisor) | rewrite, in PR 6 | A workspace runs `claude` in tmux under the wrapper, which Drydock observes every 15 s. |
+| CLAUDE.md working conventions: *Sessions are observed, not owned* (OSC 8 scraping, `Capacity: N/4`, `rc_session`) | rewrite, in PR 6 | Nothing scrapes a server's output any more. What stays is that Drydock never creates a Remote Control session. |
+| CLAUDE.md working conventions: *A fault with one cause gets one message* | rewrite, in PR 6 | Keep the rule. Its example, the blanked credential's fleet override, is gone; a workspace's sign-in has one card. |
+| CLAUDE.md working conventions: *`blanked` and `absent` are different sentences* | remove, in PR 6 | Both are states of the shared credential file. `ClassifySignIn` reads `auth status`, not the file. |
+| CLAUDE.md working conventions: *Workspaces are one trust domain*'s shared `CLAUDE_CONFIG_DIR` sentence | rewrite, in PR 6 | The path through shared hooks, MCP servers and plugins is gone. Workspaces stay one trust domain through the clone and VS Code. |
+| CLAUDE.md *Testing*: the "Two Phase 0 findings" (four refusals exiting `1`, the `remoteDialogSeen` hang) | remove, in PR 3 | The classifier and the scenario go with the supervisor. |
+| CLAUDE.md *Testing*: the canary sweep's `/proc/<pid>/cmdline` sink ("the prelude's text is `argv` on every command") | rewrite, in PR 4 | The prelude is gone with `CLAUDE_ENV_FILE`. The sink stays (no secret in any argv); its reason becomes the wrapper's and tmux's argv. |
 | CLAUDE.md invariants: *Remote Control needs a real login*, *`.credentials.json` alone*, *the shared volume is local*, *`.claude.json` takes the lock*, *never reap the refresh lock*, *blanked is not expired*, *the `CLAUDE_ENV_FILE` line*, *stop with `SIGTERM`* (now the wrapper's), *two gates hang*, *pin the version* | rewrite | Each either takes its per-workspace form or goes. *Pin the version* becomes the fallback pin plus the ritual below. |
 
 ### The upgrade rule
@@ -1123,7 +1137,9 @@ mode" would break production.
     schema newer than it knows, so if a new binary migrated first, the database could not go back
     to the last shared release.
   - A database from before migration 10 answers `shared` and is refused. One with no instance row
-    is fresh.
+    is fresh, and so is **no file at all**: `store.OpenReadOnly` errors on a missing path, so the
+    check tests for the file first (`ENOENT` is fresh, any other error refuses), as the installer's
+    `[ -e "$DB" ] || return 0` does. `test/install`'s fresh-host scenario covers it.
   - The sentence: *This database records the shared Claude Code mode, which this Drydock no longer
     runs: keep v0.26.1, or on v0.26.1 push your work, delete every workspace, stop Drydock, run
     `drydock claude-mode --db <path> per-workspace`, and start this release.*
@@ -1131,7 +1147,8 @@ mode" would break production.
     refusal merges (v0.26.1 as this is written).
 - **A fresh database records `per-workspace`.** The default flips in `config.Default()`.
 - **`--claude-mode`, `DRYDOCK_CLAUDE_MODE` and `drydock claude-mode` accept `per-workspace` and
-  refuse `shared`.**
+  refuse `shared`.** These are boundaries: `config.Validate` and `ParseClaudeMode` go on accepting
+  `shared` until PR 3 (see the inventory).
   - The sentence: *The shared Claude Code mode was retired after v0.26.1; this Drydock runs
     per-workspace only.*
   - `drydock claude-mode` with no argument still prints the recorded mode, which may be `shared`;
@@ -1177,18 +1194,33 @@ the retirement is no longer wanted.
 |---|---|---|---|
 | 1 | `feat!: refuse a database that recorded the shared Claude Code mode` | — | nothing; it goes first |
 | 2 | `refactor: the UI and the VS Code extension run only the per-workspace mode` | 1 | 4 |
-| 3 | `refactor!: remove the shared mode's server half` | 2 merged | 4, 5 |
-| 4 | `feat: the drydock Feature 2.0.0 drops the shared mode` | 1 | 2, 3 |
-| 5 | `feat: workspaces use the drydock Feature 2` | 4, published as `:2` | 3 |
+| 3 | `refactor!: remove the shared mode's server half` | 2 merged | 4 (written, not merged) |
+| 4 | `feat: the drydock Feature 2.0.0 drops the shared mode` | 3 merged | 2, 3 (written beside them) |
+| 5 | `feat: workspaces use the drydock Feature 2` | 4, published as `:2` | — |
 | 6 | `docs: one Claude Code mode in the design, and a smaller bump ritual` | 3, 5 | — |
 
 1. **The refusal.**
-   - It covers the read-only check before `store.Open` in `serve`; the default, the flag and
-     `drydock claude-mode`; the installer and its `test/install` scenarios; the runbook's §5 and
-     §8.10, the ansible doc and both READMEs.
-   - Tests that start a whole server in the shared mode go or switch: `test/browser`'s
-     `signin.spec.ts`, the switch in `claudemode.spec.ts`, and `harness.ts`'s default. Package tests
-     of the shared code still run, since the code is still there and they set the mode in Go.
+   - It covers the read-only check before `store.Open` in `serve` (a missing file is fresh); the
+     default in `config.Default()`; the refusal at `serve`'s flag and at `drydock claude-mode
+     <mode>`; the installer and its `test/install` scenarios; the runbook's §5 and §8.10, the
+     ansible doc and both READMEs.
+   - It refuses only at those boundaries. `config.Validate`, `ParseClaudeMode`, `ClaudeMode.Set`
+     and `ClaimInstance` still accept `shared`; PR 3 narrows them.
+   - So that flipping the default moves no test, every test config built on `config.Default()`
+     that does not already choose a mode pins `cfg.ClaudeMode = config.ClaudeShared` explicitly:
+     `internal/server/server_test.go`'s `testConfig`; `test/container`'s `guard_test.go`,
+     `cleanup_test.go`, `sweep_test.go`, `volumeowner_test.go`, `provision_test.go`,
+     `lifecycle_test.go` and `preview_test.go`; and `test/extension/stack/stack_test.go`, which keeps the client tier's `409
+     claude_shared` expectation true until PR 2. `test/container/perworkspace_test.go`,
+     `internal/server/perworkspace_test.go` and `TestRefusesAChangedClaudeMode` already set a mode.
+     Those pins go in PR 3, with the code they hold in place. These tests hand the config to
+     `server.New` (directly or through `test/container`'s `newServer`), past the flag, so the
+     boundaries never see them.
+   - `cmd/drydock/claudemode_test.go`'s `drydock claude-mode shared` cases change here to expect
+     the refusal; reading a recorded `shared` with no argument still works.
+   - Tests that start a whole server through the flag in the shared mode go or switch:
+     `test/browser`'s `signin.spec.ts`, the switch in `claudemode.spec.ts`, and `harness.ts`'s
+     default.
    - CLAUDE.md's `config` and `cmd/drydock` rows change here.
    - It is shippable alone: the shared code is present but unreachable, and the UI still learns the
      mode from `/api/auth/claude`'s `409`.
@@ -1196,13 +1228,16 @@ the retirement is no longer wanted.
    - It covers every web and extension row above, with the frontend design and the prototype, and
      rebuilds `web/dist`.
    - The reducer ignores an unknown kind, with a test.
-   - `contract.json` loses two kinds. `TestExtensionContract` holds the contract to the server in
-     one direction, so a kind can leave the contract before it leaves the server.
+   - `contract.json` loses two kinds, with no `api` bump (see the inventory), and its `$comment`
+     is reworded to allow that. `TestExtensionContract` holds the contract to the server in one
+     direction, so a kind can leave the contract before it leaves the server.
    - It closes #256. It must merge **before** PR 3: once the app stops asking `/api/auth/claude`,
      the route can go.
 3. **The server half.**
    - It covers every server row above, in this order inside the PR: move `DefaultBuildTimeout` and
      `ClaudeCodeVersion`, rename the hooks, then delete.
+   - It narrows `ParseClaudeMode` and `Validate` to `per-workspace`, and removes PR 1's explicit
+     `ClaudeShared` pins from the test configs.
    - It also covers the `test/container` and fixture rows, `record.sh`, `stress.yml`, and CLAUDE.md's
      package rows.
    - It moots #238: close it as superseded.
@@ -1211,9 +1246,21 @@ the retirement is no longer wanted.
 4. **Feature 2.0.0.**
    - It covers every Feature row, and the `DISABLE_AUTOUPDATER` assertion in
      `classify/version_test.go`.
+   - It sets `"version": "2.0.0"` in `devcontainer-feature.json` itself; `feature-publish.yml`
+     only publishes the version it finds there.
    - It keeps writing `CLAUDE_MODE=per-workspace` to `feature.env`.
    - Publishing it adds `:2`. `:1` stays, for any install left on v0.26.1.
-   - Nothing in Drydock changes, so it is shippable alone.
+   - Nothing in Drydock's code changes, so it is shippable alone.
+   - It merges **after PR 3**. `test/container` builds its workspaces from the local Feature, and
+     a Feature 2 container writes `CLAUDE_MODE=per-workspace`, which step 7's `checkFeatureEnv`
+     refuses under a server still in the shared mode. Until PR 3 removes PR 1's `ClaudeShared`
+     pins, every container test pinned to `shared` would fail there.
+   - `test/container`'s registry
+     serves the local `feature/src` at its own major (`registry_test.go`), so from this PR until
+     PR 5 the container tier runs Feature 2 while the server still passes `claudeMode=per-workspace`,
+     an option Feature 2 no longer declares. The PR states that the devcontainer CLI tolerates an
+     undeclared option, and the green container tier is the proof; if it does not, the PR keeps
+     `claudeMode` declared and ignored until PR 5.
 5. **The tag move.**
    - `config.DefaultFeature` moves to `ghcr.io/krelinga/drydock/drydock:2`, and `internal/server`
      stops passing `claudeMode`, which Feature 2 does not declare. Both change in this one PR.
@@ -1225,7 +1272,8 @@ the retirement is no longer wanted.
      document's status and staged path ("built").
    - It can be written beside PR 3 and merged after it.
 
-With two authors: after PR 1, one takes 2 then 3, and the other takes 4, then 5, then 6.
+With two authors: after PR 1, one takes 2 then 3, and the other writes 4 beside them, merges it
+once 3 is in, then takes 5 and 6.
 
 ### The ritual after stage 3
 
