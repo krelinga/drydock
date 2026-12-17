@@ -1,29 +1,39 @@
-#!/bin/sh
+#!/bin/bash
 # drydock — Drydock's command in the workspace's container
-# (per-workspace-claude design, decision 20), so a VS Code-first flow needs
-# no web UI:
+# (per-workspace-claude design, decision 20, and "Sign in without tmux"), so
+# a VS Code-first flow needs no web UI:
 #
-#   drydock signin   Claude Code's sign-in, as the web's Sign in runs it:
-#                    `tmux new-session -A -s signin claude` in the workspace
-#                    folder. When the sign-in's tmux session has ended, one
-#                    request over the workspace's broker socket, SIGNIN-ENDED,
-#                    asks Drydock to check: a signed_in verdict starts the
-#                    session, exactly as after the web's Sign in.
+#   drydock signin   Claude Code's sign-in: `claude` in the foreground of this
+#                    terminal, in the workspace folder, with no tmux. When it
+#                    ends, one request over the workspace's broker socket,
+#                    SIGNIN-ENDED, asks Drydock to check: a signed_in verdict
+#                    starts the session, exactly as after the web's Sign in.
 #   drydock status   Drydock's *recorded* sign-in and session state for this
 #                    workspace (GET-CLAUDE), never a new check.
 #   drydock attach   Attach to the session, `tmux attach-session -t
 #                    =drydock`, as View session does; switch-client inside a
 #                    tmux of the same server. No socket request.
 #
+# At most one sign-in runs in a container, and either place — this terminal
+# or Drydock's page, which runs `drydock signin --web <id>` — can end the
+# running one and start its own (the takeover). The guard is a flock(1) lock
+# on the workspace's own config volume, held by this wrapper for exactly as
+# long as its `claude` lives: a SIGKILL or a crash releases it, so it is
+# never stale, and nothing ever reaps one.
+#
 # The container never asserts its sign-in state: it only asks Drydock to look.
-# A sign-in left detached (Ctrl-b d) has not ended, so nothing is asked until
-# its tmux session is gone — a later `drydock signin` attaches to it again,
-# and asks when it ends; the web's Sign in, attaching to the same session,
-# asks too.
 #
 # Every tmux command names the remote user's default server — the one
 # Drydock's own execs use — by running with TMUX unset: from inside another
 # tmux, a bare `tmux` would talk to that one instead.
+#
+# Bash, not sh: `claude 0<&0 &` must give the background job the terminal as
+# its stdin, which dash does not do.
+#
+# Exit statuses: 0 done; 1 a refusal, a sign-in held (--probe), or another
+# sign-in started or is taking over; 64 usage; 69 Drydock was not asked to
+# check; 73 declined, or a sign-in is starting; 75 this sign-in was taken
+# over; otherwise claude's own (128 + n for a signal).
 set -u
 
 prog=drydock
@@ -35,10 +45,12 @@ die() {
 
 usage() {
 	cat >&2 <<'USAGE'
-usage: drydock signin | status | attach
+usage: drydock signin [--takeover] | status | attach
 
   signin   sign Claude Code in for this workspace (then /exit); once it ends
-           signed in, Drydock starts the workspace's session
+           signed in, Drydock starts the workspace's session. If a sign-in
+           is already running here, it asks whether to end that one;
+           --takeover answers yes
   status   what Drydock last recorded: the sign-in, and the session
   attach   join the workspace's Claude Code session (Ctrl-b then d detaches)
 USAGE
@@ -64,7 +76,6 @@ client() {
 # tmux names its socket by the resolved path.
 in_server() {
 	[ -n "${TMUX:-}" ] || return 1
-	# shellcheck disable=SC3013 # -ef is in dash, bash and busybox ash alike
 	[ "${TMUX%%,*}" -ef "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/default" ]
 }
 
@@ -73,47 +84,306 @@ in_server() {
 # that is the folder whose trust it records for the session.
 folder_file=$HOME/.local/state/drydock/workspace-folder
 
-signin() {
+# ---- the sign-in guard ----------------------------------------------------
+
+# own_cfg refuses unless this user owns CLAUDE_CONFIG_DIR, where the lock and
+# the credential both live.
+own_cfg() {
 	cfg=${CLAUDE_CONFIG_DIR:-}
 	if [ -z "$cfg" ] || [ ! -O "$cfg" ]; then
 		die "sign in as the workspace's user, the owner of ${cfg:-CLAUDE_CONFIG_DIR}: run as anyone else, the login would be written where the session cannot read it."
 	fi
+	lock=$cfg/.drydock-signin.lock
+	holder=$cfg/.drydock-signin.holder
+	tlock=$cfg/.drydock-signin.takeover.lock
+	marker=$cfg/.drydock-signin.takeover
+}
+
+# open_lock opens the lock on fd 9 without truncating: nothing is ever
+# written into it, so a contender damages nothing.
+open_lock() {
+	exec 9<>"$lock" || die "could not open $lock."
+}
+
+# take tries the lock, then once more for a second: a --probe holds it for
+# microseconds, a real holder for as long as a login takes, so only a lock
+# still held after the retry is a sign-in running.
+take() {
+	flock -n 9 2>/dev/null || flock -w 1 9 2>/dev/null
+}
+
+# started sets REPLY to a live process's start time (/proc/<pid>/stat field
+# 22), and fails for a pid that is gone, a zombie, or not a number. The
+# command name, field 2, may hold spaces and parentheses: the fields counted
+# are those after its last ") ".
+started() {
+	REPLY=
+	case $1 in '' | *[!0-9]*) return 1 ;; esac
+	local s f
+	IFS= read -r s 2>/dev/null <"/proc/$1/stat" || return 1
+	s=${s##*) }
+	read -r -a f <<<"$s"
+	[ "${f[0]:-Z}" != Z ] || return 1
+	REPLY=${f[19]:-}
+	[ -n "$REPLY" ]
+}
+
+# alive: the pid is a live process with the recorded start time, so a reused
+# pid is never taken for it.
+alive() { started "$1" && [ "$REPLY" = "$2" ]; }
+
+# read_holder reads the holder file into h_id, h_origin, h_since, h_wpid,
+# h_wstart, h_cpid and h_cstart (empty where absent).
+read_holder() {
+	h_id='' h_origin='' h_since='' h_wpid='' h_wstart='' h_cpid='' h_cstart=''
+	local k v
+	[ -f "$holder" ] || return 1
+	while IFS='=' read -r k v; do
+		case $k in
+		id) h_id=$v ;;
+		origin) h_origin=$v ;;
+		since) h_since=$v ;;
+		wpid) h_wpid=$v ;;
+		wstart) h_wstart=$v ;;
+		cpid) h_cpid=$v ;;
+		cstart) h_cstart=$v ;;
+		esac
+	done <"$holder" 2>/dev/null
+	[ -n "$h_id" ]
+}
+
+# settled: the holder file names a live wrapper and its live claude — a
+# sign-in that can be offered for takeover. Anything less is one starting.
+settled() {
+	read_holder && [ -n "$h_cpid" ] && alive "$h_wpid" "$h_wstart" && alive "$h_cpid" "$h_cstart"
+}
+
+# write_atomic writes stdin to $1 by a temporary file and a rename, so a
+# reader never sees half a line.
+write_atomic() {
+	local tmp=$1.tmp.$BASHPID
+	if cat >"$tmp" && mv -f "$tmp" "$1"; then
+		return 0
+	fi
+	rm -f "$tmp"
+	return 1
+}
+
+# where names an origin for a sentence.
+where() {
+	case $1 in
+	web) printf "Drydock's page" ;;
+	*) printf 'a terminal in the container' ;;
+	esac
+}
+
+# end_pid ends one pid — never a process group, which may be the caller's —
+# with SIGTERM, then SIGKILL after 5 s, its start time checked before each.
+# It fails if it sent no signal.
+end_pid() {
+	local pid=$1 start=$2 i
+	alive "$pid" "$start" || return 1
+	kill -TERM "$pid" 2>/dev/null || return 1
+	for ((i = 0; i < 50; i++)); do
+		alive "$pid" "$start" || return 0
+		sleep 0.1 9>&- 8>&-
+	done
+	alive "$pid" "$start" && kill -KILL "$pid" 2>/dev/null
+	return 0
+}
+
+# end_holder ends the claude the holder file names if the id matches $1 (or,
+# with $2 = except, if it is a web id not carrying the nonce $1), re-reading
+# for up to 2 s a holder that is starting. It never takes the lock and never
+# writes the marker, so the wrapper exits with claude's own status, not 75.
+end_holder() {
+	local i
+	for ((i = 0; i < 20; i++)); do
+		read_holder || return 0
+		if [ "${2:-}" = except ]; then
+			case $h_id in
+			"web-$1-"*) return 0 ;;
+			web-*) ;;
+			*) return 0 ;;
+			esac
+		else
+			[ "$h_id" = "$1" ] || return 0
+		fi
+		if [ -n "$h_cpid" ] && alive "$h_cpid" "$h_cstart"; then
+			end_pid "$h_cpid" "$h_cstart"
+			return 0
+		fi
+		# A claude not started yet, or ended with its wrapper about to go.
+		alive "$h_wpid" "$h_wstart" || [ -n "$h_cpid" ] || return 0
+		sleep 0.1 9>&-
+	done
+	return 0
+}
+
+probe() {
+	own_cfg
+	open_lock
+	take || exit 1
+	exit 0
+}
+
+# signin [web <id>] [takeover]
+signin() {
+	local mode=$1 id=$2 yes=$3 origin
+	own_cfg
 	folder=$(cat "$folder_file" 2>/dev/null) || folder=
 	case $folder in
 	/*) ;;
 	*) die "the workspace folder is not recorded ($folder_file). Restart the workspace from Drydock." ;;
 	esac
 	[ -d "$folder" ] || die "the recorded workspace folder $folder is not a directory. Restart the workspace from Drydock."
+	command -v flock >/dev/null 2>&1 || die "flock is not installed: rebuild the workspace to update its Drydock Feature."
 
-	if in_server; then
-		# Inside tmux: switch this client to the sign-in, then wait here for
-		# it to end. When it ends tmux detaches every client on it, this one
-		# included — never a session option moving them elsewhere, which
-		# would move a web Sign in attached to the same sign-in too, so its
-		# terminal never ended — and this shell, still running in the
-		# session it came from, asks Drydock.
-		back=$(tmux display-message -p '#S' 2>/dev/null) || back=
-		say "waiting for the sign-in to end (Ctrl-C stops waiting, and Drydock is then not asked to check). When it ends tmux detaches this client: tmux attach -t '=$back' returns here."
-		tmux new-session -A -d -s signin -c "$folder" claude \; \
-			set-option -t =signin: status off \; \
-			switch-client -t =signin || die "could not start the sign-in in tmux."
-		while dtmux has-session -t =signin 2>/dev/null; do
-			sleep 1
-		done
+	if [ "$mode" = web ]; then
+		origin=web id=web-$id
 	else
-		client new-session -A -d -s signin -c "$folder" claude \; \
-			set-option -t =signin: status off \; attach-session -t =signin
-		if dtmux has-session -t =signin 2>/dev/null; then
-			say "the sign-in is still running, detached. Run drydock signin to return to it; Drydock checks the sign-in once it ends."
-			exit 0
+		origin='tty'
+		id=tty-$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
+		[ "$id" != tty- ] || id=tty-$RANDOM$RANDOM
+	fi
+
+	open_lock
+	if ! take; then
+		contend "$origin" "$yes"
+	fi
+	run "$id" "$origin"
+}
+
+# contend: the lock is held. Show who holds it, and on yes take it over;
+# returns only once this process holds the lock.
+contend() {
+	local origin=$1 yes=$2 i ans s_id s_cpid s_cstart
+	for ((i = 0; i < 20; i++)); do
+		settled && break
+		# The holder may have ended meanwhile: the lock is then free.
+		if flock -n 9 2>/dev/null; then
+			return 0
+		fi
+		sleep 0.1 9>&-
+	done
+	if ! settled; then
+		say "A sign-in is starting in this workspace. Run drydock signin again in a moment."
+		exit 73
+	fi
+	s_id=$h_id s_cpid=$h_cpid s_cstart=$h_cstart
+	local q
+	q="A sign-in started from $(where "$h_origin") is running in this workspace${h_since:+ (since $h_since)}."
+	if [ "$yes" = takeover ]; then
+		say "$q Ending it (--takeover)."
+	else
+		printf '%s End it and sign in here? [y/N] ' "$q"
+		ans=
+		IFS= read -r ans || ans=
+		case $ans in
+		y | Y | yes | YES | Yes) ;;
+		*)
+			say "the running sign-in was left as it is."
+			exit 73
+			;;
+		esac
+	fi
+
+	# 1. Takers are serialized: one marker is ever being written, naming the
+	# one taker that signals. Held until the sign-in lock is ours or given up.
+	exec 8<>"$tlock" || die "could not open $tlock."
+	if ! flock -n 8 2>/dev/null; then
+		say "another sign-in is taking over the running one; nothing was ended."
+		exit 1
+	fi
+	# 2. The sign-in shown, and only that one.
+	if ! read_holder || [ "$h_id" != "$s_id" ] || [ "$h_cpid" != "$s_cpid" ] || ! alive "$s_cpid" "$s_cstart"; then
+		if flock -n 9 2>/dev/null; then
+			exec 8>&-
+			return 0
+		fi
+		say "another sign-in started meanwhile; nothing was ended."
+		exit 1
+	fi
+	# 3. The marker, before any signal.
+	printf 'victim=%s\norigin=%s\n' "$s_id" "$origin" | write_atomic "$marker" ||
+		die "could not write $marker; nothing was ended."
+	# 4. SIGTERM to the one pid, its start time checked first.
+	if ! alive "$s_cpid" "$s_cstart" || ! kill -TERM "$s_cpid" 2>/dev/null; then
+		rm -f "$marker"
+		if flock -n 9 2>/dev/null; then
+			exec 8>&-
+			return 0
+		fi
+		say "the running sign-in could not be signalled; nothing was ended."
+		exit 1
+	fi
+	if ! flock -w 5 9 8>&- 2>/dev/null; then
+		alive "$s_cpid" "$s_cstart" && kill -KILL "$s_cpid" 2>/dev/null
+		# 5. Up to 10 s more for the lock.
+		if ! flock -w 10 9 8>&- 2>/dev/null; then
+			rm -f "$marker"
+			say "another sign-in started; this one did not."
+			exit 1
 		fi
 	fi
+	exec 8>&-
+	return 0
+}
 
-	if DRYDOCK_BROKER_FOR="Drydock's sign-in check" drydock-broker SIGNIN-ENDED >/dev/null; then
-		say "the sign-in ended. Drydock is checking it: if Claude Code is signed in, the session starts by itself. drydock status shows it; drydock attach joins it."
-		exit 0
+# run: this process holds the lock. It ends a claude a killed wrapper left,
+# records itself in two steps, runs claude, and waits until claude is reaped.
+run() {
+	local id=$1 origin=$2 pid st sig wstart cstart wpid=$BASHPID
+	# A holder left behind names a claude whose wrapper was killed.
+	if read_holder && [ -n "$h_cpid" ] && alive "$h_cpid" "$h_cstart"; then
+		end_pid "$h_cpid" "$h_cstart"
 	fi
-	die "Drydock was not asked to check the sign-in (the line above says why). Press Check now on the workspace's card in Drydock." 69
+	rm -f "$marker"
+	started "$wpid" || die "could not read this process's start time."
+	wstart=$REPLY
+	local since
+	since=$(date +%H:%M 2>/dev/null) || since=
+	printf 'id=%s\norigin=%s\nsince=%s\nwpid=%s\nwstart=%s\n' "$id" "$origin" "$since" "$wpid" "$wstart" |
+		write_atomic "$holder" || die "could not write $holder."
+
+	sig=
+	trap 'sig=1' HUP INT TERM
+	cd "$folder" || die "could not enter $folder."
+	claude 9>&- 0<&0 &
+	pid=$!
+	if started "$pid"; then
+		cstart=$REPLY
+		printf 'id=%s\norigin=%s\nsince=%s\nwpid=%s\nwstart=%s\ncpid=%s\ncstart=%s\n' \
+			"$id" "$origin" "$since" "$wpid" "$wstart" "$pid" "$cstart" | write_atomic "$holder"
+	fi
+	while :; do sig=; wait "$pid"; st=$?; [ -n "$sig" ] || break; done
+
+	local taker=
+	if [ "$st" -gt 128 ] && [ -f "$marker" ]; then
+		local k v victim='' by=''
+		while IFS='=' read -r k v; do
+			case $k in
+			victim) victim=$v ;;
+			origin) by=$v ;;
+			esac
+		done <"$marker" 2>/dev/null
+		[ "$victim" = "$id" ] && taker=${by:-tty}
+	fi
+	rm -f "$holder"
+	exec 9>&-
+	trap - HUP INT TERM
+
+	if [ -n "$taker" ]; then
+		say "this sign-in was ended by a sign-in started from $(where "$taker")."
+		exit 75
+	fi
+	# Drydock's page asks for the check itself, when its relay ends.
+	[ "$origin" = web ] && exit "$st"
+	if DRYDOCK_BROKER_FOR="Drydock's sign-in check" drydock-broker SIGNIN-ENDED >/dev/null 2>&1 </dev/null; then
+		say "the sign-in ended. Drydock is checking it: if Claude Code is signed in, the session starts by itself. drydock status shows it; drydock attach joins it."
+		exit "$st"
+	fi
+	die "Drydock was not asked to check the sign-in. Press Check now on the workspace's card in Drydock." 69
 }
 
 status() {
@@ -161,10 +431,43 @@ attach() {
 	client set-option -t =drydock: status off \; attach-session -t =drydock
 }
 
-[ $# -eq 1 ] || usage
+# An id from Drydock: letters, digits and dashes only, as it lands in a file.
+idarg() {
+	case ${1:-} in
+	'' | *[!A-Za-z0-9-]*) usage ;;
+	esac
+}
+
+[ $# -ge 1 ] || usage
 case $1 in
-signin) signin ;;
-status) status ;;
-attach) attach ;;
+signin)
+	shift
+	case $# in
+	0) signin tty "" "" ;;
+	1)
+		[ "$1" = --takeover ] || [ "$1" = --probe ] || usage
+		if [ "$1" = --probe ]; then probe; fi
+		signin tty "" takeover
+		;;
+	2)
+		idarg "$2"
+		case $1 in
+		--web) signin web "$2" "" ;;
+		--end)
+			own_cfg
+			end_holder "$2"
+			;;
+		--end-web-except)
+			own_cfg
+			end_holder "$2" except
+			;;
+		*) usage ;;
+		esac
+		;;
+	*) usage ;;
+	esac
+	;;
+status) [ $# -eq 1 ] || usage && status ;;
+attach) [ $# -eq 1 ] || usage && attach ;;
 *) usage ;;
 esac

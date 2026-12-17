@@ -1445,16 +1445,21 @@ terminal of the container alone:
   signin`. It is printed only in an interactive terminal, never in a script or an agent's command,
   and not at all if Drydock cannot be asked within half a second.
 - [ ] Run `drydock signin`. It is the card's **Sign in**: plain `claude` in the workspace's folder,
-  in the tmux session `signin`. Answer it as above: the text style, your **Claude account**, yes to
+  right in this terminal (no tmux). Answer it as above: the text style, your **Claude account**, yes to
   trusting the folder, then the sign-in link (open it in your laptop's browser) and the code. Then
   type `/exit`. The terminal says `drydock: the sign-in ended. Drydock is checking it: if Claude
   Code is signed in, the session starts by itself. drydock status shows it; drydock attach joins
   it.`, and the session starts as after the card's **Sign in**, through the same checks. Drydock
   checks; the container only asks it to look.
-- [ ] Detaching instead (**Ctrl-b** then **d**) leaves the sign-in running, and the terminal says
-  `drydock: the sign-in is still running, detached. Run drydock signin to return to it; Drydock
-  checks the sign-in once it ends.` Nothing is checked until it ends; the card's **Sign in** joins
-  the same sign-in too.
+- [ ] One sign-in runs at a time. While one is running (here, in another terminal, or the card's
+  **Sign in**), a second `drydock signin` says `A sign-in started from a terminal in the container
+  is running in this workspace (since …). End it and sign in here? [y/N]` (or `from Drydock's
+  page`). **n** leaves it: `drydock: the running sign-in was left as it is.` **y** ends it and
+  signs in here; the one ended says `drydock: this sign-in was ended by a sign-in started from a
+  terminal in the container.` The card's **Sign in** asks the same in its terminal. Closing the
+  terminal ends its sign-in, and Drydock checks.
+- [ ] A workspace created before this release, on Feature 2.0.x, ends the card's **Sign in** with
+  `Rebuild the workspace to update its Drydock Feature.` **Rebuild** it, then sign in.
 - [ ] `drydock status` prints what Drydock last recorded, for example:
   ```
   Claude Code sign-in: signed in (checked 2026-12-17T09:30:00Z)

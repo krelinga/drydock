@@ -1,6 +1,7 @@
 # *Sign in* without tmux
 
-**Status: proposed, for the owner. Nothing here is built.** It would revise
+**Status: decided by the owner (see [Decided by the owner](#decided-by-the-owner-2026-12-17)) and
+being built: the Feature half (2.1.0) and the server half land as separate changes.** It revises
 [decision 20](per-workspace-claude-design.md#decided-by-the-owner)'s `drydock signin` and the
 choices under it, and bring back for the per-workspace mode what
 [S2](per-workspace-claude-design.md#stage-1-as-decided) decided for stage 1: Drydock's own PTY,
@@ -70,12 +71,12 @@ avoid.
    SIGTERM to that pid only, SIGKILL after 5 s, the start time checked before each signal. It also
    removes any takeover marker left from before.
 
-A known difference, measured by a container row rather than assumed: with job control off, bash
-starts a background job with SIGINT and SIGQUIT ignored. `claude` runs in raw mode, so `^C` is a
-byte it reads, not a signal, and nothing in this design sends either signal. If the native `claude`
-does not reset them, the only consequence is that a `kill -INT` from outside is ignored. Once the
-row has measured it, the answer goes into this note as a finding, in place of this paragraph's
-"if".
+A difference that turned out not to matter, measured by a container row rather than assumed: with
+job control off, bash starts a background job with SIGINT and SIGQUIT ignored. **Measured on
+`2.1.289`** (`TestThePerWorkspaceModeEndToEnd`): the native `claude`, started as `drydock signin`
+starts it and left at its first screen, ignores neither (its `SigIgn` is the foreground start's,
+SIGPIPE alone), so it resets both itself. In any case `claude` runs in raw mode, so `^C` is a byte
+it reads, not a signal, and nothing in this design sends either signal.
 
 When the lock is free, `drydock signin` runs `claude` in the workspace folder, as today, and asks
 nothing.
@@ -140,7 +141,7 @@ new UI and no new route. `n` ends the relay with exit `73` (*declined*). **`--we
 |---|---|---|
 | `0` | No sign-in is running | as below |
 | `1` | A sign-in is running, **or** `drydock` refused (its `die` exits `1`, for example the `-O` check) | treated as running, which fails closed: New is withheld |
-| `64` | Feature 2.0.x, which does not know the flag | the tmux fallback, as below |
+| `64` | Feature 2.0.x, which does not know the flag | no tmux fallback (decision 1): a *Sign in* there ends saying *"Rebuild the workspace to update its Drydock Feature."* |
 | `127` | No `drydock` in the container: a Feature older than the command | the same as `64` |
 
 Nothing here touches the broker. The lock lives in the container, and only the container's own
@@ -156,7 +157,7 @@ The relay already records a natural end's exit code (`View.ExitCode`). `OnEnd` a
 | Natural end, exit `0` or any code below | `CheckAfterSignIn`, as today | as today |
 | Natural end, exit `75` (taken over) | A plain `Check`, which records the verdict and never presses New. The sign-in that took over asks when it ends | *"This sign-in was ended from a terminal in the workspace's container."* |
 | Natural end, exit `73` (declined) | A plain `Check` | The relay ends with the prompt's answer |
-| Exit `64` | Never seen here: the launcher runs `--probe` before it starts the relay and, on `64` or `127`, launches today's tmux `SignInArgv`. A `64` that arrives anyway is a failed launch: a plain `Check`, with *"Rebuild the workspace to update its Drydock Feature."* | — |
+| Exit `64` or `127` (a Feature older than `--web`) | A plain `Check`. As built, the launcher runs no `--probe` first and there is no tmux fallback (the owner's decision 1): a workspace on an older Feature is told to rebuild | *"Rebuild the workspace to update its Drydock Feature."* |
 | Web *End*, idle, sign-out of Drydock | `CheckAfterSignIn`, as today (a login finished before an End is a login) | as today |
 | Shutdown, or the workspace stops, rebuilds or is deleted | Nothing, as today | — |
 
@@ -164,9 +165,8 @@ The relay already records a natural end's exit code (`View.ExitCode`). `OnEnd` a
 launched with `--web`, not only a killed one. It is bounded on the injected clock, and a failure is
 logged, not retried. It does nothing when that id is not the holder, so after a takeover it never
 ends the taker. It covers a `docker exec` client that died while its wrapper did not, which would
-otherwise leave `claude` running in the container. **`Remove` remembers which argv it launched:** a
-relay that took the `64`/`127` fallback is today's tmux sign-in and is ended as today, by
-`kill-session`, never by `--end`.
+otherwise leave `claude` running in the container. On an older Feature `--end` exits `64` or `127`,
+which is nothing to end: with no tmux fallback, no sign-in ran there.
 
 In the terminal, `drydock signin` sends `SIGNIN-ENDED` once `claude` is reaped, unless it exits
 `75` or `73`. There is no longer any waiting for a tmux session to vanish. If the terminal closes,
@@ -196,7 +196,8 @@ verdict is still recorded, as the check already did, and the running sign-in's o
 
 Anything but `0` withholds New, including `1` (which is also `drydock`'s refusal: fail closed), a
 timeout or an exec error, since a probe refuses rather than guesses. On `64` or `127` (an older
-Feature) the gate is the relay check alone, as today's tmux sign-in has no lock to probe.
+Feature) the gate is the relay check alone: such a Feature has no lock to probe, and a sign-in
+there only says to rebuild.
 
 The gate is best effort, not a lock: a terminal sign-in begun between the probe's `0` and `New`
 still runs beside the new session, as it can today. The gate closes the two cases above, which are
@@ -217,7 +218,7 @@ verifier. The next sign-in starts afresh. If it was killed while writing, the ch
 refuses what it cannot read: `unknown`, never `signed_in`, so nothing starts, and the next login
 writes over it. If the login finished at the server but was never written, claude.ai may list one
 more login, as decision 13 already accepts. Whether Claude Code writes the credential atomically is
-unmeasured (Q3).
+unmeasured, and the owner chose not to measure it (decision 3).
 
 ### What is lost, and what is gained
 
@@ -255,8 +256,9 @@ unmeasured (Q3).
 - **`internal/terminal`:** the ended sentences for `75`, `73` and `64`, and the package comment's
   paragraph on the per-workspace `KindSignIn`.
 - **The design:** decision 20's text and its choices, and *What the operator does*.
-- **Mixed containers:** a workspace on Feature 2.0.x keeps the tmux `drydock signin` until it is
-  rebuilt (Q1).
+- **Mixed containers:** a workspace on Feature 2.0.x cannot sign in from Drydock's page until it
+  is rebuilt, which takes the Feature to 2.1.0 (decision 1); its terminal `drydock signin` stays
+  the tmux one until then.
 
 ## Test plan
 
@@ -276,7 +278,7 @@ runs a real `claude auth login`.
 | A probe never makes a contender prompt | `go test ./feature` | `--probe` in a tight loop while B starts on a free lock, 50 rounds: B never prompts. **Control:** with A holding, B prompts every round |
 | A holder that is starting is not offered for takeover | `go test ./feature` | A holder file with no `claude` pid, or naming a dead wrapper, while the lock is held: B says *a sign-in is starting* and signals nothing. **Control:** once A's second write lands, B offers the takeover |
 | Two takeovers at once end only the one shown | `go test ./feature` | A runs; B and C take over concurrently, 20 rounds. Every round: A ended, exactly one of B or C wrote the marker and runs, and the other exits saying another sign-in is taking over or started, **without having signalled** (the stand-in records signals). Control: a single takeover's signal is recorded |
-| Background start's ignored signals | `test/container` (real DinD), measured once and recorded | The Feature's real native `claude`, with no credential, started by the wrapper in the background and left at its first screen (no login is begun, let alone completed), then killed: its `SigIgn` in `/proc/<pid>/status` records whether SIGINT and SIGQUIT stay ignored. **Control:** the same `claude` started in the foreground shows neither ignored. If they stay ignored, the recorded answer is the consequence above: an outside `kill -INT` is ignored, and `^C` is unaffected |
+| Background start's ignored signals | `test/container` (real DinD), measured once and recorded | The Feature's real native `claude`, with no credential, started by the wrapper in the background and left at its first screen (no login is begun, let alone completed), then killed: its `SigIgn` in `/proc/<pid>/status` records whether SIGINT and SIGQUIT stay ignored. **Control:** the same `claude` started in the foreground shows neither ignored. Recorded on `2.1.289`: neither stays ignored (`SigIgn` `1000`, SIGPIPE, in both starts) |
 | A web sign-in is taken over from a terminal, and back | `go test ./feature` | A runs `--web n1-r1`. `drydock signin --takeover` ends it (`75`). Then `--web n1-r2` takes over the terminal's sign-in (`75` on the terminal's side, and its line names Drydock's page). Neither `--web` run sends `SIGNIN-ENDED`; the control is the terminal's own end, which sends one |
 | `--end <id>` ends only its own | `go test ./feature` | A (`web-n1-r1`) taken over by T. `--end web-n1-r1` leaves T running. **Control:** `--end web-n1-r1` while A holds the lock ends A. Likewise `--end-web-except n2` ends a `web-n1-` holder and leaves a `web-n2-` one and a `tty-` one |
 | Exit codes cross the transport | `test/container` (real DinD, real devcontainer CLI) | A stand-in `drydock` exiting `75`, `73`, `64` and `0` in turn, run by the launcher's exact argv through `devcontainer exec`: the relay's `ExitCode` is each code. **Control:** `1` arrives as `1`, so the row cannot pass on a transport that maps everything to one value |
@@ -287,21 +289,18 @@ runs a real `claude auth login`.
 | Boot ends a web orphan only | `internal/wsclaude` | Boot runs `--end-web-except <its nonce>` per running workspace before its first check. **Control:** the stand-in's holder starting `tty-` survives |
 | A web sign-in started during boot's sweep survives it | `internal/wsclaude`, `internal/server` | Hold the sweep of one workspace; press *Sign in* there (the relay's id carries this process's nonce); release the sweep: the new sign-in's stand-in runs on. **Control, same function:** a holder carrying an older nonce is ended by the same sweep |
 | Links arrive whole | `internal/terminal` | A stand-in prints Claude Code's OSC 8 sign-in link through the non-tmux path. `Screen`'s link target is the whole URL **with the bare-URL heuristic switched off**. Control: the same bytes through tmux 3.3a give no OSC 8 target |
-| An older Feature still signs in | `internal/wsclaude` | A fake `drydock` exiting `64`, and none at all (`127`), to `--probe`: the launcher runs today's `SignInArgv`, and its `Remove` ends the tmux session with `kill-session` and runs no `--end`. Control: one answering `0` gets the `--web` argv, no tmux, and a `Remove` that runs `--end` |
+| An older Feature is told to rebuild | `internal/wsclaude`, `internal/terminal` | A fake `drydock` exiting `64`, and none at all (`127`), to `--web`: the relay ends saying *"Rebuild the workspace to update its Drydock Feature."*, a plain `Check` is asked, no tmux session is started, and `--end`'s `64`/`127` is not an error. Control: one answering `0` ends with no such sentence and asks `CheckAfterSignIn` |
 | Decision 19 is otherwise unchanged | existing `AfterSignIn` tests | They pass unedited, with the probe answering `0` |
 
-## Open questions for the owner
+## Decided by the owner (2026-12-17)
 
-1. **Older Features:** keep the tmux fallback for workspaces on 2.0.x until the next major, or have
-   *Sign in* on such a workspace say *"Rebuild the workspace to update its Drydock Feature"* and
-   drop the tmux path now?
-2. **The web's takeover:** is typing `y` in the web terminal enough, or should the card say *a
-   sign-in is running in a terminal* and offer a button? `--probe` would make the button cheap,
-   but it still needs a route.
-3. **Mid-login kills:** should the owner measure once, by hand, what SIGTERM does to `claude`
-   between showing the URL and writing `.credentials.json`? Only a real login can show it. The
-   design above holds either way, since the classifier refuses a torn file and New waits on the
-   probe.
+1. **Older Features: no tmux fallback.** A workspace on Feature 2.0.x (whose `drydock signin`
+   exits `64` for the new flags) or one with no `drydock` (`127`) is told *"Rebuild the workspace
+   to update its Drydock Feature."* The tmux sign-in path is dropped now, not kept until the next
+   major.
+2. **The web's takeover is typing `y` in the web terminal.** No card text, no button, no route.
+3. **No hand measurement of a mid-login SIGTERM.** The design holds either way: the classifier
+   refuses a torn file, and New waits on the probe.
 
 Decided here rather than asked: boot ends orphaned web sign-ins from earlier processes only;
 `Remove` runs `--end` on every end of a `--web` relay; the Feature installs `flock`, with no

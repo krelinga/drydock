@@ -3,11 +3,13 @@ package container_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/krelinga/drydock/internal/config"
 	"github.com/krelinga/drydock/internal/github/githubtest"
 	"github.com/krelinga/drydock/internal/provision"
+	"github.com/krelinga/drydock/internal/subproc"
 )
 
 // TestThePerWorkspaceModeEndToEnd is the per-workspace mode
@@ -32,6 +35,10 @@ import (
 //     (the control: the route and the gate are live, the refusal is the
 //     sign-in's);
 //   - the fleet-wide sign-in the shared mode had is no route;
+//   - drydock signin's exit codes cross devcontainer exec on a PTY as
+//     themselves, and the real claude started as drydock signin starts it
+//     (in the background, from bash) has its SigIgn recorded beside a
+//     foreground start's (signin-without-tmux's two Feature rows);
 //   - a delete logs out (by exec: the container is running), then removes the
 //     workspace's volume and nothing else, and the row.
 func TestThePerWorkspaceModeEndToEnd(t *testing.T) {
@@ -163,6 +170,78 @@ func TestThePerWorkspaceModeEndToEnd(t *testing.T) {
 	if status, body, _ := c.do("GET", "/api/auth/claude", ""); status != http.StatusNotFound {
 		t.Errorf("the fleet sign-in: %d %s", status, body)
 	}
+
+	// signin-without-tmux's two Feature rows, through the real devcontainer
+	// exec on a PTY, as the web terminal runs `drydock signin`.
+	spec, err := srv.Provisioner.SessionSpec(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onPTY := func(argv ...string) (int, string) {
+		t.Helper()
+		cmd, err := srv.Provisioner.Containers.ExecCmd(spec, argv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, stop := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer stop()
+		proc, master, err := subproc.Exec{}.StartPTY(ctx, cmd, 80, 24)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer master.Close()
+		out := make(chan string, 1)
+		go func() { b, _ := io.ReadAll(master); out <- string(b) }()
+		r := proc.Wait()
+		master.Close()
+		if r.Err != nil {
+			t.Fatalf("%q: %v", argv, r.Err)
+		}
+		return r.ExitCode, <-out
+	}
+
+	// Exit codes cross the transport: each of drydock signin's statuses
+	// arrives as itself. Control: 1 arrives as 1, so a transport mapping
+	// every failure to one value cannot pass.
+	for _, code := range []int{75, 73, 64, 0, 1} {
+		if got, out := onPTY("sh", "-c", `exit "$1"`, "sh", strconv.Itoa(code)); got != code {
+			t.Errorf("exit %d crossed devcontainer exec as %d\n%s", code, got, out)
+		}
+	}
+
+	// Background start's ignored signals, measured on the Feature's real
+	// claude with no credential, left at its first screen (no login begun)
+	// and killed: started as drydock signin starts it (`claude 0<&0 &` from
+	// bash), then in the foreground as the control. Recorded, not asserted
+	// (on 2.1.289 neither stays ignored: claude resets both; were they
+	// ignored, an outside kill -INT would be, and ^C, a byte in claude's raw
+	// mode, would be unaffected).
+	sigIgn := func(script string) uint64 {
+		t.Helper()
+		_, out := onPTY("bash", "-c", script)
+		_, hex, ok := strings.Cut(out, "SigIgn:")
+		if !ok {
+			t.Fatalf("no SigIgn read:\n%s", out)
+		}
+		f := strings.Fields(hex)
+		if len(f) == 0 {
+			t.Fatalf("no SigIgn read:\n%s", out)
+		}
+		v, err := strconv.ParseUint(f[0], 16, 64)
+		if err != nil {
+			t.Fatalf("SigIgn %q: %v", f[0], err)
+		}
+		return v
+	}
+	const sigint, sigquit = 1 << (2 - 1), 1 << (3 - 1)
+	read := `sleep 8; s=$(grep '^SigIgn' /proc/$pid/status); kill -KILL $pid; wait $pid; printf '\n%s\n' "$s"`
+	bg := sigIgn(`claude 0<&0 & pid=$!; ` + read)
+	fg := sigIgn(`(sleep 8; grep '^SigIgn' /proc/$$/status >/dev/tty 2>&1; kill -KILL $$) & exec claude`)
+	if fg&(sigint|sigquit) != 0 {
+		t.Errorf("control: the foreground claude ignores SIGINT/SIGQUIT (SigIgn %x)", fg)
+	}
+	t.Logf("background claude: SIGINT ignored %v, SIGQUIT ignored %v (SigIgn %x; foreground %x)",
+		bg&sigint != 0, bg&sigquit != 0, bg, fg)
 
 	// The delete: the logout by exec, then the volume, then the row.
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(500 * time.Millisecond) {

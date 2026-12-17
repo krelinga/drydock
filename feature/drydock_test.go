@@ -4,8 +4,8 @@ package feature
 // sign-in reminder (per-workspace-claude design, decision 20), run on the
 // host: the real scripts, the real drydock-broker client over a stand-in
 // broker socket, and — where tmux is installed — a real tmux server of the
-// test's own (TMUX_TMPDIR), with a stand-in as claude. Never Claude Code,
-// never a login.
+// test's own (TMUX_TMPDIR) for status and attach. `drydock signin`, which
+// runs no tmux, is signin_test.go's. Never Claude Code, never a login.
 
 import (
 	"bufio"
@@ -100,11 +100,38 @@ type cmdEnv struct {
 	env                                []string
 }
 
-// signinStandIn is NOT Claude Code: the sign-in's claude, recording where
-// it ran and staying until $SIGNIN_DIR/exit appears (the operator's /exit).
+// signinStandIn is NOT Claude Code: the sign-in's claude. It records where
+// it ran, its pid (started) and every TERM or HUP it receives (sig.<pid>),
+// and stays until $SIGNIN_DIR/exit.<pid> or $SIGNIN_DIR/exit appears (the
+// operator's /exit), exiting with the code written there. A signal ends it
+// by that signal, unless $SIGNIN_DIR/ignore exists. With
+// $SIGNIN_DIR/grandchild it first starts a setsid grandchild that outlives
+// it (an updater, say), its pid in grandchild.pid.
 const signinStandIn = `#!/bin/sh
-pwd >"$SIGNIN_DIR/pwd"
-while [ ! -e "$SIGNIN_DIR/exit" ]; do sleep 0.05; done
+d=$SIGNIN_DIR
+me=$$
+pwd >"$d/pwd"
+got() {
+	echo "$1" >>"$d/sig.$me"
+	[ -e "$d/ignore" ] && return
+	trap - "$1"
+	kill -"$1" "$me"
+}
+trap 'got TERM' TERM
+trap 'got HUP' HUP
+if [ -e "$d/grandchild" ]; then
+	setsid sh -c 'echo $$ >"$1/grandchild.pid"; exec sleep 60' sh "$d" </dev/null >/dev/null 2>&1 &
+fi
+echo "$me" >>"$d/started"
+while :; do
+	for f in "$d/exit.$me" "$d/exit"; do
+		if [ -e "$f" ]; then
+			c=$(cat "$f")
+			exit "${c:-0}"
+		fi
+	done
+	sleep 0.05
+done
 `
 
 func newCmdEnv(t *testing.T) *cmdEnv {
@@ -245,139 +272,6 @@ func (p *ptyRun) running() bool {
 		return false
 	default:
 		return true
-	}
-}
-
-// TestDrydockSigninAsksOnceItEnds: `drydock signin` runs claude in the
-// sign-in's tmux session (signin), in the recorded workspace folder, with
-// its status line off; while it runs nothing is asked, and once the
-// operator's /exit ends it, exactly one request, SIGNIN-ENDED, asks Drydock
-// to look. A sign-in detached (Ctrl-b d) has not ended: the command says so
-// and asks nothing — not when it detaches, and not when the detached
-// session later ends, since nothing was left waiting on it. The control for
-// that silence is the ended sign-in's one request, in the same function.
-func TestDrydockSigninAsksOnceItEnds(t *testing.T) {
-	need(t, "tmux", "DRYDOCK_REQUIRE_TMUX")
-	need(t, "socat", "DRYDOCK_REQUIRE_TRANSPORTS")
-	e := newCmdEnv(t)
-	e.broker.set("SIGNIN-ENDED", "OK\n")
-
-	p := e.onPTY(e.env, "drydock", "signin")
-	until(t, "the sign-in attached", func() bool { return slices.Equal(e.clients(), []string{"signin"}) }, p.output)
-	until(t, "claude running", func() bool { return read(filepath.Join(e.sdir, "pwd")) != "" }, p.output)
-	if got := strings.TrimSpace(read(filepath.Join(e.sdir, "pwd"))); got != e.folder {
-		t.Errorf("claude ran in %q, want the workspace folder %q", got, e.folder)
-	}
-	if out, _ := e.tm("show-options", "-t", "=signin:", "status"); strings.TrimSpace(out) != "status off" {
-		t.Errorf("the sign-in's status line: %q", out)
-	}
-	if got := e.broker.lines(); len(got) != 0 {
-		t.Fatalf("asked %v while the sign-in runs", got)
-	}
-	os.WriteFile(filepath.Join(e.sdir, "exit"), nil, 0o600)
-	if err := p.wait(t); err != nil {
-		t.Fatalf("drydock signin: %v\n%s", err, p.output())
-	}
-	if got := e.broker.lines(); !slices.Equal(got, []string{"SIGNIN-ENDED"}) {
-		t.Fatalf("control: requests %v, want one SIGNIN-ENDED", got)
-	}
-	if !strings.Contains(p.output(), "the session starts by itself") {
-		t.Errorf("output:\n%s", p.output())
-	}
-
-	// Detached: still running, nothing asked.
-	os.Remove(filepath.Join(e.sdir, "exit"))
-	os.Remove(filepath.Join(e.sdir, "pwd"))
-	p = e.onPTY(e.env, "drydock", "signin")
-	until(t, "the sign-in attached again", func() bool { return slices.Equal(e.clients(), []string{"signin"}) }, p.output)
-	if out, err := e.tm("detach-client", "-s", "=signin"); err != nil {
-		t.Fatalf("detach: %v %s", err, out)
-	}
-	if err := p.wait(t); err != nil {
-		t.Fatalf("drydock signin, detached: %v\n%s", err, p.output())
-	}
-	if !e.has("signin") || !strings.Contains(p.output(), "still running, detached") {
-		t.Fatalf("after a detach: session %v, output:\n%s", e.has("signin"), p.output())
-	}
-	os.WriteFile(filepath.Join(e.sdir, "exit"), nil, 0o600)
-	until(t, "the detached sign-in ending", func() bool { return !e.has("signin") }, p.output)
-	time.Sleep(300 * time.Millisecond)
-	if got := e.broker.lines(); len(got) != 1 {
-		t.Errorf("requests %v: a detached sign-in asked", got)
-	}
-}
-
-// TestDrydockSigninInsideTmux: from a shell inside a tmux client of the same
-// server, `drydock signin` switches that client to the sign-in — never a
-// nested client — and asks once when it ends. A second client attached to
-// the same sign-in (the web's Sign in, whose relay must end for its own
-// check to run) ends with it, as does this one: neither is moved to another
-// session (a session option such as detach-on-destroy off would move both,
-// and a web terminal moved onto the drydock session would never end, its
-// /exit button then ending the conversation). Mutation-checked: setting
-// detach-on-destroy off on the sign-in fails it.
-func TestDrydockSigninInsideTmux(t *testing.T) {
-	need(t, "tmux", "DRYDOCK_REQUIRE_TMUX")
-	need(t, "socat", "DRYDOCK_REQUIRE_TRANSPORTS")
-	e := newCmdEnv(t)
-	e.broker.set("SIGNIN-ENDED", "OK\n")
-	// Another session, as a running conversation would be, for a moved
-	// client to land on.
-	for _, s := range []string{"drydock", "outer"} {
-		if out, err := e.tm("new-session", "-d", "-s", s, "-x", "120", "-y", "40", "sh"); err != nil {
-			t.Fatalf("%s: %v %s", s, err, out)
-		}
-	}
-	c := e.onPTY(e.env, "tmux", "attach-session", "-t", "=outer")
-	until(t, "the outer client", func() bool { return slices.Equal(e.clients(), []string{"outer"}) }, c.output)
-	if out, err := e.tm("send-keys", "-t", "=outer:", "drydock signin", "Enter"); err != nil {
-		t.Fatalf("send-keys: %v %s", err, out)
-	}
-	pane := func() string { o, _ := e.tm("capture-pane", "-p", "-t", "=outer:"); return o }
-	until(t, "the client switched to the sign-in", func() bool { return slices.Equal(e.clients(), []string{"signin"}) }, pane)
-	web := e.onPTY(e.env, "tmux", "attach-session", "-t", "=signin")
-	until(t, "the second client", func() bool { return slices.Equal(e.clients(), []string{"signin", "signin"}) }, web.output)
-	if got := e.broker.lines(); len(got) != 0 {
-		t.Fatalf("asked %v while the sign-in runs", got)
-	}
-	os.WriteFile(filepath.Join(e.sdir, "exit"), nil, 0o600)
-	until(t, "the request", func() bool { return len(e.broker.lines()) > 0 }, pane)
-	if got := e.broker.lines(); !slices.Equal(got, []string{"SIGNIN-ENDED"}) {
-		t.Errorf("requests %v, want one SIGNIN-ENDED", got)
-	}
-	time.Sleep(300 * time.Millisecond)
-	if got := e.clients(); len(got) != 0 {
-		t.Errorf("clients %v after the sign-in ended: moved, not ended", got)
-	}
-	for name, p := range map[string]*ptyRun{"the second client": web, "this client": c} {
-		if p.running() {
-			t.Errorf("%s is still attached after the sign-in ended", name)
-		}
-	}
-	if p := pane(); !strings.Contains(p, "tmux attach -t '=outer' returns here") {
-		t.Errorf("no way back said:\n%s", p)
-	}
-}
-
-// TestDrydockSigninRefuses: no recorded folder, or a user who does not own
-// the config directory, starts no sign-in at all (the positive control is
-// TestDrydockSigninAsksOnceItEnds).
-func TestDrydockSigninRefuses(t *testing.T) {
-	need(t, "tmux", "DRYDOCK_REQUIRE_TMUX")
-	e := newCmdEnv(t)
-	for _, c := range []struct{ name, env, says string }{
-		{"no folder", "HOME=" + filepath.Join(e.root, "empty-home"), "the workspace folder is not recorded"},
-		{"not the owner", "CLAUDE_CONFIG_DIR=/", "sign in as the workspace's user"},
-		{"no config dir", "CLAUDE_CONFIG_DIR=", "sign in as the workspace's user"},
-	} {
-		name := c.name
-		cmd := exec.Command(filepath.Join(e.bin, "drydock"), "signin")
-		cmd.Env = append(slices.Clone(e.env), c.env)
-		cmd.Dir = e.home
-		out, err := cmd.CombinedOutput()
-		if err == nil || !strings.Contains(string(out), c.says) || e.has("signin") || len(e.broker.lines()) != 0 {
-			t.Errorf("%s: %v, sign-in started %v, asked %v\n%s", name, err, e.has("signin"), e.broker.lines(), out)
-		}
 	}
 }
 
