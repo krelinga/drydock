@@ -789,7 +789,9 @@ func startWrapper(t *testing.T, broker string, setup func(w *wrapperRun), env ..
 	if err := os.WriteFile(filepath.Join(bin, "which-stub"), []byte("#!/bin/sh\necho 'volume 2.1.347 /home/vscode/.local/share/claude/versions/2.1.347'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	// The bounds are failure detectors, as the sibling's: a wrapper run forks
+	// a score of processes, seconds each on a loaded runner.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*wrapperBound)
 	t.Cleanup(cancel)
 	w.cmd = exec.CommandContext(ctx, abs(t, "drydock-session"), testUUID, "the name")
 	w.cmd.Env = append(os.Environ(),
@@ -815,6 +817,9 @@ func startWrapper(t *testing.T, broker string, setup func(w *wrapperRun), env ..
 	return w
 }
 
+// wrapperBound is how long wait and until allow.
+const wrapperBound = 60 * time.Second
+
 func (w *wrapperRun) wait() int {
 	w.t.Helper()
 	select {
@@ -825,8 +830,8 @@ func (w *wrapperRun) wait() int {
 			w.t.Fatalf("wrapper: %v", err)
 		}
 		return 0
-	case <-time.After(25 * time.Second):
-		w.t.Fatalf("the wrapper did not exit within 25 s; log:\n%s", w.file(w.state, "log"))
+	case <-time.After(wrapperBound):
+		w.t.Fatalf("the wrapper did not exit within %v; log:\n%s", wrapperBound, w.file(w.state, "log"))
 		return -1
 	}
 }
@@ -838,13 +843,16 @@ func (w *wrapperRun) file(dir, name string) string {
 
 func (w *wrapperRun) until(what string, cond func() bool) {
 	w.t.Helper()
-	for i := 0; i < 200; i++ {
+	for deadline := time.Now().Add(wrapperBound); time.Now().Before(deadline); {
 		if cond() {
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	w.t.Fatalf("timed out waiting for %s; log:\n%s", what, w.file(w.state, "log"))
+	if cond() {
+		return
+	}
+	w.t.Fatalf("timed out waiting for %s after %v; log:\n%s", what, wrapperBound, w.file(w.state, "log"))
 }
 
 func (w *wrapperRun) stateIs(s string) bool { return strings.TrimSpace(w.file(w.state, "state")) == s }
@@ -972,8 +980,8 @@ func TestWrapperParksOnTheFifthCrash(t *testing.T) {
 
 func TestWrapperEndForwardsSIGTERM(t *testing.T) {
 	w := startWrapper(t, "up", nil, "DDS11_STANDIN_PLAN=20:0")
-	w.until("the stand-in running", func() bool { return w.file(w.standin, "pid.1") != "" })
-	time.Sleep(200 * time.Millisecond)
+	// ready.1, not pid.1: the stand-in writes its pid before it traps SIGTERM.
+	w.until("the stand-in's SIGTERM trap", func() bool { return w.file(w.standin, "ready.1") != "" })
 	start := time.Now()
 	if err := w.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
