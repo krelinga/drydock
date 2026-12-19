@@ -106,6 +106,15 @@ check "a settings env block that disables Remote Control fails preflight; a harm
 	out=$(drydock-preflight 2>&1); [ $? -ne 0 ] && echo "$out" | grep -q "DISABLE_GROWTHBOOK is set in the env block of /tmp/proj/.claude/settings.local.json"'
 check "CLAUDE_CONFIG_DIR moved elsewhere fails preflight, naming it" bash -c \
 	'mkdir -p /tmp/elsewhere && out=$(CLAUDE_CONFIG_DIR=/tmp/elsewhere drydock-preflight 2>&1); [ $? -ne 0 ] && echo "$out" | grep -q "CLAUDE_CONFIG_DIR is ./tmp/elsewhere."'
+# claude.ai connectors are off (design §11): the managed settings Claude Code
+# reads on Linux say so and deny their tools, and are root's, not the remote
+# user's to change. Preflight's own checks of this ran above, silently.
+check "the managed settings switch claude.ai connectors off and deny their tools" \
+	jq -e '.disableClaudeAiConnectors == true and (.permissions.deny | index("mcp__claude_ai_*") != null)' /etc/claude-code/managed-settings.json
+check "the managed settings are root's 0644, in root's 0755 directory" bash -c \
+	'[ "$(stat -c "%u %a" /etc/claude-code/managed-settings.json)" = "0 644" ] && [ "$(stat -c "%u %a" /etc/claude-code)" = "0 755" ]'
+check "the remote user cannot write the managed settings or their directory" bash -c \
+	'[ "$(id -u)" != 0 ] && [ ! -w /etc/claude-code/managed-settings.json ] && [ ! -w /etc/claude-code ]'
 # A stand-in broker, so the clients get past the token fetch to what they do
 # with it. Without one, a gh shim that execs itself forever still "fails
 # fast" at the fetch, and the loop check below would be vacuous. It answers

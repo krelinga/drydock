@@ -38,7 +38,32 @@ the config). A container built from `:1` keeps working; a rebuild moves it to `:
   the environment or a settings `env` block, a moved `CLAUDE_CONFIG_DIR`, a missing/extra/nested/
   network mount there, a root remote user, one that cannot reach the directory, or one that does
   not own it — the volume is Drydock's uid, given by step 4, so that means a remote user the CLI
-  did not move to Drydock's uid, and the sentence says so.
+  did not move to Drydock's uid, and the sentence says so. It also refuses claude.ai connectors
+  left on (below), and reads the managed drop-ins' `env` blocks as well as the main file's.
+- **claude.ai connectors are off** (2.2.0, design §11). `install.sh` writes Claude Code's managed
+  settings, `/etc/claude-code/managed-settings.json` (the path 2.1.289 reads on Linux; its drop-ins
+  are `managed-settings.d/*.json`), with `"disableClaudeAiConnectors": true` and
+  `"mcp__claude_ai_*"` in `permissions.deny` (a belt that assumes connector tools keep that name).
+  A file the image already ships is merged with jq, keeping every key; one that is not a single
+  JSON object with an object `permissions` and an array `permissions.deny` (an empty file, or
+  several JSON documents, included) fails the install, jq's error above a line naming the file, and
+  is left as it was, and so does a directory that is a symbolic link. The file is root's `0644` in
+  root's `0755` directory, written through a temporary file and `mv`. `drydock-preflight` refuses a container whose file is missing or is not
+  a single JSON object saying `true`, whose drop-in sets the key to anything but `true` (a later
+  policy document's `false` replaces the main file's), or whose directory, file, `managed-settings.d/`
+  or drop-in is a symbolic link (dangling included), is not owned by root, or is writable by the
+  remote user. Why: every workspace signs in
+  to the same account, so a connector (Notion, Drive, …) would give every workspace's agent the
+  owner's own data. The cost, accepted: connectors are unusable in a workspace; a repository that
+  needs an MCP server declares it in its own `.mcp.json`. `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`
+  would turn them off too, and Remote Control with them (§2.1), so it is not the way.
+  **A guardrail, not containment**: it keeps connectors out of the agent's tool list, but an agent
+  with a shell holds the account's credential and can still reach them — the API directly with the
+  token in `.credentials.json`, a `claudeai-proxy` server named through `--mcp-config` or the user
+  `mcpServers` (any name, so the deny rule misses it), a replaced self-updating binary on its
+  volume, or `sudo` where the image grants it. That is within the one trust domain (per-workspace
+  decision 15). Real isolation is a separate Anthropic account for Drydock with no connectors,
+  which the Claude app must then sign in to as well to see the sessions (design §11).
 - `postStartCommand` is `drydock-probe`, which also records the workspace folder for `drydock
   signin` (`~/.local/state/drydock/workspace-folder`).
 - **The pinned build**: Claude Code at exactly the `claudeCodeVersion` option (default `2.1.289`;
@@ -145,7 +170,8 @@ git against the fake's git remote.
   test. Every scenario (`_common.sh`) checks the shim at both links, the pinned build out of
   `PATH`, the two variables unset, no seeding, the `drydock` command and the reminder, and the
   wrapper's secrets line: silent with a broker, stopping what follows when the helper cannot run.
-  `debian` adds the fallback on a fresh volume, the links into the volume, and root writing nothing.
+  It also checks the managed settings: the key, the deny rule, root's `0644` and `0755`, and the
+  remote user unable to write either. `debian` adds the fallback on a fresh volume, the links into the volume, and root writing nothing.
 - `go test ./feature` — the shim and the wrapper on the host against a stand-in `claude` (never
   Claude Code): the version rule, the guards, the `EEXIST` race, the resume rule, the exit
   table, the crash budget, End; the two variables unset, read from the running process's
@@ -171,5 +197,15 @@ git against the fake's git remote.
   (the reused-pid rows fail, rather than skip, without passwordless sudo) in CI. `install_test.go`
   runs `install.sh`'s package step in Alpine, whose busybox `flock` has no `-w` (docker;
   `DRYDOCK_REQUIRE_DOCKER=1`).
+- `go test ./feature`'s `policy_test.go` — `install.sh`'s policy step and `drydock-preflight`'s
+  checks of it, against a directory of the test's own made root's by `sudo` (so
+  `DRYDOCK_REQUIRE_SUDO=1`, and it refuses to run as root, for whom every file is writable): a fresh
+  install (the key, the deny rule once even run twice, the modes), an image's file merged keeping
+  its keys and a `false` made `true`, files it cannot merge refused by name and left untouched
+  (with a valid file as the control), a linked directory refused beside a plain one, and preflight
+  refusing a missing, `false`, absent, non-JSON or multi-document policy, a user-owned,
+  user-writable or symbolically linked policy, directory or drop-in, a drop-in not saying `true`,
+  and a drop-in's `DISABLE_GROWTHBOOK`, each beside a root-owned policy as installed that draws no
+  line.
 - `expect-fail/run.sh` — real builds that must fail, by name, beside a baseline that must come up,
   because the harness cannot express a scenario that should fail.

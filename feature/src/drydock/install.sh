@@ -302,6 +302,65 @@ for rc in /etc/bash.bashrc /etc/bashrc /etc/zsh/zshrc /etc/zshrc; do
 	fi
 done
 
+# claude.ai connectors off, in Claude Code's managed settings (design §11,
+# "claude.ai connectors are off"). Connectors are MCP servers the Anthropic
+# account carries — a personal Notion, a calendar — and every workspace signs
+# in to the same account, so with them on, any workspace's agent (one a
+# repository's content has prompt-injected, say) reaches the owner's own data
+# stores. disableClaudeAiConnectors is restrictive: true from any scope wins,
+# and in the managed file nothing a repository or the agent writes at user or
+# project scope can undo it. The deny rule is a belt: a connector's tools are
+# named mcp__claude_ai_<server>__<tool>, and a managed deny cannot be allowed
+# back below it. The path is the one Claude Code reads on Linux (read out of
+# 2.1.289: /etc/claude-code, its managed-settings.json and
+# managed-settings.d/). An image's own managed file is merged into, never
+# replaced; one that is not a single JSON object fails the install rather than
+# being overwritten. The file and its directory are root's and not writable by
+# the remote user, so the agent cannot edit the setting without root;
+# drydock-preflight refuses a container where that does not hold. It is a
+# guardrail, not containment: an agent with a shell holds the account's
+# credential and can reach connectors around it (design §11).
+# --- claude policy: begin
+CLAUDE_POLICY_DIR=/etc/claude-code
+write_claude_policy() {
+	policy=$CLAUDE_POLICY_DIR/managed-settings.json
+	filter='if type != "object" then error("not a JSON object") else . end
+		| .disableClaudeAiConnectors = true
+		| if (.permissions // {}) | type != "object" then error("permissions is not an object") else . end
+		| if (.permissions.deny // []) | type != "array" then error("permissions.deny is not an array") else . end
+		| .permissions.deny = ((.permissions.deny // []) | if index(["mcp__claude_ai_*"]) then . else . + ["mcp__claude_ai_*"] end)'
+	# A directory that is a symbolic link is refused: chown and chmod would
+	# follow it and the file would land wherever it points, perhaps under a
+	# directory the remote user can rename. The main file may be one: it is
+	# read through the link and mv replaces the link itself with root's file.
+	if [ -L "$CLAUDE_POLICY_DIR" ]; then
+		echo "drydock feature: $CLAUDE_POLICY_DIR, which this image ships, is a symbolic link, so the Feature cannot keep Claude Code's managed settings root's alone and turn claude.ai connectors off; make it a directory in the image." >&2
+		exit 1
+	fi
+	mkdir -p "$CLAUDE_POLICY_DIR"
+	chown 0:0 "$CLAUDE_POLICY_DIR"
+	chmod 0755 "$CLAUDE_POLICY_DIR"
+	tmp=$(mktemp "$CLAUDE_POLICY_DIR/.managed-settings.XXXXXX")
+	if [ -e "$policy" ]; then
+		# Slurped, so a file of several JSON documents (which jq would
+		# otherwise filter one by one, and Claude Code cannot parse) or of
+		# none (an empty file) is refused, with jq's own error above ours.
+		if ! jq -s "if length != 1 then error(\"holds \\(length) JSON documents, not one\") else .[0] end | $filter" \
+			"$policy" >"$tmp"; then
+			rm -f "$tmp"
+			echo "drydock feature: $policy, which this image ships, is not a single JSON object with an object permissions and an array permissions.deny, so the Feature cannot add the setting that turns claude.ai connectors off without replacing it; fix or remove it in the image." >&2
+			exit 1
+		fi
+	else
+		jq -n "{} | $filter" >"$tmp"
+	fi
+	chown 0:0 "$tmp"
+	chmod 0644 "$tmp"
+	mv -f "$tmp" "$policy"
+}
+# --- claude policy: end
+write_claude_policy
+
 # The workspace config volume's mount point, made in the image, owned by
 # the remote user, mode 0700. It no longer decides the volume's owner:
 # Docker copies a directory's owner into a volume only while the volume is

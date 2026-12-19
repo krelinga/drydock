@@ -478,6 +478,18 @@ hooks, MCP servers, plugins or skills are another's inputs. What still links wor
   agent, gated only by B's permission mode. This is inherent to one account, and the shared volume
   allowed at least this, so it falls within the *one trust domain* property (CLAUDE.md, design §13):
   config isolation does not narrow it. **Settled** (decision 15): accepted, not a gap to close.
+  What the account carries *besides* sessions is narrowed: its claude.ai connectors (MCP servers
+  connected to the account — Notion, Drive and the like) would reach every workspace's agent, so
+  the Feature switches them off in Claude Code's managed settings (Feature 2.2.0; design §11,
+  *claude.ai connectors are off*). A repository that needs an MCP server declares it in its own
+  `.mcp.json`. That is a guardrail, not containment: it keeps connectors out of the agent's tool
+  list, the cheap route an injected prompt would take, but an agent with a shell holds the
+  account's credential and can still call them — the connector API directly, a `claudeai-proxy`
+  server named through `--mcp-config` or its user `mcpServers` (under any name, past the deny
+  rule), a replaced self-updating binary, or `sudo` where the image grants it. Those sit inside
+  this same one trust domain. The way to really keep the owner's connected data out of reach is a
+  separate Anthropic account for Drydock with no connectors on it, which is the recommendation;
+  the Claude app must then sign in to that account too, since Remote Control lists the sessions there.
 - **The docker group and Drydock**, as today (§13.4).
 - **A running workspace with host access approved.** It is host root, and the host holds every volume.
 - **VS Code attach**: the accepted laptop risk (Spike 05 #5).
