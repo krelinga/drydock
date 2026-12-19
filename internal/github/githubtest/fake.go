@@ -121,6 +121,7 @@ func New(t testing.TB, appID int64, now func() time.Time) *Fake {
 		AppPermissions: map[string]string{
 			"metadata": "read", "contents": "write", "pull_requests": "write", "issues": "write",
 			"workflows": "write", "actions": "write", "checks": "read",
+			"administration": "read",
 		},
 	}
 	srv := httptest.NewServer(f)

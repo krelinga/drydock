@@ -43,14 +43,18 @@ func Testbed() Installation {
 // DevAppPermissions is what the dev App holds, as GET /app reports it, and so
 // what the fake holds in a contract run. It is a fixture like the testbed:
 // TestContractTokenRequestsBeyondTheAppAreRefused fails, naming this, when
-// the App's settings change. It matches the production App's set — every
-// permission §9.3's scopes ask for, so the broker's contract mints both
-// scopes live — and lacks administration, which the github contract asks for
-// to pin GitHub's missing-permission refusal. A fresh map each call.
+// the App's settings change. It holds every permission §9.3's scopes ask
+// for, so the broker's contract mints both scopes live, plus
+// administration:read, which no scope asks for: the dev App holds it ahead of
+// the production App, to measure what a repository-settings check can read
+// (repository-settings runbook). It lacks administration:write, which the
+// github contract asks for to pin GitHub's missing-permission refusal. A
+// fresh map each call.
 func DevAppPermissions() map[string]string {
 	return map[string]string{
 		"metadata": "read", "contents": "write", "issues": "write", "pull_requests": "write",
 		"workflows": "write", "checks": "read", "actions": "write",
+		"administration": "read",
 	}
 }
 
