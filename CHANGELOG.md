@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.29.0](https://github.com/krelinga/drydock/compare/v0.28.0...v0.29.0) (2026-12-19)
+
+
+### Features
+
+* the Feature switches off claude.ai connectors in every workspace (Feature 2.2.0) ([#295](https://github.com/krelinga/drydock/issues/295)) ([7bf0043](https://github.com/krelinga/drydock/commit/7bf00435faffd2b9d0a89f0324bdfabf668113df))
+
 ## [0.28.0](https://github.com/krelinga/drydock/compare/v0.27.0...v0.28.0) (2026-12-17)
 
 
