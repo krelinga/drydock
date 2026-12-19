@@ -122,9 +122,15 @@ hijacked agent can edit a test to print a secret into the log. The rules that ma
 1. **The workflow that runs on `drydock/**` holds no secret** and has `permissions: contents: read`.
 2. **Publishing and deploy secrets live in GitHub environments restricted to `main`**, as the
    prompt-injection exploration's ruleset recommends.
-3. **The App keeps lacking `workflows` permission**, so the agent cannot change which workflow runs
-   or what it is given. (Today's set is design §9.3; the prompt-injection exploration also proposes
-   dropping `actions: write` for untrusted repositories.)
+3. **Untrusted workspaces' tokens leave out `workflows`.** The App holds `workflows: write` today
+   (design §9.3), which it needs to push any change under `.github/workflows/`. A push event runs
+   the workflow files at the pushed commit, so with that permission the agent can rewrite the
+   workflow on its own branch and give it whatever the repository's secrets and the job's
+   `permissions:` allow. Rules 1 and 2 still hold the line if every secret lives in an environment
+   restricted to `main`. The narrower fix is in the broker: GitHub lets an installation-token request
+   ask for fewer permissions than the App holds, so the broker can mint tokens without `workflows`
+   for untrusted repositories. A push that touches a workflow file is then rejected. The prompt-injection
+   exploration also proposes dropping `actions: write` for them.
 4. **No self-hosted runner on the dev server.** It would put the agent's code back on the host as a
    Docker user and undo the point.
 
