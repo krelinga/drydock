@@ -1,0 +1,30 @@
+DRY RUN (offline, Claude Code 1.2.3): the plan. Nothing is touched; every prompt is shown.
+
+== 0  Before anything
+   auto: tools here: docker (a daemon that answers), jq, od; and this checkout's commit
+   auto: another run's containers (labelled dd-spike-12=1) running: refuse, naming the run (./run.sh sweep --run <id> removes another's)
+   auto: build dd-spike-12: Debian 12, tmux, curl, jq and the Feature's own install.sh at Claude Code 1.2.3 (checked by SHA-256), then: claude on PATH is that build (not the updating shim; DISABLE_AUTOUPDATER=1 in every container), the Feature's managed settings removed (connectors are on), and with-token and reach-probe
+   auto: build dd-spike-12-capture: mitmproxy 11.0.2, pinned by digest, with capture.py
+   auto: the network ddspike12-<run>-net and the capture proxy ddspike12-<run>-capture on it (mitmdump; its CA and flows on the volume ddspike12-<run>-capture)
+   auto: container ddspike12-<run>-x: config volume ddspike12-<run>-x-cfg at /home/vscode/.claude (empty: no credential), workspace volume ddspike12-<run>-x-ws (/workspaces/ddspike12 a git repo), /run/dds12 a 0700 tmpfs; DISABLE_AUTOUPDATER=1; on ddspike12-<run>-net
+
+== O.1  The image
+   auto: in ddspike12-<run>-x: claude --version and the binary it runs, curl --version, tmux -V
+
+== O.2  Endpoints the binary names
+   auto: in ddspike12-<run>-x: the /v1/… and /api/… path literals in the claude binary that name sessions, environments, OAuth, MCP, bridges, peers or teleport (templated; the list in the evidence)
+
+== O.3  The capture proxy and a curl request
+   auto: trust the proxy's CA in ddspike12-<run>-x; through the proxy, curl GET https://api.anthropic.com/v1/sessions?probe=1 with Authorization: Bearer <a random canary>, from a header file on the tmpfs
+   auto: the flow must be recorded (method, host, path, status, authorization among the header names) and the canary must be nowhere in the flows
+
+== O.4  claude through the capture proxy, with a fake setup token
+   auto: a fake token sk-ant-oat01-DDS12CANARY<random> written to ddspike12-<run>-x:/run/dds12/token by a pipe; then, through the proxy (HTTPS_PROXY, NODE_EXTRA_CA_CERTS): with-token claude -p 'hi' --debug-file (refused: the token is fake)
+   auto: measured: the requests captured (hosts and paths), whether the canary is in the flows, in the raw debug log, and in the debug log after scrub
+
+== O.5  reach-probe with a fake token
+   auto: in ddspike12-<run>-x, with the fake token on the tmpfs: reach-probe token, a plan of three GETs to https://api.anthropic.com (/v1/sessions, /api/oauth/profile, /v1/environments) and one refused method (DELETE)
+   auto: meanwhile every process's argv in ddspike12-<run>-x is sampled; the canary must be in neither the output nor any argv, and the sampler must have seen curl (its control)
+
+== O.6  claude auth status --json without an account
+   auto: in ddspike12-<run>-x: with-token claude auth status --json (the fake token), then claude auth status --json with no credential at all; each as auth_shape (strings that could name an account replaced)

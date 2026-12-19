@@ -1,0 +1,24 @@
+#!/bin/sh
+# with-token COMMAND [ARG...] — runs COMMAND with CLAUDE_CODE_OAUTH_TOKEN set
+# from the setup token run.sh wrote to $DDS12_TOKEN_FILE (default
+# /run/dds12/token: a tmpfs, mode 0700, in container T only; the file 0600).
+#
+# Why not `docker run -e CLAUDE_CODE_OAUTH_TOKEN`: that puts the value in the
+# container's configuration, which `docker inspect` prints and the daemon
+# keeps on disk. Here it is read from the tmpfs into this shell's own
+# variable and exported, so it is in COMMAND's environment (as Drydock's
+# design B would put it in claude's, and so in every tool claude runs: a
+# hijacked agent holds it) and in no argv.
+set -u
+f=${DDS12_TOKEN_FILE:-/run/dds12/token}
+if [ ! -s "$f" ]; then
+	echo "with-token: no token at $f" >&2
+	exit 65
+fi
+if [ $# -eq 0 ]; then
+	echo "usage: with-token COMMAND [ARG...]" >&2
+	exit 64
+fi
+CLAUDE_CODE_OAUTH_TOKEN=$(cat "$f")
+export CLAUDE_CODE_OAUTH_TOKEN
+exec "$@"

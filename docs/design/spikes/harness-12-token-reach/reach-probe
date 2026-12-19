@@ -1,0 +1,139 @@
+#!/bin/sh
+# reach-probe login|token|env — what one credential's raw HTTP requests get
+# back, without the credential or any response body leaving the container.
+#
+# The credential:
+#   login   F's full login: claudeAiOauth.accessToken of
+#           $CLAUDE_CONFIG_DIR/.credentials.json
+#   token   T's setup token, from $DDS12_TOKEN_FILE (default /run/dds12/token)
+#   env     $CLAUDE_CODE_OAUTH_TOKEN (what a hijacked agent in T holds; the
+#           harness's own tests use it with a fake value)
+#
+# The plan, on stdin, one request per line, tab-separated:
+#   label  METHOD  URL  HEADERS  EXTRA
+# METHOD is GET, or PING: POST URL with a fixed one-turn Messages body whose
+# model is EXTRA. For a GET, EXTRA is "name=value,…": markers, each
+# reported as name=y when value is in the response body, name=n otherwise.
+# HEADERS are "Name: value" joined by |, or - for none (EXTRA too: the
+# shell's read folds a run of tabs, so no field may be empty); an Authorization header there is
+# refused (the credential is the only one). Any other METHOD is refused:
+# this script never sends a request that changes anything but a PING's one
+# model turn.
+#
+# Out, one line per request, tab-separated:
+#   label  status  content-type  bytes  summary  markers
+# where summary is a JSON object of the body's shape — its top-level keys
+# (at most 12), the length of .data (or of the body, if an array), and an
+# error's type and message (at most 160 characters) — and never the body.
+#
+# The credential goes to curl as a header file (-H @file) in a mode 0700
+# directory under $DDS12_SCRATCH (default /run/dds12, a tmpfs), removed on
+# every exit: never in curl's argv, which /proc shows to every local user.
+set -u
+umask 077
+tab=$(printf '\t')
+
+if [ $# -ne 1 ]; then
+	echo "usage: reach-probe login|token|env < plan" >&2
+	exit 64
+fi
+scratch=${DDS12_SCRATCH:-/run/dds12}
+d=$(mktemp -d "$scratch/probe.XXXXXX") || exit 70
+trap 'rm -rf "$d"' EXIT
+trap 'exit 130' INT TERM HUP
+
+case $1 in
+login)
+	tok=$(jq -r '.claudeAiOauth.accessToken // empty' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json" 2>/dev/null)
+	;;
+token)
+	f=${DDS12_TOKEN_FILE:-/run/dds12/token}
+	tok=$(cat "$f" 2>/dev/null)
+	;;
+env)
+	tok=${CLAUDE_CODE_OAUTH_TOKEN:-}
+	;;
+*)
+	echo "usage: reach-probe login|token|env < plan" >&2
+	exit 64
+	;;
+esac
+if [ -z "$tok" ]; then
+	echo "reach-probe: no $1 credential" >&2
+	exit 65
+fi
+# printf is the shell's own: the value is written by this process, not passed to one.
+printf 'Authorization: Bearer %s\n' "$tok" >"$d/auth"
+tok=''
+
+shape='
+	(if type == "object" then {keys: (keys | .[:12])} else {} end)
+	+ (if type == "array" then {n: length}
+	   elif type == "object" and (.data | type) == "array" then {n: (.data | length)}
+	   else {} end)
+	+ (if type == "object" and (.error | type) == "object"
+	   then {error: (((.error.type // "") | tostring) + ": " + ((.error.message // "") | tostring | .[:160]))}
+	   elif type == "object" and (.error | type) == "string" then {error: (.error | .[:160])}
+	   else {} end)'
+
+while IFS="$tab" read -r label method url hdrs extra; do
+	[ -n "$label" ] || continue
+	case $label in \#*) continue ;; esac
+	# "-" is an empty field: the shell's read folds runs of tabs, so a
+	# field is never left empty in a plan.
+	[ "$hdrs" = - ] && hdrs=''
+	[ "${extra:-}" = - ] && extra=''
+	printf '%s\n' "$hdrs" | tr '|' '\n' | grep -v '^[[:space:]]*$' >"$d/h"
+	if grep -qi '^[[:space:]]*authorization[[:space:]]*:' "$d/h"; then
+		printf '%s\t000\t-\t0\t{"refused":"the plan carries an Authorization header"}\t\n' "$label"
+		continue
+	fi
+	case $url in
+	https://*) ;;
+	*)
+		printf '%s\t000\t-\t0\t{"refused":"not an https URL"}\t\n' "$label"
+		continue
+		;;
+	esac
+	rm -f "$d/body" "$d/err"
+	case $method in
+	GET)
+		w=$(curl -sS -m 30 --proto =https --max-filesize 20000000 -o "$d/body" \
+			-w '%{http_code}\t%{content_type}\t%{size_download}' \
+			-H @"$d/auth" -H @"$d/h" "$url" 2>"$d/err")
+		;;
+	PING)
+		jq -cn --arg m "${extra:-claude-haiku-4-5}" '{model: $m, max_tokens: 16,
+			system: "You are Claude Code, Anthropic'"'"'s official CLI for Claude.",
+			messages: [{role: "user", content: "Reply with exactly PONG12 and nothing else."}]}' >"$d/req"
+		w=$(curl -sS -m 60 --proto =https --max-filesize 1000000 -o "$d/body" \
+			-w '%{http_code}\t%{content_type}\t%{size_download}' \
+			-H @"$d/auth" -H @"$d/h" -X POST --data-binary @"$d/req" "$url" 2>"$d/err")
+		extra=''
+		;;
+	*)
+		printf '%s\t000\t-\t0\t{"refused":"method %s is not GET or PING"}\t\n' "$label" "$method"
+		continue
+		;;
+	esac
+	[ -n "$w" ] || w="000${tab}-${tab}0"
+	if [ -s "$d/body" ]; then
+		s=$(jq -c "$shape" "$d/body" 2>/dev/null) || s='{"body":"not JSON"}'
+		[ -n "$s" ] || s='{"body":"not JSON"}'
+	elif [ -s "$d/err" ]; then
+		s=$(head -n 1 "$d/err" | cut -c1-160 | jq -Rc '{curl: .}')
+	else
+		s='{}'
+	fi
+	m=''
+	if [ "$method" = GET ] && [ -n "$extra" ]; then
+		for kv in $(printf '%s\n' "$extra" | tr ',' ' '); do
+			k=${kv%%=*}
+			v=${kv#*=}
+			if [ -z "$k" ] || [ -z "$v" ]; then continue; fi
+			if [ -s "$d/body" ] && grep -qF -- "$v" "$d/body"; then hit=y; else hit=n; fi
+			m="$m${m:+,}$k=$hit"
+		done
+	fi
+	printf '%s\t%s\t%s\t%s\n' "$label" "$w" "$s" "$m"
+done

@@ -1,0 +1,9 @@
+# Spike 12 — the capture proxy: mitmproxy's own image, pinned by digest, with
+# this harness's addon (capture.py). run.sh starts it on the run's network as
+# `mitmdump -s /usr/local/ddspike12/capture.py`, its CA and the flows on a
+# volume of the run. Only F's capture phase is sent through it, and only by
+# HTTPS_PROXY and NODE_EXTRA_CA_CERTS on those commands; F's session, T, and
+# every reach-probe request go direct.
+FROM mitmproxy/mitmproxy:11.0.2@sha256:92ab9e0626ec73a3abae9c460e5475323f414745d7d0001205c8fa0c77ad31a2
+COPY capture.py /usr/local/ddspike12/capture.py
+LABEL dd-spike-12=1

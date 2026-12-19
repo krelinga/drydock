@@ -446,12 +446,32 @@ because B's whole case rests on one undocumented row.
 
 ## 6. Spike 12: what an inference-only credential can reach
 
-The harness would be a re-runnable `docs/design/spikes/harness-12-token-reach/`, shaped like
-`harness-11-per-workspace/`: real containers, a config volume each, the stand-in wrapper and broker.
-It runs on the owner's real account, since every row needs Anthropic's servers, and writes its
-report as `12-token-reach.md` with each row naming its mode.
+**Built, narrowed, owner's run owed.** The harness is
+[`harness-12-token-reach/`](../spikes/harness-12-token-reach/) and the report
+[`12-token-reach.md`](../spikes/12-token-reach.md). Its offline rows are measured (the capture
+proxy, the probe and the scrubbing, against Anthropic's endpoints with a fake token). The owner
+narrowed it to the question that decides B: what **T** can reach of **F**'s sessions and
+connectors. So it runs only F and T. **K, 12.6 and 12.9 are not covered**, and the record lists
+them as such. What it adds to the table below:
 
-It uses three containers:
+- **12.4b** is the take-over row of 12.4 on its own.
+- **12.5 is split** (12.5a–12.5i): connectors in the init event and in `claude mcp list`; the
+  endpoints F used, captured through a proxy (mitmproxy, F's capture step only) and read from F's
+  debug logs; every captured GET replayed by `curl` with F's credential and with T's token; the
+  session lists, F's session by id, the connector lists, and the OAuth profile (whoami); and T's
+  own control, a raw `POST /v1/messages`, without which T's refusals could be the request's form.
+  Only GETs and that one turn are sent.
+- **12.8** keeps `-p`, whether claude.ai lists the token, and a revoke checked by T being refused.
+  Sub-agents and `--continue` are dropped.
+- **12.10** asks T's agent, and a second Remote Control session on F's login (the control), to list
+  the account's sessions and message one, since later Claude Code builds have peer-session
+  messaging.
+- **12.11** compares the tools `claude -p` offers under each credential.
+
+The run pins the Claude Code version it is given. It should be the version the workspaces run now,
+not the Feature's older pin.
+
+The plan as first written used three containers:
 
 - **F**, signed in with a full login and running `claude --remote-control` in tmux, as today;
 - **T**, holding only `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`;

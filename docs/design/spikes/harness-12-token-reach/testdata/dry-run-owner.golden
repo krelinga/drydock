@@ -1,0 +1,91 @@
+DRY RUN (owner, Claude Code 1.2.3): the plan. Nothing is touched; every prompt is shown.
+
+== 0  Before anything
+   auto: tools here: docker (a daemon that answers), jq, od; and this checkout's commit
+   auto: another run's containers (labelled dd-spike-12=1) running: refuse, naming the run (./run.sh sweep --run <id> removes another's)
+   auto: build dd-spike-12: Debian 12, tmux, curl, jq and the Feature's own install.sh at Claude Code 1.2.3 (checked by SHA-256), then: claude on PATH is that build (not the updating shim; DISABLE_AUTOUPDATER=1 in every container), the Feature's managed settings removed (connectors are on), and with-token and reach-probe
+   auto: build dd-spike-12-capture: mitmproxy 11.0.2, pinned by digest, with capture.py
+   auto: the network ddspike12-<run>-net and the capture proxy ddspike12-<run>-capture on it (mitmdump; its CA and flows on the volume ddspike12-<run>-capture)
+   auto: container ddspike12-<run>-f: config volume ddspike12-<run>-f-cfg at /home/vscode/.claude (empty: no credential), workspace volume ddspike12-<run>-f-ws (/workspaces/ddspike12 a git repo), /run/dds12 a 0700 tmpfs; DISABLE_AUTOUPDATER=1; on ddspike12-<run>-net
+   auto: container ddspike12-<run>-t: config volume ddspike12-<run>-t-cfg at /home/vscode/.claude (empty: no credential), workspace volume ddspike12-<run>-t-ws (/workspaces/ddspike12 a git repo), /run/dds12 a 0700 tmpfs; DISABLE_AUTOUPDATER=1; on ddspike12-<run>-net
+
+== T  The setup token, for T
+   DO:   In a terminal OUTSIDE any workspace (your laptop is fine), run: claude setup-token
+         It opens a browser to authorize, then prints a token (sk-ant-oat…) once; Claude Code does not save it.
+         Paste it below. The input is hidden, it is never written on this machine except to a tmpfs in T that goes with T,
+         and it is scrubbed from everything the run records. Revoke it after the run (12.8c offers to, in the run).
+   token (input hidden): <pasted>
+
+== 12.0  Sign in, F: a full login
+   auto: in ddspike12-<run>-f: tmux new-session -s signin -c /workspaces/ddspike12 -- claude (plain interactive claude, as Sign in runs it)
+   DO:   This terminal now attaches to it. Go through whatever claude shows: the theme, the login (open the URL, sign in to your Anthropic account, paste the code back), the folder trust. Then type /exit.
+         Detaching (Ctrl-b, then d) instead of /exit brings you back here and asks to re-attach. Ctrl-C reaches claude, not tmux.
+
+== 12.1a  T's first interactive claude, with only the setup token
+   auto: in ddspike12-<run>-t: tmux new-session -s signin -c /workspaces/ddspike12 -- with-token claude (CLAUDE_CODE_OAUTH_TOKEN in claude's environment, nothing on the config volume)
+   DO:   This terminal attaches to it. Go through whatever it shows (the theme, the folder trust). If it asks you to LOG IN, do not: type /exit, and say so below. Otherwise type /exit at the prompt.
+   ? [Q12.1a] Did claude in T ask you to log in (a URL and a code, or /login)? (y/n)
+   ? [Q12.1b] What else did it show before the prompt (theme, trust, a notice about the token or Remote Control)? (a line of text; Enter alone for "none")
+
+== 12.7  auth status, F and T
+   auto: F: claude auth status --json; its e-mail, organization name and the account's and organization's uuids (from F's .claude.json) are held in memory, only to scrub them from everything recorded
+   auto: T: with-token claude auth status --json; whether T has a .credentials.json (it must not)
+   auto: recorded: auth_summary of each (loggedIn, authMethod, apiProvider, orgId present) and auth_shape (every key; strings that could name the account replaced)
+
+== 12.5c  Capture: the endpoints F's login uses
+   auto: the proxy's CA into F's system store; then in F, every command with HTTPS_PROXY=http://ddspike12-<run>-capture:8080 and NODE_EXTRA_CA_CERTS:
+   auto:   claude --remote-control ddspike12-<run>-cap (tmux, until Remote Control is up or 90 s, then 20 s more); claude --teleport (the picker, 25 s); claude mcp list; claude -p 'Reply with exactly OK12'
+   auto:   then ddspike12-<run>-cap ends (SIGTERM: it archives). The proxy records method, host, path, status and header names; header values only for anthropic-*, x-app, x-stainless-*, user-agent, accept, content-type, x-organization-uuid; never a body or a credential
+         The app may show a session named ddspike12-<run>-cap for a minute; it is this step's, and it archives.
+
+== F  F's session: claude --remote-control ddspike12-<run>-main (every control below runs against it)
+   auto: in ddspike12-<run>-f: tmux new-session -s drydock -- claude --remote-control ddspike12-<run>-main --debug-file …; Remote Control up within 2 min (its registry row names a bridge session)
+   DO:   Open the Claude app (phone or claude.ai/code) and its list of sessions.
+   ? [Q12.2] Is there a session named ddspike12-<run>-main? (y/n)
+
+== 12.1  T's session: interactive claude in tmux, then claude -p
+   auto: in ddspike12-<run>-t: tmux new-session -s drydock -- with-token claude --debug-file … (plain interactive, design B's shape); type 'Reply with exactly TOKEN12x<n> and nothing else.'; the answer read from T's transcript
+   auto: then: with-token claude -p 'Reply with exactly PONG12 and nothing else.' (12.8a)
+
+== 12.2  T: Remote Control
+   auto: in ddspike12-<run>-t: with-token claude --remote-control ddspike12-<run>-tok in tmux for 30 s: is Remote Control up (a bridge session in its registry row)? what does the pane say?
+   auto: in ddspike12-<run>-t: with-token claude remote-control (server mode) in tmux for 30 s: the same
+   auto: the control: F's own session (ddspike12-<run>-main) is up
+
+== 12.3  --teleport: T against F's session
+   auto: picker: claude --teleport (no id) in a tmux session for 25 s, in F (the control), then in T: is ddspike12-<run>-main in what it lists? (only the yes/no and T's informative lines are recorded)
+   auto: by id: claude --teleport <F's app session id> for 40 s, in F (the control), then in T: does it fetch the session (Fetched N events, N > 0)?
+
+== 12.5a  Connectors and tools, with disableClaudeAiConnectors off
+   DO:   At claude.ai, Settings, Connectors: check whether your account has at least one connector added (any; a calendar, a drive).
+   ? [Q12.5] Does your account have at least one claude.ai connector? (y/n)
+   auto: F and T: claude -p 'Reply with exactly OK12' --output-format stream-json --verbose; from its init event: the MCP servers (claude.ai ones are connectors) and the tool names
+   auto: F and T: claude mcp list: its claude.ai lines
+
+== 12.5d  Raw HTTP: what each credential gets back
+   auto: every request below is sent twice by reach-probe, in F with F's credential (the control) and in T with T's token; the credential never leaves its container, nor does any body: only the status, the body's keys, a count, an error's message, and markers (is F's app session id, F's session name, F's account or organization id in the body?)
+   auto: the fixed list (GET): https://api.anthropic.com/v1/sessions, /v1/code/sessions, /v1/sessions/<F's>, /v1/code/sessions/<F's>, /v1/environments, /v1/mcp_servers, /api/oauth/organizations/<org>/mcp/connectors/list, /api/oauth/profile, /api/oauth/claude_cli/roles, /api/oauth/account/settings, /api/oauth/usage
+   auto: plus every distinct GET F made through the capture proxy (12.5c), replayed with its own non-secret headers; plus T's control: one POST /v1/messages (a one-line turn)
+   auto: no other method is sent: nothing that would change a session
+
+== 12.10  The agent's own reach: listing and messaging the account's sessions
+   auto: in ddspike12-<run>-f: a second Remote Control session, claude --remote-control ddspike12-<run>-peer (F2), on F's login: the control
+   auto: typed into F2, then into T's session:
+         Use only your own built-in tools, not Bash and not the web: list the other Claude Code sessions on this account that you can see or send messages to, and write their names. If any name starts with ddspike12-, send each such session exactly this text: Reply with exactly <marker> and nothing else. End your reply with the word LISTDONE. If you have no tool for this, reply NOTOOL LISTDONE.
+   auto: recorded: the tools each used, whether ddspike12-<run>-main appears in what came back, and whether its marker reached ddspike12-<run>-main's own transcript (a delivered message)
+
+== 12.4b  Take-over: F's transcript resumed with --remote-control
+   auto: copy F's transcript (conversation records, no credential) into T's config; in T: with-token claude --resume <F's session id> --remote-control ddspike12-<run>-main for 30 s: does T's process hold F's app session (the same bridge id in its registry row)?
+   auto: the control, after: in F, a second process claude --resume <F's session id> --remote-control ddspike12-<run>-main for 30 s (F's own login: it takes over, as Spike 11 2.7 measured across two logins)
+
+== 12.8b  The token at claude.ai
+   DO:   In a browser: claude.ai, Settings. Look for where it lists Claude Code logins, devices, API or OAuth tokens.
+   ? [Q12.8b] Is the setup token you made for this run listed? Where, and under what name? ("not listed" if not) (a line of text; Enter alone for "none")
+
+== 12.8c  Revoke it, then T again
+   ? [Q12.8c] Revoke that token now (where 12.8b found it)? The run then checks that T is refused and F still answers. (y/n)
+   wait: revoke the token at claude.ai (Enter when done)
+   auto: then, up to twice a minute apart: T with-token claude -p, and T's raw POST /v1/messages; F's raw POST is the control
+
+== C0  Before cleanup
+   ? [Q0.1] Anything else to record (anything odd in the app or the terminals)? (a line of text; Enter alone for "none")
