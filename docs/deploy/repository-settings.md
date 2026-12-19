@@ -1,7 +1,7 @@
 # Repository settings
 
 Drydock depends on some GitHub repository settings that it cannot set itself. The App deliberately
-has no `administration` permission. This page lists each setting: its value, why it matters, what
+has no `administration: write` permission. This page lists each setting: its value, why it matters, what
 goes wrong if it changes, and a command that shows its current value.
 
 Most of these fail **silently**. A missing rule looks fine until the day an agent does the thing it
@@ -129,7 +129,7 @@ others work from a workspace too. Replace `<owner>/<repo>` with the repository.
   - the secret `DRYDOCK_DEV_APP_KEY` and the variable `DRYDOCK_DEV_APP_ID` are set;
   - the dev App `krelinga-drydock-dev` is installed on `krelinga/drydock-testbed-a` and `-b` only,
     both private;
-  - the dev App lacks `administration: write`.
+  - the dev App holds `administration: read` and lacks `administration: write`.
 - **Why:** `github-live.yml` runs the `TestContract*` functions against the real App. The scoping
   tests prove that a token reaches only its own repository, which only means something while the
   others are private. The missing permission pins a refusal live.

@@ -210,8 +210,9 @@ fake's belief about GitHub is wrong. The job needs the secret `DRYDOCK_DEV_APP_K
 `DRYDOCK_DEV_APP_ID`; `DRYDOCK_REQUIRE_GITHUB_LIVE` stops it quietly testing the fake. **The testbed
 repos are fixtures**: change one and change `githubtest.Testbed()` too; both must stay private, or the
 scoping tests test nothing. So are the dev App's permissions (`githubtest.DevAppPermissions()`,
-asserted against `GET /app`): production's set, `actions: write` included; it must keep lacking
-`administration: write`, which pins a missing permission live.
+asserted against `GET /app`): production's set, `actions: write` included, plus `administration:
+read` ahead of production (to measure what a repository-settings check can read); it must keep
+lacking `administration: write`, which pins a missing permission live.
 
 **The deploy documents.** The README's one-liner is the contract: change an asset name, a flag, or
 `/etc/drydock/drydock.env` and an existing install's re-run is what breaks.

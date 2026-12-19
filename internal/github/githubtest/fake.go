@@ -121,6 +121,7 @@ func New(t testing.TB, appID int64, now func() time.Time) *Fake {
 		AppPermissions: map[string]string{
 			"metadata": "read", "contents": "write", "pull_requests": "write", "issues": "write",
 			"workflows": "write", "actions": "write", "checks": "read",
+			"administration": "read",
 		},
 	}
 	srv := httptest.NewServer(f)
@@ -214,10 +215,17 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		for p, level := range body.Permissions {
 			granted, ok := f.AppPermissions[p]
-			if !ok || (level == "write" && granted != "write") {
-				// GitHub's own sentence, which does not name the permission
-				// (pinned by TestContractTokenRequestsBeyondTheAppAreRefused).
+			// GitHub's own sentences, which do not name the permission
+			// (pinned by TestContractTokenRequestsBeyondTheAppAreRefused):
+			// one for a permission the App lacks, another for one it holds
+			// at a lower level (measured: administration, held read, asked
+			// write).
+			if !ok {
 				fail(w, http.StatusUnprocessableEntity, "The permissions requested are not granted to this installation.")
+				return
+			}
+			if level == "write" && granted != "write" {
+				fail(w, http.StatusUnprocessableEntity, "The level of access for permissions requested are not granted to this installation.")
 				return
 			}
 		}
