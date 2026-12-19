@@ -328,6 +328,23 @@ the same-host fallback if no VM is possible. It is weaker than §3.7 by exactly 
 
 ## 4. Recommendation
 
+> **Since this was written:** [Drydock without docker-in-docker](../without-dind/without-dind-design.md)
+> narrows the gap between §3.7 and §3.8. Its argument: if untrusted repositories never get
+> `privileged` and their workspaces sign in to a separate Anthropic account, then on the same host
+> the zero-exploit escape is gone for them and the account bridge (step 2) is closed. That is §3.8
+> with its condition met. What §3.7 still buys over that is H2, protection from a runc or kernel
+> escape, plus not sharing the host's daemon and default bridge.
+>
+> It also found a gap that §3.8 must cover: as built, an approved Compose setup is recorded as its
+> file names, and the docker guard then passes every `docker compose` command. So against a hostile
+> agent, an approved Compose setup is as wide as `privileged` (without-dind §3). The untrusted tier
+> must be refused Compose approvals as well until that is fixed.
+>
+> So the choice below now turns on two things: whether one runc or kernel bug is worth a VM, and
+> what the untrusted repositories use docker-in-docker for (without-dind §4). If none of them needs
+> it, §3.8 with a separate account may be enough, and the VM becomes defence in depth rather than
+> the main answer.
+
 ### 4.1 Recommended
 
 1. **Put untrusted repositories in their own Drydock, in a VM, with their own GitHub App and their
