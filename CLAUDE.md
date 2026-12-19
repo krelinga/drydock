@@ -14,7 +14,7 @@ assets); an adversarial security review (`docs/design/security-review.md`); an e
 non-root Docker (`docs/design/rootless-docker/`, declined for now); an exploration of removing docker-in-docker, by trust tier, with Compose sidecars and CI in its place (`docs/design/without-dind/`); options for keeping Claude Code
 current without a manual bump each time (`docs/design/claude-updates/`, proposed); an exploration of
 one Claude Code per workspace, run in tmux and signed in through a web terminal
-(`docs/design/per-workspace-claude/`, the owner's decisions recorded, built, and since v0.27.0 the only mode); and eleven spikes with
+(`docs/design/per-workspace-claude/`, the owner's decisions recorded, built, and since v0.27.0 the only mode); an exploration of limiting prompt injection on public repositories (`docs/design/prompt-injection/`, proposed: a per-repository trust tier, and an inference-only credential or a second account in place of the shared one); and eleven spikes with
 re-runnable harnesses under `docs/design/spikes/`. Read the overall design before making
 architectural decisions — most "why is it like this?" questions are answered there. When a change
 contradicts it, update the doc in the same change.
