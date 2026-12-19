@@ -42,16 +42,11 @@
     //              `--with-deps` pulls ~40 transitive libs, so it stays a
     //              lifecycle install (see below).
     // build-essential -- cgo, for the SQLite driver
+    // python3   -- the full interpreter: the base image ships only python3-minimal,
+    //              which has no standard library (`import json` fails), so the
+    //              connect ritual's probe-digest test fails rather than skips.
     "ghcr.io/devcontainers-extra/features/apt-get-packages:1": {
-      "packages": "sqlite3,socat,netcat-openbsd,jq,build-essential,ca-certificates,tmux,libnss3-tools"
-    },
-
-    // PINNED. CLAUDE.md requires an exact version because five spikes measure
-    // undocumented internals of one. This feature had no pin, so the 4 Oct
-    // rebuild silently moved 2.1.246 -> 2.1.289 and falsified three recorded
-    // findings (see spike reports). Bump deliberately, via the §11.1 ritual.
-    "ghcr.io/anthropics/devcontainer-features/claude-code:1.0": {
-      "version": "2.1.289"
+      "packages": "sqlite3,socat,netcat-openbsd,jq,build-essential,python3,ca-certificates,tmux,libnss3-tools"
     }
   },
 
@@ -88,6 +83,19 @@
   // checkout (and, under Drydock, of one workspace), which is what the
   // volumes are for.
   "postCreateCommand": "sudo chown vscode:vscode /home/vscode/.cache /home/vscode/.cache/ms-playwright /home/vscode/.config /home/vscode/.config/gh && chmod 0700 /home/vscode/.config/gh && cd web && npm ci && npx playwright install --with-deps chromium firefox webkit",
+
+  // Docker's client config lives here, not in ~/.docker. When VS Code attaches,
+  // the Dev Containers extension writes {"credsStore": "dev-containers-<id>"}
+  // into ~/.docker/config.json, and that helper answers only a process VS Code
+  // started (it needs REMOTE_CONTAINERS_IPC). Everything else here -- the Claude
+  // session in tmux, Drydock's own docker calls, a test -- then failed every
+  // pull, public images included, with the helper's exit 255. containerEnv, not
+  // remoteEnv, so every process in the container has it. Nothing in this repo
+  // needs a registry login; `docker login`, if ever run, writes its credential
+  // to this directory's config.json in plain text.
+  "containerEnv": {
+    "DOCKER_CONFIG": "/home/vscode/.config/docker"
+  },
 
   "mounts": [
     "source=drydock-dind-lib-${devcontainerId},target=/var/lib/docker,type=volume",
