@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -192,7 +193,11 @@ func (e *cmdEnv) holder() map[string]string {
 }
 
 // settledOn waits until s holds the lock with its claude running and
-// recorded, and returns that claude's pid.
+// recorded, and that claude has recorded itself in started (its traps set),
+// and returns that claude's pid. The wrapper names the claude in the holder
+// as soon as it forks it, before the stand-in's shell has run a line: under
+// load, a check of started (liveStandIns) or of its signals made between the
+// two finds nothing.
 func (e *cmdEnv) settledOn(s *signin) int {
 	e.t.Helper()
 	var pid int
@@ -202,7 +207,7 @@ func (e *cmdEnv) settledOn(s *signin) int {
 			return false
 		}
 		pid, _ = strconv.Atoi(h["cpid"])
-		return live(pid)
+		return live(pid) && slices.Contains(e.startedPids(), pid)
 	}, func() string { return read(e.holderPath()) + "\n---\n" + s.output() })
 	return pid
 }
