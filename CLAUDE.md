@@ -97,7 +97,9 @@ Two docs ship something runnable; open them before arguing the subject in prose:
 
 `.devcontainer/devcontainer.json` carries the toolchain: Go (with golangci-lint), Node,
 **docker-in-docker**, the `devcontainer` CLI, Caddy, `gh`, `libnss3-tools`, and
-`sqlite3`/`socat`/`nc`/`jq`.
+`sqlite3`/`socat`/`nc`/`jq`/`python3` (the full interpreter: the base image has only
+`python3-minimal`, with no standard library). It carries no Claude Code: the session Drydock runs
+in it brings its own.
 
 - **Docker-in-docker, deliberately not DooD.** Drydock hands the daemon host paths to bind-mount (the
   clone, the broker directory); under DooD the daemon is the host's, those paths resolve differently,
@@ -122,6 +124,9 @@ Two docs ship something runnable; open them before arguing the subject in prose:
 - `drydock-gh-config-${devcontainerId}` keeps `gh`'s login across rebuilds. Log in with a
   **fine-grained token scoped to this repository alone** (`! gh auth login --with-token`), not the
   default OAuth login; `hosts.yml` holds it in plain text in a `0700` directory.
+- **`DOCKER_CONFIG` is `/home/vscode/.config/docker`** (`containerEnv`), not `~/.docker`: VS Code's
+  attach writes a `credsStore` there whose helper answers only processes VS Code started, and with it
+  every other `docker pull` — the tmux session's, a test's — fails with exit 255.
 
 ## Releases and CI
 
