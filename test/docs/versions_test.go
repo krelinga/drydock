@@ -29,6 +29,7 @@ var documents = []string{
 	"README.md",
 	"docs/deploy/first-deployment.md",
 	"docs/deploy/first-deployment-ansible.md",
+	"docs/deploy/repository-settings.md",
 }
 
 type version [3]int

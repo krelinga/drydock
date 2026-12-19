@@ -162,7 +162,9 @@ and only then `publish` makes it public and *Latest*, returning it to a draft if
   release-please--branches--main--components--drydock --status action_required`. A later push to the
   release branch holds the new head's runs again. Once green, it merges normally with no bypass.
   Agents never merge with `--admin`.
-- The repo setting *Allow GitHub Actions to create and approve pull requests* must be on.
+- GitHub settings this depends on (the `main` ruleset's checks, squash titles, *Allow GitHub Actions
+  to create and approve pull requests*), and those every repository Drydock works on needs, are in
+  `docs/deploy/repository-settings.md`. A change to one updates it.
 
 **CI** (`.github/workflows/ci.yml`) runs on every PR and push to `main`: `gofmt`, `go vet`, `go test`
 with Caddy, `socat`, `nc` and the devcontainer CLI and `DRYDOCK_REQUIRE_CADDY=1`,
