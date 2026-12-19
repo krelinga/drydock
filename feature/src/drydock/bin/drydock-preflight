@@ -28,7 +28,7 @@
 #   * claude.ai connectors are off: Claude Code's managed settings, which
 #     the Feature's install writes, say disableClaudeAiConnectors: true, and
 #     no drop-in sets it otherwise, and neither those files nor their
-#     directories are the remote user's to change.
+#     directories are the remote user's to change, nor symbolic links.
 #     Every workspace signs in to the same account, so a connector would give
 #     any workspace's agent the owner's own data stores (design §11). A base
 #     image or a later layer that replaced the file would otherwise turn them
@@ -96,7 +96,9 @@ done
 # Claude Code merges the policy tier in order — the main file, then each
 # drop-in, a later one's value replacing an earlier one's (read out of
 # 2.1.289) — so a drop-in's false would undo the main file's true: the main
-# file must say true, and every drop-in must say true or nothing. Each file
+# file must say true, and every drop-in must say true or nothing. (An invalid
+# value, null say, is read as true, the key being restrictive; it is refused
+# anyway, as not true, rather than leaning on that.) Each file
 # is slurped, so one holding several JSON documents (which Claude Code cannot
 # parse, and plain jq would read only the last of) is refused.
 policy=$managed_dir/managed-settings.json
@@ -111,6 +113,16 @@ for f in "$dropins"/*.json; do
 	[ -e "$f" ] || continue
 	if ! jq -s -e 'length == 1 and (.[0] | type == "object" and ((has("disableClaudeAiConnectors") | not) or .disableClaudeAiConnectors == true))' "$f" >/dev/null 2>&1; then
 		fail "$f sets disableClaudeAiConnectors to something other than true, or is not a single JSON object, and a drop-in's value replaces the main file's, so $off. Remove the key from that file."
+	fi
+done
+# No symbolic links among them: stat would read the link's owner, not its
+# target's, and a dangling one would look absent, yet Claude Code follows
+# links (drop-ins included), so a root-owned link to something the remote
+# user owns, or to a path not there yet, would hand them the setting. A
+# glob lists a dangling link, so this runs before any existence check.
+for p in "$managed_dir" "$policy" "$dropins" "$dropins"/*.json; do
+	if [ -L "$p" ]; then
+		fail "$p is a symbolic link, which the remote user might be able to redirect or create the target of and turn claude.ai connectors back on. Claude Code's managed settings must be plain files and directories, root's (design §11)."
 	fi
 done
 # Root's alone: the directory, the main file, the drop-in directory and every

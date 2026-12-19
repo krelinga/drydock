@@ -329,6 +329,14 @@ write_claude_policy() {
 		| if (.permissions // {}) | type != "object" then error("permissions is not an object") else . end
 		| if (.permissions.deny // []) | type != "array" then error("permissions.deny is not an array") else . end
 		| .permissions.deny = ((.permissions.deny // []) | if index(["mcp__claude_ai_*"]) then . else . + ["mcp__claude_ai_*"] end)'
+	# A directory that is a symbolic link is refused: chown and chmod would
+	# follow it and the file would land wherever it points, perhaps under a
+	# directory the remote user can rename. The main file may be one: it is
+	# read through the link and mv replaces the link itself with root's file.
+	if [ -L "$CLAUDE_POLICY_DIR" ]; then
+		echo "drydock feature: $CLAUDE_POLICY_DIR, which this image ships, is a symbolic link, so the Feature cannot keep Claude Code's managed settings root's alone and turn claude.ai connectors off; make it a directory in the image." >&2
+		exit 1
+	fi
 	mkdir -p "$CLAUDE_POLICY_DIR"
 	chown 0:0 "$CLAUDE_POLICY_DIR"
 	chmod 0755 "$CLAUDE_POLICY_DIR"

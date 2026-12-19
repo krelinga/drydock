@@ -233,6 +233,35 @@ func TestPolicyRefusesAFileItCannotMerge(t *testing.T) {
 	}
 }
 
+// TestPolicyRefusesALinkedDirectory: an image whose managed-settings
+// directory is a symbolic link fails the install by name, and neither the
+// link nor what it points at is touched (chown and chmod would follow it).
+// The control, in the same function: the same step on a plain directory
+// beside it succeeds.
+func TestPolicyRefusesALinkedDirectory(t *testing.T) {
+	needRootFiles(t)
+	p := filepath.Join(policyRoot(t), "p")
+	if out, err := runPolicyStep(t, filepath.Join(p, "plain", "claude-code")); err != nil {
+		t.Fatalf("control: the policy step failed on a plain directory: %v\n%s", err, out)
+	}
+	target := t.TempDir()
+	before := statOwnerMode(t, target)
+	link := filepath.Join(p, "claude-code")
+	sudo(t, "ln", "-s", target, link)
+	out, err := runPolicyStep(t, link)
+	if err == nil {
+		t.Error("the policy step accepted a directory that is a symbolic link")
+	} else if !strings.Contains(out, "drydock feature: "+link+", which this image ships, is a symbolic link") {
+		t.Errorf("the policy step failed on a linked directory without naming it:\n%s", out)
+	}
+	if got := statOwnerMode(t, target); got != before || !strings.HasPrefix(got, userID()+" ") {
+		t.Errorf("the link's target is %q (uid mode), not left the user's %q", got, before)
+	}
+	if left, _ := os.ReadDir(target); len(left) != 0 {
+		t.Errorf("the step wrote into the link's target: %v", left)
+	}
+}
+
 // preflightAt is drydock-preflight with its managed-settings directory moved
 // to dir.
 func preflightAt(t *testing.T, dir string) string {
@@ -280,9 +309,10 @@ func policyLines(t *testing.T, dir string) []string {
 // not JSON, are the remote user's, are writable by the remote user, or sit
 // in a directory the remote user owns or can write.
 // It refuses, too, a drop-in that sets the key to anything but true (a later
-// policy document's value replaces the main file's), a file of several JSON
-// documents, and a drop-in or drop-in directory that is the remote user's —
-// owned read-only included, which only the owner check catches. The control
+// policy document's false replaces the main file's), a file of several JSON
+// documents, a drop-in or drop-in directory that is the remote user's —
+// owned read-only included, which only the owner check catches — and a
+// symbolic link anywhere among them, dangling included. The control
 // comes first in the same function: the policy as the install writes it,
 // root's, beside root's drop-ins that set the key true or leave it out,
 // draws no line at all.
@@ -303,8 +333,9 @@ func TestPreflightRefusesConnectorsOn(t *testing.T) {
 		{"a string", func(dir, f string) { rootFile(t, f, `{"disableClaudeAiConnectors": "true"}`, "0644") },
 			f0 + " does not set disableClaudeAiConnectors to true"},
 		{"not json", func(dir, f string) { rootFile(t, f, `{`, "0644") }, f0 + " does not set disableClaudeAiConnectors to true"},
-		// Plain jq reads the last document, true; Claude Code cannot parse the file.
-		{"two documents", func(dir, f string) { rootFile(t, f, "{}\n"+good, "0644") },
+		// The good document first: without the length guard, .[0] would pass
+		// a file Claude Code cannot parse.
+		{"two documents", func(dir, f string) { rootFile(t, f, good+"\n{}", "0644") },
 			f0 + " does not set disableClaudeAiConnectors to true"},
 		{"the user's file", func(dir, f string) {
 			rootFile(t, f, good, "0644")
@@ -334,13 +365,16 @@ func TestPreflightRefusesConnectorsOn(t *testing.T) {
 			rootFile(t, f, good, "0644")
 			rootFile(t, filepath.Join(dir, "managed-settings.d", "50-x.json"), `{"disableClaudeAiConnectors": false}`, "0644")
 		}, x0 + " sets disableClaudeAiConnectors to something other than true"},
+		// Not an override (an invalid value of a restrictive key is read as
+		// true), but refused all the same: not true.
 		{"a drop-in's null", func(dir, f string) {
 			rootFile(t, f, good, "0644")
 			rootFile(t, filepath.Join(dir, "managed-settings.d", "50-x.json"), `{"disableClaudeAiConnectors": null}`, "0644")
 		}, x0 + " sets disableClaudeAiConnectors to something other than true"},
+		// The harmless document first, so only the length guard catches it.
 		{"a drop-in of two documents", func(dir, f string) {
 			rootFile(t, f, good, "0644")
-			rootFile(t, filepath.Join(dir, "managed-settings.d", "50-x.json"), "{\"disableClaudeAiConnectors\": false}\n{}", "0644")
+			rootFile(t, filepath.Join(dir, "managed-settings.d", "50-x.json"), "{}\n{\"disableClaudeAiConnectors\": false}", "0644")
 		}, x0 + " sets disableClaudeAiConnectors to something other than true"},
 		{"the user's drop-in", func(dir, f string) {
 			rootFile(t, f, good, "0644")
@@ -358,6 +392,39 @@ func TestPreflightRefusesConnectorsOn(t *testing.T) {
 			sudo(t, "mkdir", "-p", filepath.Join(dir, "managed-settings.d"))
 			sudo(t, "chmod", "0777", filepath.Join(dir, "managed-settings.d"))
 		}, d0 + "/managed-settings.d is not root's alone"},
+		// Symbolic links, root's: stat reads the link, and a dangling one
+		// looks absent, so only the link check catches these.
+		{"a link to the user's drop-in", func(dir, f string) {
+			rootFile(t, f, good, "0644")
+			target := userFile(t, `{}`, 0o444)
+			rootDir(t, filepath.Join(dir, "managed-settings.d"))
+			sudo(t, "ln", "-s", target, filepath.Join(dir, "managed-settings.d", "50-x.json"))
+		}, x0 + " is a symbolic link"},
+		{"a dangling drop-in link", func(dir, f string) {
+			rootFile(t, f, good, "0644")
+			rootDir(t, filepath.Join(dir, "managed-settings.d"))
+			sudo(t, "ln", "-s", filepath.Join(t.TempDir(), "later.json"), filepath.Join(dir, "managed-settings.d", "50-x.json"))
+		}, x0 + " is a symbolic link"},
+		{"a link to the user's drop-in directory", func(dir, f string) {
+			rootFile(t, f, good, "0644")
+			target := t.TempDir()
+			if err := os.Chmod(target, 0o555); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(target, 0o755) })
+			sudo(t, "ln", "-s", target, filepath.Join(dir, "managed-settings.d"))
+		}, d0 + "/managed-settings.d is a symbolic link"},
+		{"a link as the main file", func(dir, f string) {
+			target := filepath.Join(filepath.Dir(dir), "real", "managed-settings.json")
+			rootFile(t, target, good, "0644")
+			rootDir(t, dir)
+			sudo(t, "ln", "-s", target, f)
+		}, f0 + " is a symbolic link"},
+		{"a link as the directory", func(dir, f string) {
+			target := filepath.Join(filepath.Dir(dir), "real")
+			rootFile(t, filepath.Join(target, "managed-settings.json"), good, "0644")
+			sudo(t, "ln", "-s", target, dir)
+		}, d0 + " is a symbolic link"},
 	}
 
 	// The control: the policy as installed, root's.
@@ -388,6 +455,23 @@ func TestPreflightRefusesConnectorsOn(t *testing.T) {
 // Placeholders for a case's file and directory, replaced once each case's
 // own paths are known.
 const f0, d0, x0 = "\x00file", "\x00dir", "\x00drop-in"
+
+// rootDir makes dir, root's, 0755.
+func rootDir(t *testing.T, dir string) {
+	t.Helper()
+	sudo(t, "mkdir", "-p", dir)
+	sudo(t, "chmod", "0755", dir)
+}
+
+// userFile is a file of the test's user, outside any policy directory.
+func userFile(t *testing.T, content string, mode os.FileMode) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "x.json")
+	if err := os.WriteFile(p, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
 
 func userID() string {
 	return strings.TrimSpace(func() string { o, _ := exec.Command("id", "-u").Output(); return string(o) }())

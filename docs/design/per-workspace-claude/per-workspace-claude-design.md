@@ -488,7 +488,8 @@ hooks, MCP servers, plugins or skills are another's inputs. What still links wor
   server named through `--mcp-config` or its user `mcpServers` (under any name, past the deny
   rule), a replaced self-updating binary, or `sudo` where the image grants it. Those sit inside
   this same one trust domain. The way to really keep the owner's connected data out of reach is a
-  separate Anthropic account for Drydock with no connectors on it, which is the recommendation.
+  separate Anthropic account for Drydock with no connectors on it, which is the recommendation;
+  the Claude app must then sign in to that account too, since Remote Control lists the sessions there.
 - **The docker group and Drydock**, as today (§13.4).
 - **A running workspace with host access approved.** It is host root, and the host holds every volume.
 - **VS Code attach**: the accepted laptop risk (Spike 05 #5).

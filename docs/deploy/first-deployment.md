@@ -1494,7 +1494,8 @@ terminal of the container alone:
   not containment: it takes the connectors out of the agent's tools, but an agent with a shell
   holds the account's login and can still reach them (design §11). To keep your connected data
   truly out of reach, sign the workspaces in to a separate Anthropic account used only for
-  Drydock, with no connectors on it.
+  Drydock, with no connectors on it — and sign the Claude app in to that account too, since
+  that is where Remote Control lists the sessions.
 
 **When something is wrong:**
 
