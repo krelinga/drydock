@@ -25,6 +25,13 @@
 #   * The volume is not on a network filesystem. Claude Code's refresh lock
 #     is a mkdir(2) lock in this directory, and NFS or CIFS do not give mkdir
 #     the atomicity it rests on (Spike 00).
+#   * claude.ai connectors are off: Claude Code's managed settings, which
+#     the Feature's install writes, say disableClaudeAiConnectors: true, and
+#     neither that file nor its directory is the remote user's to change.
+#     Every workspace signs in to the same account, so a connector would give
+#     any workspace's agent the owner's own data stores (design §11). A base
+#     image or a later layer that replaced the file would otherwise turn them
+#     back on with nothing saying so.
 #   * The remote user — who runs this — is not root, can reach the directory,
 #     and owns it. Drydock gives the volume to its own uid before any
 #     workspace mounts it, and the dev container CLI gives every remote user
@@ -40,6 +47,9 @@ set -u
 # The Feature's CLAUDE_CONFIG_DIR, as devcontainer-feature.json's
 # containerEnv sets it and Drydock mounts its volume (container.ClaudeConfigMountPoint).
 want=/home/vscode/.claude
+# Where Claude Code reads its managed settings on Linux (read out of 2.1.289:
+# managed-settings.json and the drop-ins in managed-settings.d/).
+managed_dir=/etc/claude-code
 
 failed=0
 fail() {
@@ -63,9 +73,9 @@ fi
 
 # --- and in the settings files whose env block Claude Code applies ---------
 # The user settings on the config volume, the project's two in the workspace
-# folder (this runs there), and the managed policy file.
+# folder (this runs there), the managed policy file and its drop-ins.
 for f in "$want/settings.json" "$PWD/.claude/settings.json" "$PWD/.claude/settings.local.json" \
-	/etc/claude-code/managed-settings.json; do
+	"$managed_dir/managed-settings.json" "$managed_dir"/managed-settings.d/*.json; do
 	[ -e "$f" ] || continue
 	if ! names=$(jq -r '(.env // {}) | if type == "object" then
 			(to_entries[] | select(.key != "ANTHROPIC_BASE_URL" or
@@ -79,6 +89,21 @@ for f in "$want/settings.json" "$PWD/.claude/settings.json" "$PWD/.claude/settin
 			fail "$v is set in the env block of $f, and it disables Claude Code's Remote Control (design §2.1). Remove it from that file."
 		fi
 	done
+done
+
+# --- claude.ai connectors off, in the managed settings ----------------------
+policy=$managed_dir/managed-settings.json
+off="claude.ai connectors would be on, and every workspace signs in to the same account, so its agent could reach the account's own connected data (design §11)"
+if [ ! -f "$policy" ]; then
+	fail "$policy is missing, so $off. The Drydock Feature's install writes it; something in the image or a later Feature removed it."
+elif ! jq -e '.disableClaudeAiConnectors == true' "$policy" >/dev/null 2>&1; then
+	fail "$policy does not set disableClaudeAiConnectors to true, so $off. The Drydock Feature's install sets it; something in the image or a later Feature replaced the file."
+fi
+for p in "$managed_dir" "$policy"; do
+	[ -e "$p" ] || continue
+	if [ "$(stat -c %u "$p")" != 0 ] || [ -w "$p" ]; then
+		fail "$p is not root's alone: the remote user could change Claude Code's managed settings and turn claude.ai connectors back on. It must be owned by root and not writable by the remote user (design §11)."
+	fi
 done
 
 # --- the workspace's config volume ------------------------------------------

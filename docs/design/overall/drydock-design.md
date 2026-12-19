@@ -1010,9 +1010,9 @@ One published Feature, `drydock` (`ghcr.io/krelinga/drydock/drydock`, source in 
 
 | Stage | Does |
 |---|---|
-| `install.sh` | Install the pinned Claude Code build (out of `PATH`: the first boot's fallback, §7.1), the `claude` shim, `drydock-session` and tmux, the `drydock` command, `gh`, and the GitHub clients. Write the system git config. |
+| `install.sh` | Install the pinned Claude Code build (out of `PATH`: the first boot's fallback, §7.1), the `claude` shim, `drydock-session` and tmux, the `drydock` command, `gh`, and the GitHub clients. Write the system git config, and Claude Code's managed settings that switch claude.ai connectors off (below). |
 | `containerEnv` | `CLAUDE_CONFIG_DIR` (where the workspace's config volume is mounted), `DRYDOCK_BROKER_SOCK`, a `PATH` prefix for the clients. Nothing else: no `CLAUDE_ENV_FILE` and no `DISABLE_AUTOUPDATER` since Feature `2.0.0`. |
-| `postCreateCommand` | `drydock-preflight`: refuse, naming each, any of the five Remote-Control-killing variables from §2.1, a moved `CLAUDE_CONFIG_DIR`, a missing, extra, nested or network mount there, and a remote user who is root or does not own it. It writes nothing into the config (per-workspace-claude design, decision 8: no seeding). |
+| `postCreateCommand` | `drydock-preflight`: refuse, naming each, any of the five Remote-Control-killing variables from §2.1, a moved `CLAUDE_CONFIG_DIR`, a missing, extra, nested or network mount there, a remote user who is root or does not own it, and claude.ai connectors left on (managed settings missing, not saying `true`, or not root's alone). It writes nothing into the config (per-workspace-claude design, decision 8: no seeding). |
 | `postStartCommand` | `drydock-probe`: probe the socket — a container started without a working one must be reported rather than silently failing on the next push — and record the workspace folder for `drydock signin`. A restarted Drydock recreates the socket while containers run; that is not this probe's to catch, and since the directory mount (§6 step 5) there is nothing to catch: the new socket appears in the mounted directory. |
 
 > [!IMPORTANT]
@@ -1086,8 +1086,20 @@ Drydock references `ghcr.io/krelinga/drydock/drydock:2` since v0.27.0; v0.26.1 a
 - **No `etc/claude-env.sh`, no `drydock-claude-config`, and neither `CLAUDE_ENV_FILE` nor `DISABLE_AUTOUPDATER` in `containerEnv`.** The shim and `drydock-session` still unset both, since an image, or a container built from `:1`, may set them.
 - **The pinned build is out of `PATH`**, its path in `etc/claude-pinned`; the shim runs the volume's updater-kept install when there is one, else the fallback (decisions 11 and 17).
 - **`drydock-session`, tmux and the `drydock` command** are the session (§8, §10.3) and the VS Code operator's sign-in (decision 20). `feature/README.md` is the as-built detail, and `go test ./feature` and the Feature harness test it.
+- **claude.ai connectors are off** (Feature `2.2.0`; *claude.ai connectors are off*, below).
 
 A container built from `:1` keeps working until it is rebuilt; a rebuild moves it to `:2`.
+
+#### claude.ai connectors are off
+
+A claude.ai account can connect MCP servers of its own — Notion, Google Drive, a calendar — and Claude Code loads them into every session signed in to that account. Every workspace signs in to the same account (per-workspace-claude design, decision 15), so a connector would put the owner's own data stores in the reach of every workspace's agent, whatever repository it is working on: far past the one-repository scope the broker keeps GitHub to. So the Feature switches them off, for every workspace, in Claude Code's own policy layer:
+
+- **`install.sh` writes the managed settings**, `/etc/claude-code/managed-settings.json` — the path Claude Code reads on Linux, read out of `2.1.289` (its `managed-settings.d/*.json` drop-ins beside it) — with `"disableClaudeAiConnectors": true` and `"mcp__claude_ai_*"` added to `permissions.deny`, a belt behind the switch should a connector's tools load anyway. Managed settings are the top tier, and the switch is restrictive: a `true` from any tier wins, so no user, project or local file can turn connectors back on.
+- **It merges, never replaces.** A file the image already ships is rewritten with jq keeping every key it had, its `env`, permissions and other deny rules included; one jq cannot merge into — not a JSON object, an empty file, a `permissions` that is not an object or a `deny` that is not an array — fails the install by name and is left as it was, as `drydock-claude-config` once refused a `.claude.json` it could not merge. The write goes through a temporary file and `mv`, so no reader sees a torn file.
+- **It is root's**: the file `0644` and its directory `0755`, both owned by root, so the remote user — the agent — cannot edit or replace it.
+- **`drydock-preflight` checks it**, failing `up` by name when the file is missing, does not say `true` (a string `"true"` included), or it or its directory is not root's or is writable by the remote user — a base image or a later Feature that replaced it would otherwise turn connectors back on silently. Its `env` block, and each drop-in's, are read by the §2.1 check like every other settings file's.
+
+**The accepted cost**: claude.ai connectors cannot be used in any workspace. A repository whose agent needs an MCP server declares it in its own `.mcp.json`, which the repository controls and the workspace's trust domain already covers. `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` would switch connectors off too, and Remote Control with them (§2.1), so it is not the way; nor is `ENABLE_CLAUDEAI_MCP_SERVERS`, an environment variable the agent's own commands could unset for a child `claude`. A container built from an earlier Feature keeps its connectors until it is rebuilt.
 
 #### Relationship to the existing setup
 

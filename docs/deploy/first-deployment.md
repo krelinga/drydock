@@ -1487,6 +1487,10 @@ terminal of the container alone:
 - **A one-off `claude` becomes the next resume.** An interactive `claude` you run in the workspace's
   folder (from a VS Code terminal, say) is the newest conversation there, so the next **Restart
   session** resumes it. `claude -p` and sub-agents do not count (decision 18).
+- **No claude.ai connectors.** The MCP servers connected to your claude.ai account (Notion, Drive
+  and the like) are switched off in every workspace, since every workspace signs in to that one
+  account; a repository that needs an MCP server declares it in its own `.mcp.json` (design §11).
+  A workspace built before Feature 2.2.0 keeps them until you **Rebuild** it.
 
 **When something is wrong:**
 

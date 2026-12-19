@@ -478,6 +478,11 @@ hooks, MCP servers, plugins or skills are another's inputs. What still links wor
   agent, gated only by B's permission mode. This is inherent to one account, and the shared volume
   allowed at least this, so it falls within the *one trust domain* property (CLAUDE.md, design §13):
   config isolation does not narrow it. **Settled** (decision 15): accepted, not a gap to close.
+  What the account carries *besides* sessions is narrowed: its claude.ai connectors (MCP servers
+  connected to the account — Notion, Drive and the like) would reach every workspace's agent, so
+  the Feature switches them off in Claude Code's managed settings (Feature 2.2.0; design §11,
+  *claude.ai connectors are off*). A repository that needs an MCP server declares it in its own
+  `.mcp.json`.
 - **The docker group and Drydock**, as today (§13.4).
 - **A running workspace with host access approved.** It is host root, and the host holds every volume.
 - **VS Code attach**: the accepted laptop risk (Spike 05 #5).
