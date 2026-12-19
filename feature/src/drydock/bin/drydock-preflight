@@ -27,7 +27,8 @@
 #     the atomicity it rests on (Spike 00).
 #   * claude.ai connectors are off: Claude Code's managed settings, which
 #     the Feature's install writes, say disableClaudeAiConnectors: true, and
-#     neither that file nor its directory is the remote user's to change.
+#     no drop-in sets it otherwise, and neither those files nor their
+#     directories are the remote user's to change.
 #     Every workspace signs in to the same account, so a connector would give
 #     any workspace's agent the owner's own data stores (design §11). A base
 #     image or a later layer that replaced the file would otherwise turn them
@@ -92,14 +93,29 @@ for f in "$want/settings.json" "$PWD/.claude/settings.json" "$PWD/.claude/settin
 done
 
 # --- claude.ai connectors off, in the managed settings ----------------------
+# Claude Code merges the policy tier in order — the main file, then each
+# drop-in, a later one's value replacing an earlier one's (read out of
+# 2.1.289) — so a drop-in's false would undo the main file's true: the main
+# file must say true, and every drop-in must say true or nothing. Each file
+# is slurped, so one holding several JSON documents (which Claude Code cannot
+# parse, and plain jq would read only the last of) is refused.
 policy=$managed_dir/managed-settings.json
+dropins=$managed_dir/managed-settings.d
 off="claude.ai connectors would be on, and every workspace signs in to the same account, so its agent could reach the account's own connected data (design §11)"
 if [ ! -f "$policy" ]; then
 	fail "$policy is missing, so $off. The Drydock Feature's install writes it; something in the image or a later Feature removed it."
-elif ! jq -e '.disableClaudeAiConnectors == true' "$policy" >/dev/null 2>&1; then
-	fail "$policy does not set disableClaudeAiConnectors to true, so $off. The Drydock Feature's install sets it; something in the image or a later Feature replaced the file."
+elif ! jq -s -e 'length == 1 and (.[0] | type == "object" and .disableClaudeAiConnectors == true)' "$policy" >/dev/null 2>&1; then
+	fail "$policy does not set disableClaudeAiConnectors to true in a single JSON object, so $off. The Drydock Feature's install sets it; something in the image or a later Feature replaced the file."
 fi
-for p in "$managed_dir" "$policy"; do
+for f in "$dropins"/*.json; do
+	[ -e "$f" ] || continue
+	if ! jq -s -e 'length == 1 and (.[0] | type == "object" and ((has("disableClaudeAiConnectors") | not) or .disableClaudeAiConnectors == true))' "$f" >/dev/null 2>&1; then
+		fail "$f sets disableClaudeAiConnectors to something other than true, or is not a single JSON object, and a drop-in's value replaces the main file's, so $off. Remove the key from that file."
+	fi
+done
+# Root's alone: the directory, the main file, the drop-in directory and every
+# drop-in. A remote user who owned any of them could chmod it writable.
+for p in "$managed_dir" "$policy" "$dropins" "$dropins"/*.json; do
 	[ -e "$p" ] || continue
 	if [ "$(stat -c %u "$p")" != 0 ] || [ -w "$p" ]; then
 		fail "$p is not root's alone: the remote user could change Claude Code's managed settings and turn claude.ai connectors back on. It must be owned by root and not writable by the remote user (design §11)."

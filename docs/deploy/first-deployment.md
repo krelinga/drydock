@@ -1490,7 +1490,11 @@ terminal of the container alone:
 - **No claude.ai connectors.** The MCP servers connected to your claude.ai account (Notion, Drive
   and the like) are switched off in every workspace, since every workspace signs in to that one
   account; a repository that needs an MCP server declares it in its own `.mcp.json` (design §11).
-  A workspace built before Feature 2.2.0 keeps them until you **Rebuild** it.
+  A workspace built before Feature 2.2.0 keeps them until you **Rebuild** it. This is a guardrail,
+  not containment: it takes the connectors out of the agent's tools, but an agent with a shell
+  holds the account's login and can still reach them (design §11). To keep your connected data
+  truly out of reach, sign the workspaces in to a separate Anthropic account used only for
+  Drydock, with no connectors on it.
 
 **When something is wrong:**
 

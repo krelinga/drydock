@@ -314,10 +314,12 @@ done
 # back below it. The path is the one Claude Code reads on Linux (read out of
 # 2.1.289: /etc/claude-code, its managed-settings.json and
 # managed-settings.d/). An image's own managed file is merged into, never
-# replaced; one that is not a JSON object fails the install rather than being
-# overwritten. The file and its directory are root's and not writable by the
-# remote user, so the agent cannot take the setting back; drydock-preflight
-# refuses a container where that does not hold.
+# replaced; one that is not a single JSON object fails the install rather than
+# being overwritten. The file and its directory are root's and not writable by
+# the remote user, so the agent cannot edit the setting without root;
+# drydock-preflight refuses a container where that does not hold. It is a
+# guardrail, not containment: an agent with a shell holds the account's
+# credential and can reach connectors around it (design §11).
 # --- claude policy: begin
 CLAUDE_POLICY_DIR=/etc/claude-code
 write_claude_policy() {
@@ -332,10 +334,13 @@ write_claude_policy() {
 	chmod 0755 "$CLAUDE_POLICY_DIR"
 	tmp=$(mktemp "$CLAUDE_POLICY_DIR/.managed-settings.XXXXXX")
 	if [ -e "$policy" ]; then
-		# jq of an empty file prints nothing and succeeds: refused too.
-		if ! jq "$filter" "$policy" >"$tmp" 2>/dev/null || [ ! -s "$tmp" ]; then
+		# Slurped, so a file of several JSON documents (which jq would
+		# otherwise filter one by one, and Claude Code cannot parse) or of
+		# none (an empty file) is refused, with jq's own error above ours.
+		if ! jq -s "if length != 1 then error(\"holds \\(length) JSON documents, not one\") else .[0] end | $filter" \
+			"$policy" >"$tmp"; then
 			rm -f "$tmp"
-			echo "drydock feature: $policy, which this image ships, is not a JSON object with an object permissions and an array permissions.deny, so the Feature cannot add the setting that turns claude.ai connectors off without replacing it; fix or remove it in the image." >&2
+			echo "drydock feature: $policy, which this image ships, is not a single JSON object with an object permissions and an array permissions.deny, so the Feature cannot add the setting that turns claude.ai connectors off without replacing it; fix or remove it in the image." >&2
 			exit 1
 		fi
 	else

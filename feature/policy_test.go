@@ -200,7 +200,8 @@ func TestPolicyMergesAnImagesFile(t *testing.T) {
 }
 
 // TestPolicyRefusesAFileItCannotMerge: an image's managed settings that are
-// not JSON, are empty, are not an object, or carry a permissions or a deny
+// not JSON, are empty, are not an object, are several objects (which jq would
+// filter one by one and Claude Code cannot parse), or carry a permissions or a deny
 // of the wrong shape fail the install by name and are left exactly as they
 // were, with no temporary file beside them. The control, in the same
 // function and directory: a valid file is merged and the step succeeds.
@@ -215,12 +216,12 @@ func TestPolicyRefusesAFileItCannotMerge(t *testing.T) {
 	if readPolicy(t, f)["disableClaudeAiConnectors"] != true {
 		t.Fatal("control: the valid file was not merged")
 	}
-	for _, bad := range []string{"not json", "", "[]", `"a string"`, `{"permissions": []}`, `{"permissions": {"deny": "Bash"}}`} {
+	for _, bad := range []string{"not json", "", "[]", "{\"a\": 1}\n{\"b\": 2}", `"a string"`, `{"permissions": []}`, `{"permissions": {"deny": "Bash"}}`} {
 		rootFile(t, f, bad, "0644")
 		out, err := runPolicyStep(t, dir)
 		if err == nil {
 			t.Errorf("the policy step accepted %q", bad)
-		} else if !strings.Contains(out, "drydock feature: "+f+", which this image ships, is not a JSON object") {
+		} else if !strings.Contains(out, "drydock feature: "+f+", which this image ships, is not a single JSON object") {
 			t.Errorf("the policy step failed on %q without naming the file:\n%s", bad, out)
 		}
 		if got := read(f); got != bad {
@@ -277,9 +278,14 @@ func policyLines(t *testing.T, dir string) []string {
 // TestPreflightRefusesConnectorsOn: preflight refuses, by name, a container
 // whose managed settings are missing, set the key false, leave it out, are
 // not JSON, are the remote user's, are writable by the remote user, or sit
-// in a directory the remote user owns or can write. The control comes first
-// in the same function: the policy as the install writes it, root's, draws
-// no line at all.
+// in a directory the remote user owns or can write.
+// It refuses, too, a drop-in that sets the key to anything but true (a later
+// policy document's value replaces the main file's), a file of several JSON
+// documents, and a drop-in or drop-in directory that is the remote user's —
+// owned read-only included, which only the owner check catches. The control
+// comes first in the same function: the policy as the install writes it,
+// root's, beside root's drop-ins that set the key true or leave it out,
+// draws no line at all.
 func TestPreflightRefusesConnectorsOn(t *testing.T) {
 	needRootFiles(t)
 	root := policyRoot(t)
@@ -297,8 +303,16 @@ func TestPreflightRefusesConnectorsOn(t *testing.T) {
 		{"a string", func(dir, f string) { rootFile(t, f, `{"disableClaudeAiConnectors": "true"}`, "0644") },
 			f0 + " does not set disableClaudeAiConnectors to true"},
 		{"not json", func(dir, f string) { rootFile(t, f, `{`, "0644") }, f0 + " does not set disableClaudeAiConnectors to true"},
+		// Plain jq reads the last document, true; Claude Code cannot parse the file.
+		{"two documents", func(dir, f string) { rootFile(t, f, "{}\n"+good, "0644") },
+			f0 + " does not set disableClaudeAiConnectors to true"},
 		{"the user's file", func(dir, f string) {
 			rootFile(t, f, good, "0644")
+			sudo(t, "chown", userID(), f)
+		}, f0 + " is not root's alone"},
+		// 0444: not writable, so only the owner check catches it (the owner can chmod it back).
+		{"the user's read-only file", func(dir, f string) {
+			rootFile(t, f, good, "0444")
 			sudo(t, "chown", userID(), f)
 		}, f0 + " is not root's alone"},
 		{"writable by the user", func(dir, f string) { rootFile(t, f, good, "0666") }, f0 + " is not root's alone"},
@@ -310,11 +324,47 @@ func TestPreflightRefusesConnectorsOn(t *testing.T) {
 			rootFile(t, f, good, "0644")
 			sudo(t, "chmod", "0777", dir)
 		}, d0 + " is not root's alone"},
+		{"the user's read-only directory", func(dir, f string) {
+			rootFile(t, f, good, "0644")
+			sudo(t, "chown", userID(), dir)
+			sudo(t, "chmod", "0555", dir)
+		}, d0 + " is not root's alone"},
+		// A later policy document's value replaces an earlier one's (2.1.289's merge).
+		{"a drop-in's false", func(dir, f string) {
+			rootFile(t, f, good, "0644")
+			rootFile(t, filepath.Join(dir, "managed-settings.d", "50-x.json"), `{"disableClaudeAiConnectors": false}`, "0644")
+		}, x0 + " sets disableClaudeAiConnectors to something other than true"},
+		{"a drop-in's null", func(dir, f string) {
+			rootFile(t, f, good, "0644")
+			rootFile(t, filepath.Join(dir, "managed-settings.d", "50-x.json"), `{"disableClaudeAiConnectors": null}`, "0644")
+		}, x0 + " sets disableClaudeAiConnectors to something other than true"},
+		{"a drop-in of two documents", func(dir, f string) {
+			rootFile(t, f, good, "0644")
+			rootFile(t, filepath.Join(dir, "managed-settings.d", "50-x.json"), "{\"disableClaudeAiConnectors\": false}\n{}", "0644")
+		}, x0 + " sets disableClaudeAiConnectors to something other than true"},
+		{"the user's drop-in", func(dir, f string) {
+			rootFile(t, f, good, "0644")
+			rootFile(t, filepath.Join(dir, "managed-settings.d", "50-x.json"), `{}`, "0444")
+			sudo(t, "chown", userID(), filepath.Join(dir, "managed-settings.d", "50-x.json"))
+		}, x0 + " is not root's alone"},
+		{"the user's drop-in directory", func(dir, f string) {
+			rootFile(t, f, good, "0644")
+			sudo(t, "mkdir", "-p", filepath.Join(dir, "managed-settings.d"))
+			sudo(t, "chown", userID(), filepath.Join(dir, "managed-settings.d"))
+			sudo(t, "chmod", "0555", filepath.Join(dir, "managed-settings.d"))
+		}, d0 + "/managed-settings.d is not root's alone"},
+		{"a drop-in directory the user can write", func(dir, f string) {
+			rootFile(t, f, good, "0644")
+			sudo(t, "mkdir", "-p", filepath.Join(dir, "managed-settings.d"))
+			sudo(t, "chmod", "0777", filepath.Join(dir, "managed-settings.d"))
+		}, d0 + "/managed-settings.d is not root's alone"},
 	}
 
 	// The control: the policy as installed, root's.
 	ok := filepath.Join(root, "p", "ok", "claude-code")
 	rootFile(t, filepath.Join(ok, "managed-settings.json"), good, "0644")
+	rootFile(t, filepath.Join(ok, "managed-settings.d", "10-true.json"), `{"disableClaudeAiConnectors": true}`, "0644")
+	rootFile(t, filepath.Join(ok, "managed-settings.d", "20-other.json"), `{"env": {"FOO": "1"}}`, "0644")
 	if lines := policyLines(t, ok); len(lines) != 0 {
 		t.Fatalf("control: preflight refuses the policy as installed:\n%s", strings.Join(lines, "\n"))
 	}
@@ -323,7 +373,7 @@ func TestPreflightRefusesConnectorsOn(t *testing.T) {
 		dir := filepath.Join(root, "p", string(rune('a'+i)), "claude-code")
 		f := filepath.Join(dir, "managed-settings.json")
 		c.setup(dir, f)
-		want := strings.NewReplacer(f0, f, d0, dir).Replace(c.want)
+		want := strings.NewReplacer(f0, f, d0, dir, x0, filepath.Join(dir, "managed-settings.d", "50-x.json")).Replace(c.want)
 		lines := policyLines(t, dir)
 		found := false
 		for _, l := range lines {
@@ -337,7 +387,7 @@ func TestPreflightRefusesConnectorsOn(t *testing.T) {
 
 // Placeholders for a case's file and directory, replaced once each case's
 // own paths are known.
-const f0, d0 = "\x00file", "\x00dir"
+const f0, d0, x0 = "\x00file", "\x00dir", "\x00drop-in"
 
 func userID() string {
 	return strings.TrimSpace(func() string { o, _ := exec.Command("id", "-u").Output(); return string(o) }())
