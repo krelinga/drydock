@@ -225,7 +225,8 @@ func TestContractTokenRequestsBeyondTheAppAreRefused(t *testing.T) {
 	in := installation(t, b)
 
 	// Precondition: the App really lacks administration:write, or the first
-	// request below proves nothing about a missing permission.
+	// request below proves nothing about a missing permission. It holds
+	// administration:read, so GitHub's refusal is its lower-level sentence.
 	// The App's permissions are a fixture (githubtest.DevAppPermissions):
 	// the broker's contract relies on the dev App holding every permission
 	// its scopes ask for, this test on its lacking administration.
