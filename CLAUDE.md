@@ -11,7 +11,7 @@ The design: `docs/design/overall/drydock-design.md`, supplemented by port forwar
 (`docs/design/port-forwarding/`, "PF"), testing (`docs/design/testing/`) and the Vue frontend
 (`docs/design/frontend/`); a VS Code extension (`docs/design/vscode-extension/`, being built); a settled brand mark (`docs/design/brand/`, v1.1, with the shipping icon
 assets); an adversarial security review (`docs/design/security-review.md`); an exploration of running on
-non-root Docker (`docs/design/rootless-docker/`, declined for now); an exploration of removing docker-in-docker, by trust tier, with Compose sidecars and CI in its place (`docs/design/without-dind/`); options for keeping Claude Code
+non-root Docker (`docs/design/rootless-docker/`, declined for now, reopened for a hostile agent on public repositories, proposed); an exploration of removing docker-in-docker, by trust tier, with Compose sidecars and CI in its place (`docs/design/without-dind/`); options for keeping Claude Code
 current without a manual bump each time (`docs/design/claude-updates/`, proposed); an exploration of
 one Claude Code per workspace, run in tmux and signed in through a web terminal
 (`docs/design/per-workspace-claude/`, the owner's decisions recorded, built, and since v0.27.0 the only mode); and eleven spikes with

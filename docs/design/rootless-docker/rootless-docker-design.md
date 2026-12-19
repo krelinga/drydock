@@ -30,6 +30,12 @@ Reopen this document if the server comes to hold something worth more than the G
 or if a repository needs docker-in-docker and its approved `privileged` becomes a real concern.
 The analysis below is kept as it stood when the decision was made.
 
+**Reopened for public repositories:** [docker-in-docker when the agent is hostile](reopened-hostile-agent.md)
+re-weighs this analysis for a prompt-injected agent in a workspace. It recommends a separate Drydock
+in a VM for untrusted repositories, and keeps Spike 07 as second priority for the trusted host. Some
+facts below have aged, and that document corrects them: the shared credential volume of §3.3 is
+gone, Sysbox's kernel floor is 5.19 (6.8+ on Ubuntu 24.04), and Sysbox is now at v0.7.2.
+
 ---
 
 ## Decisions and recommendation, in brief
