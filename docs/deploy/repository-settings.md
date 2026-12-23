@@ -34,23 +34,59 @@ others work from a workspace too. Replace `<owner>/<repo>` with the repository.
 - **Value:** *Settings → General → Pull Requests*: *Allow auto-merge* is off.
 - **Why:** only a person merges. With auto-merge allowed, the bot's `pull_requests: write` token can
   turn it on for its own PR (`gh pr merge --auto`), and the PR merges once checks pass, with nobody
-  looking (inferred). [§3.1](#31-a-required-approval-on-the-default-branch) closes the same gap more
-  thoroughly.
+  looking (inferred). [§1.3](#13-the-default-branch-a-pull-request-and-your-approval)'s required
+  approval closes the same gap more thoroughly.
 - **If wrong:** silent until an agent uses it.
 - **Check:** `gh api repos/<owner>/<repo> -q .allow_auto_merge` prints `false`.
 
-### 1.3 The default branch: a ruleset requiring a pull request
+### 1.3 The default branch: a pull request and your approval
 
-- **Value:** a ruleset on the default branch with *Restrict deletions*, *Block force pushes* and
-  *Require a pull request before merging*. The App is not in its bypass list.
-- **Why:** the workspace's token holds `contents: write`. Without *Require a pull request*, an agent
-  can push straight to the default branch. The Feature's pre-push hook, which keeps pushes under
-  `drydock/`, is a convention, not a control: `git -c core.hooksPath=/dev/null` and the REST API
-  both skip it.
-- **If wrong:** silent. The agent's push to the default branch succeeds.
-- **Check:** `gh api repos/<owner>/<repo>/rules/branches/main -q '[.[].type]'` includes
-  `deletion`, `non_fast_forward` and `pull_request`. Use the default branch's name in place of
-  `main`.
+- **Value:** the ruleset in [`rulesets/default-branch.json`](rulesets/default-branch.json), on the
+  default branch:
+  - *Restrict deletions* and *Block force pushes*;
+  - *Require a pull request before merging*, with **one approving review**, and *Dismiss stale pull
+    request approvals when new commits are pushed*;
+  - squash as the only merge method ([§1.1](#11-squash-merge-only));
+  - one bypass entry: the *Repository admin* role, for **pull requests only**. The App is not in the
+    list.
+
+  A repository may add its own required checks to the same ruleset, as this one does
+  ([§2.1](#21-the-main-rulesets-required-checks)).
+- **Why:**
+  - **A pull request:** the workspace's token holds `contents: write`, so without this rule an
+    agent can push straight to the default branch. The Feature's pre-push hook, which keeps pushes
+    under `drydock/`, is a convention, not a control: `git -c core.hooksPath=/dev/null` and the
+    REST API both skip it.
+  - **Your approval:** GitHub has no separate merge permission. The token's `contents: write` and
+    `pull_requests: write` are all a merge needs (inferred), so without a required approval an agent
+    can merge its own PR once checks pass. The App cannot approve its own PR (overall design
+    §9.4), and every workspace shares the App's bot identity, so no workspace can approve another's
+    either. That makes the approval a person.
+  - **Dismissing stale approvals:** otherwise an agent could push after you approve and merge on
+    your earlier approval.
+  - **The admin bypass:** you can merge your own PRs, which you cannot approve. It covers pull
+    requests only, so a direct push to the default branch stays refused, for you too.
+- **If wrong:** silent. An agent's push to the default branch, or its merge of its own PR,
+  succeeds.
+- **Apply** *(owner)*, to a repository without a default-branch ruleset:
+  `gh api -X POST repos/<owner>/<repo>/rulesets --input docs/deploy/rulesets/default-branch.json`.
+  For one that has a ruleset, such as this repository's `main`, add the approval and the bypass to
+  it in place. This keeps its other rules, required checks included:
+  ```sh
+  gh api repos/<owner>/<repo>/rulesets/<id> | jq '{name, target, enforcement, conditions,
+    bypass_actors: [{actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "pull_request"}],
+    rules: (.rules | map(if .type == "pull_request" then .parameters.required_approving_review_count = 1
+      | .parameters.dismiss_stale_reviews_on_push = true else . end))}' |
+    gh api -X PUT repos/<owner>/<repo>/rulesets/<id> --input -
+  ```
+  `gh api repos/<owner>/<repo>/rulesets -q '.[] | "\(.id) \(.name)"'` lists the ids.
+- **Check:**
+  - `gh api repos/<owner>/<repo>/rules/branches/main -q '[.[].type]'` includes `deletion`,
+    `non_fast_forward` and `pull_request`.
+  - `gh api repos/<owner>/<repo>/rules/branches/main -q '.[] | select(.type=="pull_request") | .parameters | {required_approving_review_count, dismiss_stale_reviews_on_push}'`
+    shows `1` and `true`.
+  - Use the default branch's name in place of `main`.
+  - The bypass list is checked by hand, on the ruleset's page in *Settings → Rules → Rulesets*.
 
 ### 1.4 `drydock/**`: no force-push
 
@@ -92,8 +128,9 @@ others work from a workspace too. Replace `<owner>/<repo>` with the repository.
 
 ### 2.1 The `main` ruleset's required checks
 
-- **Value:** the `main` ruleset requires `go`, `web`, `installer`, `conventional`, `contract`,
-  `browser` and `feature` from GitHub Actions. *Require branches to be up to date* is off.
+- **Value:** the `main` ruleset is [§1.3](#13-the-default-branch-a-pull-request-and-your-approval)'s,
+  and it also requires `go`, `web`, `installer`, `conventional`, `contract`, `browser` and
+  `feature` from GitHub Actions. *Require branches to be up to date* is off.
 - **Why:** these are the jobs a release is held to. The Go suite is a composite action
   (`.github/actions/go-suite`), not a reusable workflow, because a reusable workflow would change
   the check's name from `go`. "Up to date" is off because it would send every open PR back to its
@@ -147,17 +184,12 @@ others work from a workspace too. Replace `<owner>/<repo>` with the repository.
 These come from the design explorations. They are listed here so the decision has a place to land.
 Once one is decided, it moves into [§1](#1-every-repository-drydock-works-on) or is deleted.
 
-### 3.1 A required approval on the default branch
+### 3.1 Agents merge approved PRs
 
-The `main` ruleset here requires a pull request but **no approving review**
-(`required_approving_review_count: 0`). A pull request with green checks can therefore be merged by
-anyone with `contents: write`, the App's token included (inferred: a merge needs `contents` and
-`pull_requests` write, and the token has both). "Never merge" is then only an instruction to the
-agent. Requiring one approval, with the App out of the bypass list, makes it a control: the App
-cannot approve its own PR (overall design §9.4).
-
-The cost is your own hand-written PRs, which you cannot approve yourself. A bypass for the
-repository admin role, set to pull requests only, covers them.
+With [§1.3](#13-the-default-branch-a-pull-request-and-your-approval)'s required approval in place, an
+agent merging a PR that you approved and that is green finishes what you approved. It needs no new
+permission. It could be the last step of #300's PR automation, saving you the merge click. The cost
+is timing: an approval becomes a merge at once, so you cannot approve now and merge later.
 
 ### 3.2 The App may update only `drydock/**`
 
