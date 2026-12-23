@@ -52,7 +52,8 @@ others work from a workspace too. Replace `<owner>/<repo>` with the repository.
     list.
 
   And a `CODEOWNERS` file on the default branch naming you for every path: `.github/CODEOWNERS`
-  holding `* @<owner>`. Without it, *Require review from Code Owners* requires nothing.
+  holding `* @<your-user>`. Name a user or an `@org/team`, never an organisation: an organisation is
+  not a valid code owner. Without the file, *Require review from Code Owners* requires nothing.
 
   A repository may add its own required checks to the same ruleset, as this one does
   ([§2.1](#21-the-main-rulesets-required-checks)).
@@ -85,7 +86,9 @@ others work from a workspace too. Replace `<owner>/<repo>` with the repository.
 - **A side effect:** GitHub requests a code owner's review when a PR is opened or marked ready, but
   not on a draft. That matches the agents' flow of a draft first, marked ready once their own review
   agrees ([#300](https://github.com/krelinga/drydock/issues/300)).
-- **Apply** *(owner)*, to a repository without a default-branch ruleset:
+- **Apply** *(owner)*. **Merge `.github/CODEOWNERS` into the default branch first.** A ruleset
+  applied before it lets any approval count, a bot's included. Then, to a repository without a
+  default-branch ruleset:
   `gh api -X POST repos/<owner>/<repo>/rulesets --input docs/deploy/rulesets/default-branch.json`.
   For one that has a ruleset, such as this repository's `main`, add the approval rules and the
   bypass to it in place. This keeps its other rules, required checks included, and adds to its
@@ -107,7 +110,7 @@ others work from a workspace too. Replace `<owner>/<repo>` with the repository.
   - `gh api repos/<owner>/<repo>/rules/branches/main -q '.[] | select(.type=="pull_request") | .parameters | {required_approving_review_count, dismiss_stale_reviews_on_push, require_code_owner_review, require_last_push_approval}'`
     shows `1` and three `true`s.
   - `gh api repos/<owner>/<repo>/contents/.github/CODEOWNERS -H 'Accept: application/vnd.github.raw'`
-    prints `* @<owner>`, and `gh api repos/<owner>/<repo>/codeowners/errors -q '.errors | length'`
+    prints `* @<your-user>`, and `gh api repos/<owner>/<repo>/codeowners/errors -q '.errors | length'`
     prints `0`.
   - Use the default branch's name in place of `main`.
   - The bypass list is checked by hand, on the ruleset's page in *Settings → Rules → Rulesets*.
